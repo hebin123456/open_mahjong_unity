@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 import unicodedata
 
@@ -416,4 +417,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     args = parser.parse_args()
+    # GameCI shares the checkout with Unity, but not the runner's site-packages.
+    deps = args.project.resolve() / ".cache" / "font-tools"
+    if deps.is_dir():
+        sys.path.insert(0, str(deps))
     run(args.project.resolve(), args.output.resolve(), args.cache.resolve())

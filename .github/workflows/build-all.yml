@@ -49,6 +49,14 @@ jobs:
             Library-WebGL-
             Library-
 
+      # GameCI 在容器里运行 Unity，只共享工作区。使用纯 Python wheel 跨解释器版本加载。
+      - &font-tools
+        name: Prepare Unity font tools
+        run: |
+          python3 -m pip install --target open_mahjong_unity/.cache/font-tools \
+            --only-binary=:all: --platform any --no-deps --no-compile \
+            -r open_mahjong_unity/Assets/Editor/FontAutomation/requirements.txt
+
       - name: Build WebGL
         uses: game-ci/unity-builder@v4
         env:
@@ -74,12 +82,12 @@ jobs:
           fi
           ROOT="$(dirname "$INDEX")"
           echo "WebGL root: $ROOT"
-          # 剔除符号表，减小注入各平台的体积
-          rm -f "$ROOT"/Build/*.symbols.json "$ROOT"/Build/*.symbolmap "$ROOT"/*.symbols.json "$ROOT"/*.symbolmap
-          # 版本标记：宿主端（Android 解压缓存等）据此判断 WebHost 是否需要重新注入
-          printf 'built %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${GITHUB_SHA:0:8}" > "$ROOT/.version"
-          mkdir -p "$GITHUB_WORKSPACE/webgl-dist"
-          cp -r "$ROOT"/. "$GITHUB_WORKSPACE/webgl-dist/"
+          # 容器产物可能归 root 所有，先复制到 runner 可写目录再处理。
+          DIST="$GITHUB_WORKSPACE/webgl-dist"
+          mkdir -p "$DIST"
+          cp -r "$ROOT"/. "$DIST/"
+          rm -f "$DIST"/Build/*.symbols.json "$DIST"/Build/*.symbolmap "$DIST"/*.symbols.json "$DIST"/*.symbolmap
+          printf 'built %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${GITHUB_SHA:0:8}" > "$DIST/.version"
           du -sh "$GITHUB_WORKSPACE/webgl-dist"
 
       - name: Upload WebGL guest build
@@ -87,6 +95,7 @@ jobs:
         with:
           name: webgl-dist
           path: ${{ github.workspace }}/webgl-dist
+          include-hidden-files: true
           retention-days: 7
 
   build-android:
@@ -150,6 +159,8 @@ jobs:
             echo "KEYSTORE_ALIAS=openmahjong" >> "$GITHUB_ENV"
             echo "Using in-repo keystore (secrets incomplete: b64=${KS_B64_SECRET:+set} pass=${KS_PASS_SECRET:+set} alias=${KS_ALIAS_SECRET:+set})"
           fi
+
+      - *font-tools
 
       - name: Build Android APK
         uses: game-ci/unity-builder@v4
@@ -308,6 +319,8 @@ jobs:
             Library-Windows-
             Library-
 
+      - *font-tools
+
       - name: Build Windows
         uses: game-ci/unity-builder@v4
         env:
@@ -395,6 +408,8 @@ jobs:
             Library-Linux-
             Library-
 
+      - *font-tools
+
       - name: Build Linux
         uses: game-ci/unity-builder@v4
         env:
@@ -468,6 +483,8 @@ jobs:
           restore-keys: |
             Library-iOS-v2-${{ github.ref_name }}-
             Library-iOS-v2-
+
+      - *font-tools
 
       - name: Build iOS (Unity -> Xcode)
         uses: game-ci/unity-builder@v4
@@ -586,7 +603,7 @@ jobs:
           TAG="${{ github.event.inputs.releaseTag || 'latest' }}"
           ls -R artifacts
           # 只上传实际存在的产物（IPA 可能因 macOS runner 容量问题被跳过）
-          FILES=$(find artifacts -type f -not -name cert-sha256.txt -not -name apk-sha256.txt | tr '\n' ' ')
+          FILES=$(find artifacts -type f -not -path 'artifacts/webgl-dist/*' -not -name cert-sha256.txt -not -name apk-sha256.txt | tr '\n' ' ')
           CERT_FPRINT="$(cat artifacts/android-apk/cert-sha256.txt 2>/dev/null || echo 未获取)"
           APK_SHA="$(cat artifacts/android-apk/apk-sha256.txt 2>/dev/null || echo 未获取)"
           APK_SIZE="$(stat -c%s artifacts/android-apk/Android.apk 2>/dev/null || echo 未知)"
