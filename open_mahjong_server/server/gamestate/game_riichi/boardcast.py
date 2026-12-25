@@ -5,6 +5,7 @@ GameInfo 额外携带 honba / riichi_sticks / dora_indicators / kan_dora_indicat
 from typing import List, Dict, Optional
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.action_window import prepare_action_window
 import logging
 import time
 
@@ -205,6 +206,8 @@ async def broadcast_game_start(self):
 
 async def broadcast_ask_hand_action(self):
     self.server_action_tick += 1
+    if self.game_status == "waiting_hand_action":
+        prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     for i in [self.current_player_index] + [j for j in range(len(self.player_list)) if j != self.current_player_index]:
         cp = self.player_list[i]
@@ -251,6 +254,7 @@ async def broadcast_ask_hand_action(self):
 async def broadcast_ask_other_action(self):
     cut_tile = self.jiagang_tile if self.game_status == 'waiting_action_qianggang' else self.player_list[self.current_player_index].discard_tiles[-1]
     self.server_action_tick += 1
+    prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     for i, cp in enumerate(self.player_list):
         try:

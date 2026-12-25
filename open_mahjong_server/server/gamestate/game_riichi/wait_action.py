@@ -5,6 +5,7 @@ from .boardcast import _send_do_action_payload_to_viewer, broadcast_update_dora
 """
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.action_window import begin_action_wait
 import time
 import logging
 from .rule_logic import option, ankan_allowed, record_pao_call
@@ -110,16 +111,9 @@ def _ron_eligible_indexes_from_action_dict(action_dict) -> list[int]:
 
 
 async def wait_action(self):
-    self.waiting_players_list = []
+    begin_action_wait(self)
     self._pending_ron_claims = {}
     used_time = 0
-
-    for i in range(len(self.player_list)):
-        while not self.action_queues[i].empty():
-            try:
-                self.action_queues[i].get_nowait()
-            except Exception:
-                break
 
     # 真实玩家立直后若只剩 "cut"，给客户端 0.5 秒提交自动摸切；超时后服务端强制摸切。
     # AI 仍进入自动行为入口，由 AI 统一停顿后提交摸切，保证视觉节奏一致。
@@ -128,8 +122,6 @@ async def wait_action(self):
         cur_player = self.player_list[cur]
         is_riichi = "riichi" in cur_player.tag_list or "daburu_riichi" in cur_player.tag_list
         if is_riichi and cur_player.user_id > 10 and self.action_dict.get(cur, []) == ["cut"]:
-            self.waiting_players_list = [cur]
-            self.action_events[cur].clear()
             try:
                 await asyncio.wait_for(self.action_events[cur].wait(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -152,11 +144,6 @@ async def wait_action(self):
     if self.game_status in ("waiting_action_after_cut", "waiting_action_qianggang"):
         ron_eligible_snapshot = sorted(set(_ron_eligible_indexes_from_action_dict(self.action_dict))
                                        | set(getattr(self, '_ron_shape_waiters', [])))
-
-    for player_index, action_list in self.action_dict.items():
-        if action_list:
-            self.waiting_players_list.append(player_index)
-            self.action_events[player_index].clear()
 
     player_index = None
     action_data = None

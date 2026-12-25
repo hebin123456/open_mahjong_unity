@@ -29,7 +29,7 @@ from ..public.claim_protection import (
     REAL_MELD_ACTIONS,
 )
 from .shunhe import tag_list_for_viewer
-from .action_window import prepare_action_window
+from ..public.action_window import prepare_action_window
 
 from ..public.ask_timing import begin_ask_round, note_ask_delivered, reconnect_clock
 

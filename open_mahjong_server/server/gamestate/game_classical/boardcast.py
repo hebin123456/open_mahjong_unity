@@ -3,6 +3,7 @@ from typing import List, Dict, Optional
 import logging
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.action_window import prepare_action_window
 import time
 from ..public.ai.auto_cut_ai import auto_cut_action
 from ..public.offline import offline_auto_action
@@ -153,6 +154,8 @@ async def send_realtime_spectator_snapshot(self, spectator_user_id: int, view_pl
 # 广播询问手牌操作 补花 加杠 暗杠 自摸 出牌
 async def broadcast_ask_hand_action(self):
     self.server_action_tick += 1
+    if self.game_status == "waiting_hand_action":
+        prepare_action_window(self, new_ask=True)
     self._ask_broadcast_time = time.time()  # 供重连补发时按经过时间重算剩余时间，与观战独立
     # 遍历列表时获取索引
     for i, current_player in enumerate(self.player_list):
@@ -230,6 +233,7 @@ async def broadcast_ask_hand_action(self):
 async def broadcast_ask_other_action(self):
     cut_tile = get_claim_tile(self)
     self.server_action_tick += 1
+    prepare_action_window(self, new_ask=True)
     self._ask_broadcast_time = time.time()  # 供重连补发时按经过时间重算剩余时间，与观战独立
     # 遍历列表时获取索引
     for i, current_player in enumerate(self.player_list):

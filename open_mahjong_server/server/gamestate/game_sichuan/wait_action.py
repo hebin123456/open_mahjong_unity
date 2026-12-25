@@ -40,7 +40,7 @@ from ..public.tactical_claim import (
     is_decline_action,
     tactical_mark_player_force_passed,
 )
-from .action_window import prepare_action_window
+from ..public.action_window import prepare_action_window
 from ..public.ask_timing import get_ask_elapsed, note_ask_delivered
 from .boardcast import _send_do_action_payload_to_viewer
 

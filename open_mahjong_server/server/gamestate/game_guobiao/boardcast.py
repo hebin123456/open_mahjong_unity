@@ -3,6 +3,7 @@ from typing import List, Dict, Optional
 import logging
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.action_window import prepare_action_window
 from . import blood_battle
 from ..public.ai.auto_cut_ai import auto_cut_action
 from ..public.offline import offline_auto_action
@@ -221,6 +222,8 @@ async def send_realtime_spectator_snapshot(self, spectator_user_id: int, view_pl
 # 广播询问手牌操作 补花 加杠 暗杠 自摸 出牌
 async def broadcast_ask_hand_action(self):
     self.server_action_tick += 1
+    if self.game_status == "waiting_hand_action":
+        prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     # 当前行动者优先发送并 await；其余座位只入队，避免被受保护观众的
     # delayed meld / post_gap 串行拖住（否则吃碰后要等 ~0.5–1.2s 才能出牌）。
@@ -296,6 +299,8 @@ async def broadcast_ask_other_action(self, remaining_time_override: Optional[int
     # 战术打断再问：在派发 AI 前同步 waiting tick，避免机器人因 tick 不一致拒动
     if is_tactical_recheck:
         self._waiting_action_tick = self.server_action_tick
+    else:
+        prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     # 遍历列表时获取索引
     for i, current_player in enumerate(self.player_list):

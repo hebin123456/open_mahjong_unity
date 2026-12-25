@@ -3,6 +3,7 @@ from typing import List, Dict, Optional
 import logging
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.action_window import prepare_action_window
 from ..public.ai.auto_cut_ai import auto_cut_action
 from ..public.ai.smart_bot_ai import smart_bot_action
 from ..public.deal_tile_view import sanitize_deal_tile_for_viewer
@@ -234,6 +235,8 @@ async def send_realtime_spectator_snapshot(self, spectator_user_id: int, view_pl
 # 广播询问手牌操作 补花 加杠 暗杠 自摸 出牌
 async def broadcast_ask_hand_action(self):
     self.server_action_tick += 1
+    if self.game_status == "waiting_hand_action":
+        prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     bot_status = "waiting_hand_action" if self.game_status == "waiting_gang_replacement_self_hu" else bot_ask_hand_game_status(self, self.current_player_index)
     forced_cut_tiles = _forced_cut_tiles_for_hand_ask(
@@ -328,6 +331,8 @@ async def broadcast_ask_other_action(self, remaining_time_override: Optional[int
     # 战术打断再问：在派发 AI 前同步 waiting tick，避免机器人因 tick 不一致拒动
     if is_tactical_recheck:
         self._waiting_action_tick = self.server_action_tick
+    elif self.game_status != "waiting_gang_replacement_ron":
+        prepare_action_window(self, new_ask=True)
     begin_ask_round(self)
     # 遍历列表时获取索引
     for i, current_player in enumerate(self.player_list):
