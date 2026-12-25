@@ -1,5 +1,4 @@
-// AndroidExternalToolsSettings is supplied by the Android editor module only.
-#if UNITY_EDITOR && UNITY_ANDROID
+#if UNITY_EDITOR
 using System;
 using System.IO;
 using System.Linq;
@@ -11,6 +10,8 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 
+// AndroidExternalToolsSettings is supplied by the Android editor module only.
+#if UNITY_ANDROID
 // Each successful APK build produces a matching sidecar. Publishing a new platform
 // version does not imply that its APK has already reached the download server.
 public sealed class AndroidUpdateBuild : IPostprocessBuildWithReport {
@@ -75,6 +76,8 @@ public sealed class AndroidUpdateBuild : IPostprocessBuildWithReport {
         Debug.Log("Android update manifest generated: " + destination);
     }
 }
+
+#endif
 
 // Build Profiles can build Android while the Editor assembly still uses the
 // previously active platform's defines, so this callback must not use UNITY_ANDROID.
