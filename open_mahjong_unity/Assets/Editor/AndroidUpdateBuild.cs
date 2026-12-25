@@ -1,4 +1,5 @@
-#if UNITY_EDITOR
+// AndroidExternalToolsSettings is supplied by the Android editor module only.
+#if UNITY_EDITOR && UNITY_ANDROID
 using System;
 using System.IO;
 using System.Linq;
