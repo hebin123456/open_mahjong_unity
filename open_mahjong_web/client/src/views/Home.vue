@@ -13,12 +13,18 @@
             type="button"
             :class="{ on: activeRule === r.value }"
             @click="selectRule(r.value)"
-          >{{ r.label }}</button>
+          >{{ tr(r.label) }}</button>
         </div>
         <label class="rule-picker">
-          <span>全部规则</span>
-          <select :value="activeRule" aria-label="选择全部规则" @change="selectRule($event.target.value)">
-            <option v-for="rule in allRuleOptions" :key="rule.value" :value="rule.value">{{ rule.label }}</option>
+          <span>{{ tr('全部规则') }}</span>
+          <select :value="activeRule" :aria-label="tr('选择全部规则')" @change="selectRule($event.target.value)">
+            <option v-for="rule in allRuleOptions" :key="rule.value" :value="rule.value">{{ tr(rule.label) }}</option>
+          </select>
+        </label>
+        <label class="rule-compact">
+          <span class="rule-compact__caption">{{ tr('规则') }}</span>
+          <select :value="activeRule" :aria-label="tr('规则')" @change="selectRule($event.target.value)">
+            <option v-for="rule in allRuleOptions" :key="rule.value" :value="rule.value">{{ tr(rule.label) }}</option>
           </select>
         </label>
       </div>
@@ -32,7 +38,7 @@
                 type="button"
                 :class="{ on: activeScene === s.value }"
                 @click="activeScene = s.value"
-              >{{ s.label }}</button>
+              >{{ tr(s.label) }}</button>
             </div>
             <span class="filter-sep" aria-hidden="true" />
             <div class="tier-tabs sub">
@@ -47,7 +53,7 @@
                 type="button"
                 :class="{ on: activeMode === m.value }"
                 @click="activeMode = m.value"
-              >{{ m.label }}</button>
+              >{{ tr(m.label) }}</button>
             </div>
           </div>
           <div v-if="loading" class="tip">加载中…</div>
@@ -131,7 +137,7 @@
           >
             <a
               class="card-main"
-              :href="item.href"
+              :href="item.href || item.to"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -166,7 +172,7 @@
 
     <section class="sec">
       <div class="sec-h">■ 牌理、计算器与猜番</div>
-      <div class="grid g3">
+      <div class="grid g4">
         <router-link
           v-for="item in calcLinks"
           :key="item.to"
@@ -222,10 +228,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import axios from 'axios'
-import { HOME_RULE_DEFS, homeRuleOptions, homeSceneOptions, homeDefaultScene, selectHomeStats, buildHomeStatsRows } from '@/utils/homeStats'
+import { HOME_RULE_DEFS, homeRuleOptions, homeSceneOptions, homeModeOptions, homeDefaultScene, selectHomeStats, buildHomeStatsRows } from '@/utils/homeStats'
 import { eventStatusLabel } from '@/utils/eventMeta'
 import { usePlayerAuthStore } from '@/stores/playerAuth'
-import { locale } from '@/i18n'
+import { locale, tr } from '@/i18n'
 import DiscordEntry from '@/components/DiscordEntry.vue'
 
 const auth = usePlayerAuthStore()
@@ -237,7 +243,7 @@ async function loadRecentEvents() {
   eventsLoading.value = true
   try {
     const res = await axios.get('/api/player/events')
-    recentEvents.value = (res.data?.data?.items || []).slice(0, 8)
+    recentEvents.value = (res.data?.data?.items || []).slice(0, 4)
   } catch {
     recentEvents.value = []
   } finally {
@@ -247,12 +253,7 @@ async function loadRecentEvents() {
 
 const RULE_DEFS = HOME_RULE_DEFS
 
-const GAME_TYPE_OPTIONS = [
-  { value: 'quanzhuang', label: '全庄战' },
-  { value: 'xifeng', label: '东西战' },
-  { value: 'banzhuang', label: '半庄战' },
-  { value: 'dongfeng', label: '东风战' },
-]
+const GAME_TYPE_OPTIONS = computed(() => homeModeOptions(activeRule.value, activeScene.value))
 
 const loading = ref(false)
 const allRows = ref([])
@@ -274,7 +275,7 @@ const selectedStats = computed(() => selectHomeStats(allRows.value, activeRule.v
 const statsRows = computed(() => buildHomeStatsRows(selectedStats.value))
 
 watch([activeRule, activeScene], () => {
-  if (activeMode.value && !GAME_TYPE_OPTIONS.some((m) => m.value === activeMode.value)) {
+  if (activeMode.value && !GAME_TYPE_OPTIONS.value.some((m) => m.value === activeMode.value)) {
     activeMode.value = ''
   }
 })
@@ -286,13 +287,20 @@ const battleLinks = [
     description: '转至平台steam商店页面',
     color: '#1b2838',
   },
-  { to: '/mobile-download', title: '手机版下载', description: 'Android APK', color: '#67c23a' },
+  { to: '/mobile-download?platform=android', title: '手机版下载', description: 'Android APK', color: '#67c23a' },
+  { to: '/ios-download', title: 'iOS下载', description: 'iPhone / iPad 测试版与安装说明', color: '#596579' },
   {
-    href: 'https://qm.qq.com/q/MGGZV58hOO',
+    to: '/community',
     title: '加入QQ群',
     description: '加入平台交流群，与群友约桌与反馈',
     color: '#12b7f5',
-    footerHref: 'https://discord.gg/RqvxDDgdFH',
+    footerHref: '/community',
+  },
+  {
+    href: import.meta.env.DEV ? '/minecraft-download' : 'https://mc.salasasa.cn/',
+    title: 'Salasasa for Minecraft',
+    description: '安装Mod，在Minecraft中进行十余种麻将规则的对局，\n或参与mc.salasasa.cn的官方服务器游玩。',
+    color: '#3c8527',
   },
   { to: '/github', title: 'Github项目', description: '转至github项目页面', color: '#6699cc' },
 ]
@@ -301,6 +309,7 @@ const calcLinks = [
   { to: '/paili', title: '牌理', description: '分析手牌是否听牌，以及听牌的向听数或待牌。', color: '#9b59b6' },
   { to: '/calc/chinese', title: '麻雀计算器', description: '根据手牌、副露、花牌、和牌方式计算番种、得分与全部和牌拆解形态。', color: '#45B7D1' },
   { to: '/guess-fan', title: '猜番对抗', description: '单人训练或开房对战', color: '#c0392b' },
+  { to: '/menchin', title: '门清大战', description: '听牌训练、限时挑战与双人万字对战', color: '#177866' },
 ]
 
 const toolLinks = [
@@ -422,6 +431,53 @@ onMounted(() => {
   font: inherit;
 }
 
+.rule-compact {
+  display: none;
+}
+
+@media (max-width: 767.98px) {
+  .hd {
+    padding: 8px 12px;
+  }
+
+  .hd-rules,
+  .rule-picker {
+    display: none;
+  }
+
+  .rule-compact {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .rule-compact__caption {
+    flex: 0 0 auto;
+    color: #bbb;
+    font-size: 13px;
+  }
+
+  .rule-compact select {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+    border: 1px solid #555;
+    border-radius: 4px;
+    background: #2a2a2a;
+    color: #eee;
+    font: inherit;
+    font-size: 14px;
+  }
+
+  .rule-compact select:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 1px;
+  }
+}
+
 .hd-rules button:hover {
   color: #fff;
   background: #2a2a2a;
@@ -435,7 +491,7 @@ onMounted(() => {
 
 .bd {
   display: grid;
-  grid-template-columns: 1fr 200px;
+  grid-template-columns: minmax(0, 1fr) 200px;
   min-height: 200px;
 }
 
@@ -691,16 +747,16 @@ onMounted(() => {
   margin-top: 0;
 }
 
-.home:lang(fr) .panel-actions {
+.home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .panel-actions {
   flex-wrap: wrap;
 }
 
-.home:lang(fr) .grid > * {
+.home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .grid > * {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.home:lang(fr) .ad-slot {
+.home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .ad-slot {
   padding: 16px;
   text-align: center;
 }
@@ -811,6 +867,8 @@ onMounted(() => {
 }
 
 .card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: block;
   padding: 22px 18px;
   min-height: 140px;
@@ -880,6 +938,7 @@ onMounted(() => {
 }
 
 .card p {
+  white-space: pre-line;
   font-size: 13px;
   opacity: 0.95;
   line-height: 1.5;
@@ -891,7 +950,8 @@ onMounted(() => {
   }
 
   .bd {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
   }
 
   .filter-sep {
@@ -905,18 +965,18 @@ onMounted(() => {
   .g3,
   .g4,
   .g2 {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 560px) {
-  .home:lang(fr) .g3,
-  .home:lang(fr) .g4,
-  .home:lang(fr) .g2 {
+  .home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .g3,
+  .home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .g4,
+  .home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .g2 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .home:lang(fr) .ad-slot {
+  .home:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .ad-slot {
     grid-column: auto;
   }
 
@@ -930,17 +990,21 @@ onMounted(() => {
   }
 
   .stats-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .g3,
   .g4,
   .g2 {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .tier-tabs button {
     padding: 6px 8px;
   }
+}
+@media (max-width: 480px) {
+  .g2, .g3, .g4 { grid-template-columns: minmax(0, 1fr); }
+  .ad-slot { grid-column: auto; }
 }
 </style>

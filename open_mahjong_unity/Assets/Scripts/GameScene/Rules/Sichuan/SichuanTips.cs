@@ -8,27 +8,39 @@ internal static class SichuanTips {
     public static HashSet<int> Tingpai(TingpaiQuery q) {
         // 血流弃三张后的逻辑手牌为 10 张；包含副露的标准川麻始终为 13 张。
         if (SichuanLobby.IsXueliu(q.SubRule) || q.Hand.Count + (q.Melds?.Count ?? 0) * 3 == 10) {
-            return XueliuTips.Tingpai(q.Hand, q.Melds, q.SubRule == "sichuan/xueliu_exchange" ? 4 : 3, UsesExchangeScoring(q.SubRule, q.DetailedConfig));
+            return XueliuTips.Tingpai(q.Hand, q.Melds, SichuanLobby.IsExchange(q.SubRule) ? 4 : 3, UsesExchangeScoring(q.SubRule, q.DetailedConfig));
         }
+        // 保留基本牌型的候选张；双打未缺门由 Describe 标红说明，不能提前过滤而让提示消失。
         return SichuanExternal.TingpaiCheck(q.Hand, q.Melds ?? new List<string>());
     }
 
+    internal static bool HasMissingSuit(List<int> hand, List<string> melds) {
+        var suits = new HashSet<int>();
+        foreach (int tile in hand) suits.Add(tile / 10);
+        if (melds != null) foreach (string meld in melds)
+            if (meld.Length > 1 && int.TryParse(meld.Substring(1), out int tile)) suits.Add(tile / 10);
+        return suits.Count > 0 && suits.Count <= 2;
+    }
+
     internal static bool UsesExchangeScoring(string subRule, Dictionary<string, object> config) {
-        if (subRule != "sichuan/xueliu_exchange") return false;
+        if (!SichuanLobby.IsExchange(subRule)) return false;
         return config == null || !config.TryGetValue("xueliu_exchange_scoring", out object value)
             || !bool.TryParse(value?.ToString(), out bool enabled) || enabled;
     }
 
     public static WaitTileHint Describe(WaitHintQuery q) {
+        if (SichuanLobby.IsDoubles(q.SubRule) && !HasMissingSuit(q.HandWithWin, q.Melds)) return WaitTileHint.None("需缺门");
         int dingque = q.ExcludedSuit;
         if (dingque >= 1 && dingque <= 3
             && (q.HandWithWin.Exists(t => t / 10 == dingque)
                 || (q.Melds != null && q.Melds.Exists(m => m.Length > 1
                     && int.TryParse(m.Substring(1), out int tile) && tile / 10 == dingque)))) {
-            return WaitTileHint.None("未满足");
+            return WaitTileHint.None("需缺门");
         }
+        if (q.SubRule == SichuanLobby.SbrExchange) return SbrExchangeTips.Describe(q);
         if (SichuanLobby.IsXueliu(q.SubRule)) {
-            int meldCount = q.SubRule == "sichuan/xueliu_exchange" ? 4 : 3;
+            if (!HasMissingSuit(q.HandWithWin, q.Melds)) return WaitTileHint.None("需缺门");
+            int meldCount = SichuanLobby.IsExchange(q.SubRule) ? 4 : 3;
             bool exchange = UsesExchangeScoring(q.SubRule, q.DetailedConfig);
             int ron = XueliuTips.Fan(q.HandWithWin, q.Melds, false, meldCount, exchange);
             int zimo = XueliuTips.Fan(q.HandWithWin, q.Melds, true, meldCount, exchange);
@@ -39,6 +51,7 @@ internal static class SichuanTips {
                 ? WaitTileHint.TsumoOnly($"仅自摸 {zimo}番")
                 : WaitTileHint.None(zimo > 0 ? "未起和" : "未满足");
         }
+        if (!HasMissingSuit(q.HandWithWin, q.Melds)) return WaitTileHint.None("需缺门");
         var result = SichuanExternal.HepaiCheck(q.HandWithWin, q.Melds, new List<string>(), q.HepaiTile, q.ExcludedSuit, false);
         return result.Item2.Count > 0 && result.Item1 >= q.HepaiLimit
             ? WaitTileHint.Ron($"{result.Item1}番")
@@ -50,14 +63,31 @@ internal static class SichuanTips {
 internal static class XueliuTips {
     public static HashSet<int> Tingpai(List<int> hand, List<string> melds, int meldCount = 3, bool modernExchange = false) {
         var waits = new HashSet<int>();
-        var candidate = new List<int>(hand);
-        for (int suit = 1; suit <= 3; suit++) {
-            for (int rank = 1; rank <= 9; rank++) {
-                int tile = suit * 10 + rank;
-                candidate.Add(tile);
-                if (EvaluateFan(candidate, melds, false, meldCount, modernExchange, false) > 0) waits.Add(tile);
-                candidate.RemoveAt(candidate.Count - 1);
+        melds = melds ?? new List<string>();
+        if (hand == null || (meldCount != 3 && meldCount != 4) || melds.Count > meldCount
+            || hand.Count != (meldCount - melds.Count) * 3 + 1) {
+            return waits;
+        }
+        var candidates = StandardMahjongSolver.StandardWaitingTiles(hand, allowHonors: false, allowFifthCopy: false);
+        if (modernExchange && melds.Count == 0 && hand.Count == 13) {
+            var counts = new int[40];
+            for (int i = 0; i < hand.Count; i++) {
+                int t = hand[i];
+                if (t >= 11 && t <= 39) counts[t]++;
             }
+            int oddCount = 0, oddTile = -1;
+            for (int t = 11; t < 40; t++) {
+                if ((counts[t] & 1) == 1) { oddCount++; oddTile = t; }
+            }
+            if (oddCount == 1) candidates.Add(oddTile);
+        }
+        if (candidates.Count == 0) return waits;
+        var candidate = new List<int>(hand.Count + 1);
+        candidate.AddRange(hand);
+        candidate.Add(0);
+        foreach (int tile in candidates) {
+            candidate[candidate.Count - 1] = tile;
+            if (EvaluateFan(candidate, melds, false, meldCount, modernExchange, false) > 0) waits.Add(tile);
         }
         return waits;
     }

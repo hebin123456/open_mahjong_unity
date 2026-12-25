@@ -20,13 +20,24 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     [SerializeField] private Image faceBackground; // 标准手牌的牌体底图
     [SerializeField] private Button tileButton;  // 按钮组件
 
+    public Image BadgeBody => faceBackground != null && faceBackground.enabled ? faceBackground : tileImage;
+    public Image FaceArtwork => tileImage;
+    public Transform BadgeAnchor => TileFaceOverlay.Get(transform);
+
     // 将私有字段改为公共属性
     public int tileId;   // 牌的ID（如"11"表示一万）
     public bool currentGetTile;   // 摸牌标记：仅用于服务端摸切/手切判定（拖入手牌排序后仍需保留）
     public bool isDrawSlotPinned;   // 固定标记：是否固定显示在独立摸牌区（手动理牌拖入主列后清除，不影响 currentGetTile）
+    internal int InitialHandIndex { get; set; } = -1;
     public int handSortIndex;   // 手牌排序位置，数值越大越靠右
     /// <summary>本地已发出切牌请求的实例标记；回包删牌优先认它，避免 sibling 收拢后误删。</summary>
     public bool pendingLocalCut;
+    private bool handFaceDown;
+    public void SetHandFaceDown(bool faceDown) {
+        if (handFaceDown == faceDown) return;
+        handFaceDown = faceDown;
+        RefreshVisual();
+    }
 
     private bool isHovering = false; // 是否正在悬停
     private bool isSelectable = true;
@@ -36,9 +47,15 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     private static int lastHandledPointerFrame = -1;
     private static int lastGlobalPointerUpFrame = -1;
     private static TileCard pointerDownCard;
+    private static int pointerDownId = -1;
     private RectTransform slotHitRect;
 
     private void Awake() {
+        TileInstances<TileCard>.Register(this);
+        // 花纹图层仅用于显示，关闭射线拦截，避免缩放/偏移超出 Button 底边后挡住下层 fill 原槽位点击区。
+        if (tileImage != null) {
+            tileImage.raycastTarget = false;
+        }
         if (tileButton != null) {
             TileCardDragRelay relay = tileButton.GetComponent<TileCardDragRelay>();
             if (relay == null) {
@@ -89,6 +106,12 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         }
         slotImage.raycastTarget = true;
         slotHitRect = slotGo.GetComponent<RectTransform>();
+        if (slotHitRect != null) {
+            slotHitRect.anchorMin = new Vector2(0.5f, 0.5f);
+            slotHitRect.anchorMax = new Vector2(0.5f, 0.5f);
+            slotHitRect.pivot = new Vector2(0.5f, 0.5f);
+            slotHitRect.anchoredPosition = Vector2.zero;
+        }
         TileCardSlotClickRelay slotRelay = slotGo.GetComponent<TileCardSlotClickRelay>();
         if (slotRelay == null) {
             slotRelay = slotGo.AddComponent<TileCardSlotClickRelay>();
@@ -120,35 +143,59 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     private void OnEnable()
     {
         if (tileImage != null && tileId >= 0) RefreshVisual();
-        // Unity 的 EventSystem 在“物体出现在鼠标下方”时不会自动触发 OnPointerEnter。
-        // 这里做一次主动检测，确保提示能立刻出现。
-        StartCoroutine(CheckHoverOnEnableNextFrame());
+        // EventSystem 每帧按最上层命中派发进入/离开事件，鼠标不动时新摸入的牌也适用。
+        // 不在这里补设悬停：被遮挡或动画途中的牌可能收不到对应的离开事件，导致提示残留。
     }
 
     private void Update() {
         if (HandCardDragController.IsDragging || HandCardDragController.SuppressPointerHover) {
             return;
         }
-        if (Input.GetMouseButtonUp(0)) {
+        if (Input.touchCount == 0 && !WindowFocusClickProtection.MouseBlocked && Input.GetMouseButtonUp(0)) {
             HandleGlobalPointerUp(Input.mousePosition);
         }
 
         for (int i = 0; i < Input.touchCount; i++) {
             Touch touch = Input.GetTouch(i);
+            if (touch.fingerId != pointerDownId) continue;
+            if (touch.phase == TouchPhase.Canceled) {
+                ClearPendingPointerState();
+                continue;
+            }
             if (touch.phase == TouchPhase.Ended) {
                 HandleGlobalPointerUp(touch.position);
             }
         }
     }
 
-    public static void NotifyPointerDown(TileCard card) {
+    public static bool NotifyPointerDown(TileCard card, int pointerId) {
+        // A second finger must not take over a pending discard or drag.
+        if (pointerDownCard != null && pointerDownId != pointerId) return false;
         pointerDownCard = card;
+        pointerDownId = pointerId;
+        return true;
     }
+
+    public static bool IsCanceledTouch(PointerEventData eventData) {
+        if (eventData.pointerId < 0) return false;
+        for (int i = 0; i < Input.touchCount; i++) {
+            Touch touch = Input.GetTouch(i);
+            if (touch.fingerId == eventData.pointerId) return touch.phase == TouchPhase.Canceled;
+        }
+        return false;
+    }
+
+    public static bool IsOtherPointer(PointerEventData eventData) =>
+        pointerDownCard != null && pointerDownId != eventData.pointerId;
 
     public static void NotifyPointerUp(TileCard card) {
         if (pointerDownCard == card) {
             pointerDownCard = null;
         }
+    }
+
+    internal static void ClearPendingMousePress() {
+        if (pointerDownId < 0) ClearPendingPointerState();
     }
 
     public static void ClearPendingPointerState() {
@@ -171,6 +218,11 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         }
         if (!skipSameCardCheck && !pressCard.IsSameCardReleasePoint(releaseScreenPos)) {
             return false;
+        }
+        // 换六张阶段点击手牌只调整选牌，不发送普通出牌请求。
+        if (GameCanvas.Instance != null && GameCanvas.Instance.TryHandleChangshaExchangeTileClick(pressCard)) {
+            lastHandledPointerFrame = Time.frameCount;
+            return true;
         }
         // 血流开局选三张使用同一套手牌点击命中，但不发送普通 cut。
         if (GameCanvas.Instance != null && GameCanvas.Instance.TryHandleXueliuTileClick(pressCard)) {
@@ -226,16 +278,8 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     }
 
     private static bool ShouldUseHandCutConfirm() {
-        if (!GameSettings.Current.IsHandCutConfirmEnabled) {
-            return false;
-        }
-        if (RiichiCutSelectionController.Instance.IsActive) {
-            return false;
-        }
-        if (GameCanvas.Instance.IsHandRecordPlayback()) {
-            return false;
-        }
-        return true;
+        // 普通切牌、立直/报听候选切牌共用同一确认与提示流程；确认后才区分发送的动作。
+        return GameSettings.Current.IsHandCutConfirmEnabled && !GameCanvas.Instance.IsHandRecordPlayback();
     }
 
     private bool IsSameCardReleasePoint(Vector2 screenPosition) {
@@ -302,7 +346,8 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     public void RefreshVisual() {
         RectTransform cardRect = transform as RectTransform;
         Vector2 previousSize = cardRect.rect.size;
-        if (!TileFaceFit.ApplyHandLayers(cardRect, tileImage, ref faceBackground, tileId)) {
+        int displayId = handFaceDown ? ConfigManager.HandBackImageId : tileId;
+        if (!TileFaceFit.ApplyHandLayers(cardRect, tileImage, ref faceBackground, displayId)) {
             Debug.LogError($"找不到牌面图片: {tileId}");
         }
         if (GameCanvas.Instance != null && transform.parent == GameCanvas.Instance.HandCardsContainer) {
@@ -311,19 +356,27 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         }
         ApplyDisplayColor();
         GuangdongMilTileVisual.Refresh(transform, tileId);
-        RuleTileBadge.Apply(this, tileId);
+        RuleTileBadge.Apply(this, displayId);
         WenzhouJokerBadge.Refresh(this);
+        TileCornerLabel.Apply(transform, displayId);
+        DoraTileSheen.Apply(transform, displayId);
     }
+
+    public void RefreshRuleBack() => DuocaiTileVisual.ApplyHandBack(tileId, faceBackground);
 
     /// OntileClick 是出牌方法 如果牌属性currentGetTile为flase则为手切，如果为true则为摸切
     private void OnTileClick()
     {
+        if (NetworkManager.Instance?.TableInputHeld == true) return;
         Debug.Log($"点击了牌: {tileId},{currentGetTile}");
         if (!IsSelectableForCut()) {
             Debug.Log("该牌不可出（定缺/食替/立直限制）");
             return;
         }
-        // 立直选牌模式优先：仅向服务器发送 riichi_cut 请求；候选过滤已由 SetSelectable 完成。
+        if (RiichiCutSelectionController.Instance.IsChoosingHandTarget) {
+            RiichiCutSelectionController.Instance.SubmitHandTarget(tileId);
+            return;
+        }
         if (RiichiCutSelectionController.Instance.IsActive) {
             GameCanvas.Instance.MarkPendingLocalCut(this);
             int cutIndex = transform.GetSiblingIndex();
@@ -393,6 +446,14 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         ApplyDisplayColor();
     }
 
+    private bool exchangeReceipt;
+
+    internal void SetExchangeReceipt(bool active) {
+        exchangeReceipt = active;
+        GetComponent<HoverEventTrigger>()?.SetReceiptLift(active ? .45f : 0f);
+        ApplyDisplayColor();
+    }
+
     private void ApplyDisplayColor() {
         if (tileImage == null) return;
         Color color = Color.white;
@@ -405,10 +466,13 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         else if (hasDangerOverlay) {
             color = DangerOverlayColor;
         }
-        tileImage.color = color;
+        Color background = exchangeReceipt ? new Color(1f, .86f, .42f, 1f) : color;
+        tileImage.color = faceBackground && faceBackground.enabled ? color : background;
         if (faceBackground != null && faceBackground.enabled) {
-            faceBackground.color = color;
+            faceBackground.color = background;
         }
+        WashizuTile.ApplyHandVisual(transform, tileId, faceBackground, tileImage);
+        RefreshRuleBack();
     }
 
     /// <summary>
@@ -450,7 +514,7 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         // 鼠标移到/移出其它手牌都不改变提示（否则移开任意牌都会把立起牌的固定提示清掉）。
         if (!ShouldUseHandCutConfirm())
         {
-            TipsContainer.Instance.EndCutPreviewTips();
+            TipsContainer.Instance.EndCutPreviewTipsAfterPointerExit(eventData);
         }
         // 恢复所有3D卡牌
         Card3DHoverManager.Instance.OnCardExit();
@@ -483,6 +547,10 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
 
         // 执行听牌检测
         HashSet<int> waitingTiles = RuleTips.ComputeWaiting(RuleRegistry.Current, new TingpaiQuery {
+            OnReady = () => {
+                if (this != null && isActiveAndEnabled && (isHovering || ignoreHoverGate && HandCardSelectionController.Instance?.IsArmed(this) == true))
+                    CheckCutTileTips(ignoreHoverGate);
+            },
             SubRule = GameSession.Current.SubRule,
             Hand = tempHandTiles,
             Melds = NormalGameStateManager.Instance.player_to_info["self"].combination_tiles ?? new List<string>(),
@@ -512,42 +580,12 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
         }
     }
 
-    private System.Collections.IEnumerator CheckHoverOnEnableNextFrame()
-    {
-        // 等一帧，保证 UI 布局/RectTransform 已就绪，否则射线检测可能拿到旧位置
-        yield return null;
-
-        if (!isActiveAndEnabled) yield break;
-        if (EventSystem.current == null) yield break;
-        if (HandCardDragController.SuppressPointerHover) yield break;
-
-        // 构造一次 PointerEventData，进行 UI Raycast
-        PointerEventData pointerData = new PointerEventData(EventSystem.current)
-        {
-            position = Input.mousePosition
-        };
-
-        List<RaycastResult> results = new List<RaycastResult>();
-        EventSystem.current.RaycastAll(pointerData, results);
-
-        // 找到射线命中的第一个 TileCard 是否就是自己（或自己的子物体）
-        foreach (var r in results)
-        {
-            if (r.gameObject == null) continue;
-            if (r.gameObject == gameObject || r.gameObject.transform.IsChildOf(transform))
-            {
-                isHovering = true;
-                CheckCutTileTips();
-                break;
-            }
-        }
-    }
-
     private void OnDestroy()
     {
+        TileInstances<TileCard>.Unregister(this);
         HandCardSelectionController.Instance?.OnCardDestroyed(this);
         // 隐藏提示（参照tips的设计模式）
-        TipsContainer.Instance?.HideTips();
+        if (TipsContainer.Instance != null) TipsContainer.Instance.HideTips();
         // 清除3D卡牌高亮效果（如果正在悬停）
         if (isHovering)
         {
@@ -561,6 +599,8 @@ public class TileCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
 /// </summary>
 public class TileCardDragRelay : MonoBehaviour, IPointerDownHandler, IDragHandler, IPointerUpHandler, IPointerClickHandler {
     private TileCard owner;
+    private int pressPointerId = int.MinValue;
+    private void OnDisable() => pressPointerId = int.MinValue;
 
     public void Bind(TileCard card) {
         owner = card;
@@ -577,7 +617,8 @@ public class TileCardDragRelay : MonoBehaviour, IPointerDownHandler, IDragHandle
         if (eventData.button != PointerEventData.InputButton.Left) {
             return;
         }
-        TileCard.NotifyPointerDown(owner);
+        if (!TileCard.NotifyPointerDown(owner, eventData.pointerId)) return;
+        pressPointerId = eventData.pointerId;
         HandCardDragController.Instance.OnPointerDown(owner, eventData);
     }
 
@@ -585,12 +626,22 @@ public class TileCardDragRelay : MonoBehaviour, IPointerDownHandler, IDragHandle
         if (owner == null || eventData.button != PointerEventData.InputButton.Left) {
             return;
         }
+        if (pressPointerId != eventData.pointerId || TileCard.IsOtherPointer(eventData)) return;
         HandCardDragController.Instance.OnDrag(owner, eventData);
     }
 
     public void OnPointerUp(PointerEventData eventData) {
         // 手牌只接受左键的拖拽与点击出牌；右键/中键交由快捷键控制器处理，手牌本身不出牌。
         if (owner == null || eventData.button != PointerEventData.InputButton.Left) {
+            return;
+        }
+        if (pressPointerId != eventData.pointerId || TileCard.IsOtherPointer(eventData)) return;
+        pressPointerId = int.MinValue;
+        if (WindowFocusClickProtection.Blocks(eventData)) return;
+        // uGUI sends PointerUp for canceled touches too. Cancellation is not a discard.
+        if (TileCard.IsCanceledTouch(eventData)) {
+            HandCardDragController.Instance.AbortActivePress("触摸已取消");
+            TileCard.NotifyPointerUp(owner);
             return;
         }
         bool dragHandled = HandCardDragController.Instance.OnPointerUp(owner, eventData);
@@ -614,6 +665,8 @@ public class TileCardDragRelay : MonoBehaviour, IPointerDownHandler, IDragHandle
 /// </summary>
 public class TileCardSlotClickRelay : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IPointerClickHandler {
     private TileCard owner;
+    private int pressPointerId = int.MinValue;
+    private void OnDisable() => pressPointerId = int.MinValue;
 
     public void Bind(TileCard card) {
         owner = card;
@@ -628,13 +681,20 @@ public class TileCardSlotClickRelay : MonoBehaviour, IPointerDownHandler, IPoint
             return;
         }
         if (eventData.button == PointerEventData.InputButton.Left) {
-            TileCard.NotifyPointerDown(owner);
+            if (TileCard.NotifyPointerDown(owner, eventData.pointerId)) pressPointerId = eventData.pointerId;
         }
     }
 
     public void OnPointerUp(PointerEventData eventData) {
         // 槽位点击区同样只接受左键出牌；右键不触发任何出牌。
         if (owner == null || eventData.button != PointerEventData.InputButton.Left) {
+            return;
+        }
+        if (pressPointerId != eventData.pointerId || TileCard.IsOtherPointer(eventData)) return;
+        pressPointerId = int.MinValue;
+        if (WindowFocusClickProtection.Blocks(eventData)) return;
+        if (TileCard.IsCanceledTouch(eventData)) {
+            TileCard.NotifyPointerUp(owner);
             return;
         }
         if (Time.frameCount > HandCardDragController.BlockTileClickUntilFrame) {

@@ -17,7 +17,9 @@ from .heuristic_bot import (
     choose_turn_plan as choose_turn_plan_v3,
 )
 from .rules import kong_candidates, kong_win_candidates
-from .scoring import best_win_result
+from .profile import rules_for, score_for_state
+from .w_rules import is_w
+from . import w_bot
 from .hongque_debug import get_debug_forced_discard
 from .wait_action import actions_for_viewer
 from ..public.ai.bot_executor import run_room_bot_cpu
@@ -49,17 +51,15 @@ async def bot_turn(game_state, tick: int) -> None:
         player_index = player.index
         smart = player.user_id == 2
         heuristic = player.user_id == 3
-        kong = tuple(dict(item) for item in (
-            kong_candidates(player.hand, player.melds)
-            + kong_win_candidates(player.hand, player.melds)
-        ))
-        before_first_discard = not any(item.discards for item in game_state.players)
-        wall_empty = not game_state.wall
+        drawn_tile = player.drawn_tile
         if smart or heuristic:
+            kong = tuple(dict(item) for item in (
+                rules_for(game_state).kong_candidates(player.hand, player.melds)
+                + rules_for(game_state).kong_win_candidates(player.hand, player.melds)
+            ))
             visible = visible_codes_for(game_state, player.index)
             supplements = player.supplements
             wall_count = len(game_state.wall)
-            drawn_tile = player.drawn_tile
             last_draw_was_supplement = player.last_draw_was_supplement
         if heuristic:
             opponents = tuple(
@@ -67,7 +67,16 @@ async def bot_turn(game_state, tick: int) -> None:
                 if item.index != player_index
             )
 
-    if smart:
+    if is_w(game_state) and (smart or heuristic):
+        if score_for_state(game_state, player) is not None and game_state.game_status != "onlycut_after_action":
+            plan = {"action": "win"}
+        else:
+            tile = await run_room_bot_cpu(game_state, w_bot.choose_discard, hand, melds, visible,
+                                         drawn_tile, game_state.hongque_colourless)
+            plan = {"action": "discard", "tile": tile}
+            if tile is None and player.supplements < 2 and game_state.wall:
+                plan = {"action": "supplement"}
+    elif smart:
         plan = await run_room_bot_cpu(
             game_state, choose_turn_plan, hand, melds, visible, kong,
             supplements=supplements, wall_count=wall_count,
@@ -83,18 +92,7 @@ async def bot_turn(game_state, tick: int) -> None:
             opponents=opponents,
         )
     else:
-        result = await run_room_bot_cpu(
-            game_state, best_win_result, hand, melds,
-            self_draw=True, before_first_discard=before_first_discard,
-            wall_empty=wall_empty,
-        )
-        if result is not None or any(item.get("kind") == "kong_win" for item in kong):
-            plan = {"action": "win"}
-        else:
-            plan = {
-                "action": "discard",
-                "tile": game_state._rng.choice(hand) if hand else None,
-            }
+        plan = {"action": "discard", "tile": drawn_tile if drawn_tile in hand else (hand[-1] if hand else None)}
 
     await wait_bot_delay(game_state, started_at, BOT_ACTION_DELAY)
     if game_state.phase != "turn" or game_state.action_tick != tick \
@@ -102,7 +100,7 @@ async def bot_turn(game_state, tick: int) -> None:
         return
     player = game_state.players[player_index]
     action = plan.get("action")
-    if game_state.game_status == "onlycut_after_action" and action == "win":
+    if action == "win" and "win" not in game_state._legal_turn_actions(player)[0]:
         if player.supplements < 2 and game_state.wall:
             action = "supplement"
         else:
@@ -119,13 +117,13 @@ async def bot_turn(game_state, tick: int) -> None:
         )
         return
     code = plan.get("tile")
-    if game_state.Debug:
+    if game_state.Debug and (smart or heuristic):
         forced = get_debug_forced_discard(game_state, player.index)
         if forced in player.hand:
             code = forced
     if code not in player.hand:
         code = player.drawn_tile if player.drawn_tile in player.hand else (
-            game_state._rng.choice(player.hand) if player.hand else None
+            player.hand[-1] if player.hand else None
         )
     if code is not None:
         await game_state.submit_action(
@@ -135,6 +133,13 @@ async def bot_turn(game_state, tick: int) -> None:
 
 
 def visible_codes_for(game_state, player_index: int) -> tuple[str, ...]:
+    if is_w(game_state):
+        visible = list(game_state.players[player_index].hand)
+        for player in game_state.players:
+            visible.extend(player.discards)
+            for meld in player.melds:
+                visible.extend(meld.get("tiles", ()))
+        return tuple(sorted(visible))
     visible = set(game_state.players[player_index].hand)
     for player in game_state.players:
         visible.update(player.discards)
@@ -177,10 +182,23 @@ async def bot_claim(game_state, player_index: int, tick: int) -> None:
             melds = tuple(dict(meld) for meld in player.melds)
             candidates = tuple(dict(item) for item in candidates)
             visible = visible_codes_for(game_state, player_index)
-        claim_fn = choose_claim_plan_v3 if player.user_id == 3 else choose_claim_plan
-        plan = await run_room_bot_cpu(
-            game_state, claim_fn, hand, melds, candidates, visible
-        )
+            wall_count = len(game_state.wall)
+            opponents = tuple(
+                OpponentView.from_player(item)
+                for item in game_state.players
+                if item.index != player_index
+            ) if player.user_id == 3 and not is_w(game_state) else ()
+        if player.user_id not in (2, 3):
+            plan = {"action": "pass"}
+        else:
+            claim_fn = w_bot.choose_claim_plan if is_w(game_state) else choose_claim_plan_v3 if player.user_id == 3 else choose_claim_plan
+            if is_w(game_state):
+                extra = {"include_colourless": game_state.hongque_colourless}
+            elif player.user_id == 3:
+                extra = {"wall_count": wall_count, "opponents": opponents}
+            else:
+                extra = {}
+            plan = await run_room_bot_cpu(game_state, claim_fn, hand, melds, candidates, visible, **extra)
         await wait_bot_delay(game_state, started_at, BOT_ACTION_DELAY)
         if game_state.phase != "claim" or game_state.action_tick != tick:
             return

@@ -9,7 +9,6 @@ public partial class GamePlayerPanel {
     const string RecordPerspectiveSpritePath = "Icon/iconmonstr.com/iconmonstr-arrow-right-circle-lined-240";
     const string StickerIconPath = "Icon/iconmonstr.com/iconmonstr-x-mark-square-lined-240";
     const string StickerMutedIconPath = "Icon/iconmonstr.com/iconmonstr-x-mark-square-filled-240";
-    const string MenuFontResource = "font/Chinese/AlibabaPuHuiTi/AlibabaPuHuiTi-3-55-Regular SDF";
     const float MenuButtonSize = 76f;
 
     static readonly Color MenuBg = new Color(0.08f, 0.08f, 0.1f, 0.94f);
@@ -33,7 +32,7 @@ public partial class GamePlayerPanel {
 
         if (_boundState == "gamestate" && IsSelfPanel()) {
             GameCanvas.Instance?.HideAllPlayerActionMenus();
-            ProfileOnClick.OpenPlayerInfo(_boundUserId);
+            ProfileOnClick.OpenPlayerInfo(_boundUserId, CurrentProfileRule(false));
             return true;
         }
 
@@ -45,7 +44,6 @@ public partial class GamePlayerPanel {
         if (!willShow) return true;
 
         RefreshActionMenuVisual();
-        ApplyActionMenuPosition();
         actionMenu.SetActive(true);
         actionMenu.transform.SetAsLastSibling();
         RectTransform menuRt = actionMenu.transform as RectTransform;
@@ -61,16 +59,6 @@ public partial class GamePlayerPanel {
 
     public void EnsureActionMenu() {
         if (GoToRecordSelectButton != null) GoToRecordSelectButton.gameObject.SetActive(false);
-        Transform found = transform.Find(ActionMenuName);
-        if (found != null) BindExistingActionMenu(found);
-        else if (actionMenu == null) CreateActionMenu();
-        if (actionMenu != null && recordPerspectiveButton == null) {
-            Transform goTo = actionMenu.transform.Find("GoToButton");
-            recordPerspectiveButton = goTo != null
-                ? goTo.GetComponent<Button>()
-                : CreateMenuButton(actionMenu.transform, "GoToButton", "转到", Resources.Load<Sprite>(RecordPerspectiveSpritePath));
-        }
-        LoadMuteSpritesIfNeeded();
         ApplyMuteIconsToButton();
         BindActionMenuButtons();
         RefreshActionMenuVisual();
@@ -92,7 +80,16 @@ public partial class GamePlayerPanel {
             NotificationManager.Instance?.ShowTip("玩家资料", false, "外部牌谱玩家，无本站资料");
             return;
         }
-        ProfileOnClick.OpenPlayerInfo(_boundUserId);
+        ProfileOnClick.OpenPlayerInfo(_boundUserId, CurrentProfileRule(_boundState == "record"));
+    }
+
+    static string CurrentProfileRule(bool useRecordContext) {
+        GameRecordManager record = GameRecordManager.Instance;
+        if (useRecordContext && record != null
+            && record.TryGetActiveRecordRuleContext(out string roomRule, out string subRule, out string matchQueueType))
+            return RankedRules.ProfileRule(roomRule, subRule, matchQueueType);
+        return RankedRules.ProfileRule(GameSession.Current?.RoomRule, GameSession.Current?.SubRule,
+            GameSession.Current?.MatchQueueType);
     }
 
     void OnMuteClicked() {
@@ -124,7 +121,7 @@ public partial class GamePlayerPanel {
     void RefreshMuteVisual() {
         bool muted = IsStickerMutedForBoundPlayer();
         ApplyMuteIconsToButton();
-        if (muteButtonLabel != null) muteButtonLabel.text = muted ? "显示" : "屏蔽";
+        if (muteButtonLabel != null) TableText.Set(muteButtonLabel, muted ? "显示" : "屏蔽");
         Image muteBg = muteButton != null ? muteButton.GetComponent<Image>() : null;
         if (muteBg != null) muteBg.color = muted ? ButtonMutedBg : ButtonBg;
     }
@@ -149,6 +146,20 @@ public partial class GamePlayerPanel {
             recordPerspectiveButton.onClick.RemoveListener(OnRecordPerspectiveClicked);
             recordPerspectiveButton.onClick.AddListener(OnRecordPerspectiveClicked);
         }
+    }
+
+#if UNITY_EDITOR
+    public void BakeActionMenu() {
+        Transform root = transform.Find(ActionMenuName);
+        if (root != null) BindExistingActionMenu(root);
+        else CreateActionMenu();
+        Transform goTo = actionMenu.transform.Find("GoToButton");
+        recordPerspectiveButton = goTo != null ? goTo.GetComponent<Button>()
+            : CreateMenuButton(actionMenu.transform, "GoToButton", "转到", Resources.Load<Sprite>(RecordPerspectiveSpritePath));
+        LoadMuteSpritesIfNeeded();
+        ApplyActionMenuPosition();
+        HideActionMenu();
+        if (GoToRecordSelectButton != null) GoToRecordSelectButton.gameObject.SetActive(false);
     }
 
     void BindExistingActionMenu(Transform root) {
@@ -251,7 +262,7 @@ public partial class GamePlayerPanel {
         labelGo.layer = gameObject.layer;
         labelGo.transform.SetParent(go.transform, false);
         TextMeshProUGUI tmp = labelGo.GetComponent<TextMeshProUGUI>();
-        TMP_FontAsset font = Resources.Load<TMP_FontAsset>(MenuFontResource);
+        TMP_FontAsset font = PlatformTypography.ChineseRegular;
         if (font != null) tmp.font = font;
         tmp.text = label;
         tmp.fontSize = 16f;
@@ -263,6 +274,7 @@ public partial class GamePlayerPanel {
         labelGo.GetComponent<RectTransform>().sizeDelta = new Vector2(MenuButtonSize - 8f, 20f);
         return button;
     }
+#endif
 
     bool IsSelfPanel() {
         if (_boundPosition == "self") return true;
@@ -272,9 +284,11 @@ public partial class GamePlayerPanel {
 
     bool IsLeftPanel() {
         if (_boundPosition == "left") return true;
+        if (gameObject.name == "#LeftPlayer") return true;
         return GameCanvas.Instance != null && GameCanvas.Instance.PlayerLeftPanel == this;
     }
 
+#if UNITY_EDITOR
     void ApplyActionMenuPosition() {
         if (actionMenu == null) return;
         RectTransform rt = actionMenu.transform as RectTransform;
@@ -291,11 +305,12 @@ public partial class GamePlayerPanel {
         stickerVisibleSprite = Resources.Load<Sprite>(StickerIconPath);
         stickerMutedSprite = Resources.Load<Sprite>(StickerMutedIconPath);
     }
+#endif
 
     void Update() {
         if (actionMenu == null || !actionMenu.activeSelf) return;
         if (Time.frameCount <= _ignoreClickOutsideFrame) return;
-        if (!Input.GetMouseButtonDown(0)) return;
+        if (WindowFocusClickProtection.MouseBlocked || !Input.GetMouseButtonDown(0)) return;
         if (IsPointerOverActionMenuOrAvatar()) return;
         HideActionMenu();
     }

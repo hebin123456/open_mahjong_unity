@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -8,6 +9,7 @@ public class Qingque_Create_RoomConfig {
     public bool ClaimProtection { get; set; } = true;
     public string RoomName { get; set; }
     public int GameRound { get; set; }
+    public bool UnlimitedRounds { get; set; }
     public string Password { get; set; }
     public string Rule { get; set; }
     public string SubRule { get; set; }
@@ -21,9 +23,8 @@ public class Qingque_Create_RoomConfig {
     public bool TacticalCall { get; set; }
     public string HepaiWay { get; set; } // head_bump / multi_ron（虹雀使用）
     public string EventId { get; set; }
-    public int? StartingScore { get; set; } // 萧山馆规：开局积分（每人初始持有）
-    public int? TotalCap { get; set; }      // 萧山馆规：总倍率封顶
-    public System.Collections.Generic.Dictionary<string, object> DetailedConfig { get; set; } // 馆规选项（萧山「有财神必须爆头」等）
+    public Dictionary<string, object> DetailedConfig { get; set; }
+    public Dictionary<string, object> NanchangDetailedConfig { get; set; }
 
     public bool Validate(out string error, bool passwordToggle, bool setRandomSeedToggle) {
         if (string.IsNullOrEmpty(RoomName)) {

@@ -5,7 +5,7 @@ using TMPro;
 using System;
 using UnityEngine.UI;
 
-public class EndResultPanel : MonoBehaviour {
+public partial class EndResultPanel : MonoBehaviour {
     public enum EndResultTileLayout {
         /// <summary>和牌：暗手 + 分隔 + 副露 + 分隔 + 和牌张（最右侧）。</summary>
         HuWithWinTile,
@@ -93,6 +93,8 @@ public class EndResultPanel : MonoBehaviour {
     private bool chajiaoHasRefund = false;
 
     public static EndResultPanel Instance { get; private set; }
+    internal bool HasPresentedTotal => FanCountTotalPanel != null && FanCountTotalPanel.activeSelf;
+    internal bool HasConfirmedResult => endButtonConfirmed;
     public GameObject CardPrefab => StaticCardPrefab;
     public GameObject HideSplitPrefab => HideSplit;
     private const string StateNone = "";
@@ -107,6 +109,7 @@ public class EndResultPanel : MonoBehaviour {
     private bool endButtonConfirmed = false;
     // 当前赢家在本局结算中的实际净得点。
     private int? currentWinnerPointDelta;
+    private SettlementTotalDisplay nanchangSettlementTotal;
     private const string HidePanelButtonText = "隐藏面板";
     private const string ShowPanelButtonText = "显示面板";
 
@@ -177,7 +180,7 @@ public class EndResultPanel : MonoBehaviour {
         SetPanelContentVisible(true);
     }
 
-    public void StartShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, int hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
+    public void StartShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, double hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
             showResultCoroutine = null;
@@ -187,20 +190,21 @@ public class EndResultPanel : MonoBehaviour {
             RoundEndTiming.HuConfirmCountdownSeconds));
     }
 
-    public void PrepareShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, int hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, RiichiEndResultExtras riichiExtras = null, Dictionary<int, int> scoreChanges = null, bool suppressHandReveal = false, EndResultTileLayout tileLayout = EndResultTileLayout.HuWithWinTile) {
+    public void PrepareShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, double hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, RiichiEndResultExtras riichiExtras = null, Dictionary<int, int> scoreChanges = null, bool suppressHandReveal = false, EndResultTileLayout tileLayout = EndResultTileLayout.HuWithWinTile, int publicBaoTile = 0) {
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
             showResultCoroutine = null;
         }
         InitializeShowResult(hepai_player_index, player_to_score, hu_score, hu_fan, hu_class, hepai_player_hand, hepai_player_huapai, hepai_player_combination_mask, riichiExtras, scoreChanges, suppressHandReveal, tileLayout);
+        if (publicBaoTile > 0) ShowSupplementalTileRow("宝牌", new[] { publicBaoTile });
     }
 
-    public void PlayPreparedShowResult(int hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
+    public void PlayPreparedShowResult(double hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
         PlayPreparedShowResult(hu_score, hu_fan, base_fu, fu_fan_list, riichiExtras,
             RoundEndTiming.HuConfirmCountdownSeconds);
     }
 
-    public void PlayPreparedShowResult(int hu_score, string[] hu_fan, int? base_fu, string[] fu_fan_list,
+    public void PlayPreparedShowResult(double hu_score, string[] hu_fan, int? base_fu, string[] fu_fan_list,
         RiichiEndResultExtras riichiExtras, float confirmCountdownSeconds, bool allowConfirmClick = true) {
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
@@ -214,7 +218,7 @@ public class EndResultPanel : MonoBehaviour {
     public void PrepareSichuanSettleHuSingle(
         int hepaiPlayerIndex,
         Dictionary<int, int> player_to_score,
-        int huScore,
+        double huScore,
         string[] huFan,
         string huClass,
         int[] hepaiPlayerHand,
@@ -231,7 +235,7 @@ public class EndResultPanel : MonoBehaviour {
     /// <summary>牌谱终局 settle_hu：名字/手牌/加减分走国标牌谱同一套填充，不读对局镜像。</summary>
     public void PrepareSichuanSettleHuRecord(
         int hepaiPlayerIndex,
-        int huScore,
+        double huScore,
         string[] huFan,
         int[] hepaiPlayerHand,
         int[][] hepaiPlayerCombinationMask,
@@ -246,7 +250,7 @@ public class EndResultPanel : MonoBehaviour {
         string roomRule = ResolveSettlementRoomRule();
         ShowRiichiExtrasPanel(roomRule, null);
         ShowChangshaBirdPanel(null);
-        ApplyRuleFootnote(guobiaoAngangCheckText, roomRule, huFan);
+        ApplyGuobiaoConcealedKongs(guobiaoAngangCheckText, roomRule, huFan);
         TryPlayGongHuSound(roomRule, huFan, huScore);
         SetCheckedFocusSeatOnMap(hepaiPlayerIndex, recordView?.IndexToPosition);
         EndButton.gameObject.SetActive(true);
@@ -273,8 +277,10 @@ public class EndResultPanel : MonoBehaviour {
         string roomRule = ResolveSettlementRoomRule();
         ShowRiichiExtrasPanel(roomRule, null);
         ShowChangshaBirdPanel(null);
-        HideRuleFootnote(guobiaoAngangCheckText);
+        HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
         SetCheckedFocusSeatOnMap(focusPlayerIndex, recordView?.IndexToPosition);
+        if (isFinalPanel && GameRecordManager.Instance != null && GameRecordManager.Instance.IsTimedSpectatorLive)
+            SpectatorResultReadyAt = double.PositiveInfinity;
         EndButton.gameObject.SetActive(isFinalPanel);
         EndButton.interactable = false;
         EndButtonText.text = "确定";
@@ -288,7 +294,7 @@ public class EndResultPanel : MonoBehaviour {
         string roomRule = ResolveSettlementRoomRule();
         ShowRiichiExtrasPanel(roomRule, null);
         ShowChangshaBirdPanel(null);
-        HideRuleFootnote(guobiaoAngangCheckText);
+        HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
         EndButton.gameObject.SetActive(false);
         EndButton.interactable = false;
         EndButtonText.text = "确定";
@@ -301,7 +307,7 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     public IEnumerator CoPlaySichuanSettleHuRoutine(
-        int huScore, string[] huFan, bool isFinalPanel, bool waitForRecordConfirm = false) {
+        double huScore, string[] huFan, bool isFinalPanel, bool waitForRecordConfirm = false) {
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
             showResultCoroutine = null;
@@ -361,7 +367,7 @@ public class EndResultPanel : MonoBehaviour {
 
         ShowRiichiExtrasPanel(NormalGameStateManager.Instance.subRule, null);
         ShowChangshaBirdPanel(null);
-        HideRuleFootnote(guobiaoAngangCheckText);
+        HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
         ApplyScoreChangesToPanel(player_to_score, scoreChanges);
 
         GameObject statusFanInstance = Instantiate(FanCountPrefab, FanCountContainer);
@@ -372,16 +378,39 @@ public class EndResultPanel : MonoBehaviour {
         }
     }
 
+    public void PrepareSichuanKongSettlement(Dictionary<int, int> scores,
+        Dictionary<int, int> changes, string[] labels, RecordSettlementView recordView = null) {
+        if (recordView != null) PrepareSichuanChaRefundRecord(recordView);
+        else PrepareSichuanChaRefundSingle(scores, changes);
+        currentWinnerPointDelta = null;
+        if (recordView != null) SetCheckedFocusSeatOnMap(-1, recordView.IndexToPosition);
+        else SetCheckedFocusSeat(-1);
+        foreach (Transform child in FanCountContainer) {
+            child.gameObject.SetActive(false);
+            Destroy(child.gameObject);
+        }
+        var heading = Instantiate(FanCountPrefab, FanCountContainer).GetComponent<FanCount>();
+        heading.SetFanCount("杠牌结算", "");
+        heading.ApplyFanColor();
+        if (labels != null) foreach (string label in labels) {
+            var row = Instantiate(FanCountPrefab, FanCountContainer).GetComponent<FanCount>();
+            int separator = label.LastIndexOf(' ');
+            row.SetFanCount(separator >= 0 ? label.Substring(0, separator) : label,
+                separator >= 0 ? label.Substring(separator + 1) : "");
+            row.ApplyFanColor();
+        }
+    }
+
     public IEnumerator CoPlaySichuanChaRefundRoutine(bool isFinalPanel) {
         yield return CoPlaySichuanChaRefundCountdown(isFinalPanel);
     }
 
-    public void StartRecordResult(int hepai_player_index, int hu_score, string[] hu_fan, string hu_class, string roomType,
+    public void StartRecordResult(int hepai_player_index, double hu_score, string[] hu_fan, string hu_class, string roomType,
         Dictionary<int, string> indexToPosition, Dictionary<string, string> positionToUsername,
         int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask,
         Dictionary<int, int> player_to_score_before, Dictionary<int, int> player_to_score_after, bool isSpectator = false,
         int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null,
-        int[] changshaBirdTiles = null) {
+        int[] changshaBirdTiles = null, int actualWinningTile = 0, int publicBaoTile = 0) {
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
             showResultCoroutine = null;
@@ -389,16 +418,16 @@ public class EndResultPanel : MonoBehaviour {
         DisplayRecordResult(hepai_player_index, hu_score, hu_fan, hu_class, roomType,
             indexToPosition, positionToUsername, hepai_player_hand, hepai_player_huapai, hepai_player_combination_mask,
             player_to_score_before, player_to_score_after, isSpectator, base_fu, fu_fan_list, riichiExtras,
-            changshaBirdTiles);
+            changshaBirdTiles, actualWinningTile, publicBaoTile);
     }
 
-    public IEnumerator ShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, int hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
+    public IEnumerator ShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, double hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
         InitializeShowResult(hepai_player_index, player_to_score, hu_score, hu_fan, hu_class, hepai_player_hand, hepai_player_huapai, hepai_player_combination_mask, riichiExtras);
         yield return PlayShowResultRoutine(hu_score, hu_fan, base_fu, fu_fan_list, riichiExtras,
             RoundEndTiming.HuConfirmCountdownSeconds);
     }
 
-    public void InitializeShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, int hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, RiichiEndResultExtras riichiExtras = null, Dictionary<int, int> scoreChanges = null, bool suppressHandReveal = false, EndResultTileLayout tileLayout = EndResultTileLayout.HuWithWinTile) {
+    public void InitializeShowResult(int hepai_player_index, Dictionary<int, int> player_to_score, double hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, RiichiEndResultExtras riichiExtras = null, Dictionary<int, int> scoreChanges = null, bool suppressHandReveal = false, EndResultTileLayout tileLayout = EndResultTileLayout.HuWithWinTile) {
         EnsureGameResultLifecycle();
         currentState = StateGame;
         currentWinnerPointDelta = null;
@@ -419,16 +448,20 @@ public class EndResultPanel : MonoBehaviour {
 
         string roomRuleForFan = GameSession.Current.SubRule;
         ShowRiichiExtrasPanel(roomRuleForFan, riichiExtras);
+        ConfigureGuizhouSettlement(roomRuleForFan, GuizhouGameState.Active?.Info, hepai_player_index, false);
+        ConfigureNanchangSettlement(roomRuleForFan, NanchangGameState.Active?.Info, hepai_player_index);
         ShowChangshaBirdPanel(changshaBirdTiles);
-        ApplyRuleFootnote(guobiaoAngangCheckText, roomRuleForFan, hu_fan);
-        TryPlayGongHuSound(roomRuleForFan, hu_fan, hu_score);
+        ApplyGuobiaoConcealedKongs(guobiaoAngangCheckText, roomRuleForFan, hu_fan);
+        if (!restoringResult) TryPlayGongHuSound(roomRuleForFan, hu_fan, hu_score);
 
         // 面板重建：清除被检查高亮；四川连续结算步骤保留本轮已收到的准备状态。
         checkedFocusSeat = -1;
         ApplySeatVisuals();
 
         bool showHandInPanel = !suppressHandReveal
-            && hepai_player_hand != null && hepai_player_hand.Length > 0;
+            && ((hepai_player_hand != null && hepai_player_hand.Length > 0)
+                || (RuleRegistry.Resolve(roomRuleForFan, roomRuleForFan)?.RuleId == "hongque"
+                    && hepai_player_combination_mask != null && hepai_player_combination_mask.Length > 0));
 
         if (showHandInPanel) {
             if (tileLayout == EndResultTileLayout.HuWithWinTile && RuleRegistry.Resolve(roomRuleForFan,roomRuleForFan)?.SettlementHasNoWinTile?.Invoke(hu_fan)==true)
@@ -488,7 +521,7 @@ public class EndResultPanel : MonoBehaviour {
     /// 与 PlayPreparedShowResult 的区别：后者启动协程即返回，无法被上层 yield 等待。
     /// </summary>
     public IEnumerator PlayPreparedShowResultCoroutine(
-        int hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null,
+        double hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null,
         RiichiEndResultExtras riichiExtras = null, float confirmCountdownSeconds = -1f,
         bool allowConfirmClick = true, bool skipConfirmCountdown = false,
         bool waitForClickNoCountdown = false) {
@@ -497,7 +530,7 @@ public class EndResultPanel : MonoBehaviour {
             confirmCountdownSeconds, allowConfirmClick, skipConfirmCountdown, waitForClickNoCountdown);
     }
 
-    private IEnumerator PlayShowResultRoutine(int hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null,
+    private IEnumerator PlayShowResultRoutine(double hu_score, string[] hu_fan, int? base_fu = null, string[] fu_fan_list = null,
         RiichiEndResultExtras riichiExtras = null, float confirmCountdownSeconds = -1f,
         bool allowConfirmClick = true, bool skipConfirmCountdown = false,
         bool waitForClickNoCountdown = false) {
@@ -506,11 +539,13 @@ public class EndResultPanel : MonoBehaviour {
         }
         // 显示番数
         string roomRuleForFan = ResolveSettlementRoomRule();
+        hu_fan = AppendGuizhouEntries(hu_fan);
+        yield return RevealGuizhouChicken();
 
         if (HasFuList(roomRuleForFan) && fu_fan_list != null) {
             // 副番制（古典）：先显示副番列表
             for (int i = 0; i < fu_fan_list.Length; i++) {
-                yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
+                if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
                 string fuName = fu_fan_list[i];
                 string fuDisplay = FanTextDictionary.GetFuDisplayText(roomRuleForFan, fuName);
                 string fuNameDisplay = FanTextDictionary.GetFuNameDisplayText(roomRuleForFan, fuName);
@@ -524,19 +559,19 @@ public class EndResultPanel : MonoBehaviour {
         }
 
         for (int i = 0; i < hu_fan.Length; i++) {
-            yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
+            if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
             string fanKey = hu_fan[i];
             string fanDisplay = FanTextDictionary.GetFanDisplayText(roomRuleForFan, fanKey);
             string fanLabel = FanTextDictionary.GetFanNameDisplayText(roomRuleForFan, fanKey);
             GameObject fanCountInstance = Instantiate(FanCountPrefab, FanCountContainer);
             FanCount fanCount = fanCountInstance.GetComponent<FanCount>();
             if (fanCount != null) {
-                fanCount.SetFanCount(fanLabel, fanDisplay);
+                fanCount.SetFanCount(fanLabel, fanDisplay, ChangshaFanText.IsChangshaRule(roomRuleForFan));
                 fanCount.ApplyFanColor();
             }
         }
 
-        yield return new WaitForSeconds(RoundEndTiming.HuBeforeTotalPanelSeconds);
+        if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuBeforeTotalPanelSeconds);
         ShowTotalPanel(roomRuleForFan, hu_score, hu_fan, base_fu, riichiExtras);
 
         if (matchEndMode) {
@@ -562,6 +597,27 @@ public class EndResultPanel : MonoBehaviour {
 
     /// <summary>确定按钮倒计时：始终显示数字；仅 allowConfirmClick 时可点击。</summary>
     private IEnumerator CoPlayEndButtonCountdown(float confirmCountdownSeconds, bool allowConfirmClick) {
+        if (currentState == StateRecord && GameRecordManager.Instance != null && GameRecordManager.Instance.IsTimedSpectatorLive) {
+            SpectatorResultReadyAt = Time.realtimeSinceStartupAsDouble;
+            ShowSpectatorTransition(PlatformText.Get("等待中"));
+            yield break;
+        }
+        if (IsLiveDealerChoice) {
+            yield return PlayDealerChoice();
+            yield break;
+        }
+        if (allowConfirmClick && SettlementSync.Current != null) {
+            EndButton.gameObject.SetActive(true);
+            while (gameResultLifecycleActive) {
+                bool ready = SettlementSync.SelfReady;
+                endButtonConfirmed |= ready;
+                EndButton.interactable = !endButtonConfirmed;
+                EndButtonText.text = ready ? "已准备" : endButtonConfirmed ? "确认中…"
+                    : SettlementSync.RemainingSeconds is int remaining ? $"确定({remaining})" : "确定";
+                yield return null;
+            }
+            yield break;
+        }
         endButtonConfirmed = false;
         EndButton.gameObject.SetActive(true);
         EndButton.interactable = allowConfirmClick;
@@ -584,22 +640,17 @@ public class EndResultPanel : MonoBehaviour {
     /// <summary>
     /// 牌谱回放结算展示（不依赖对局内 player_to_score/手牌数据）：
     /// - 牌谱/观战不显示对局准备状态，四家使用正常座位底色
-    /// - 同步展示后显示「确认」按钮；观战模式下不显示确认，由 end tick 驱动下一局
+    /// - 牌谱显示「确认」，延时直播显示只读的切局倒计时
     /// </summary>
-    public void DisplayRecordResult(int hepai_player_index, int hu_score, string[] hu_fan, string hu_class, string roomType,
+    public void DisplayRecordResult(int hepai_player_index, double hu_score, string[] hu_fan, string hu_class, string roomType,
         Dictionary<int, string> indexToPosition, Dictionary<string, string> positionToUsername,
         int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask,
         Dictionary<int, int> player_to_score_before, Dictionary<int, int> player_to_score_after, bool isSpectator = false,
         int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null,
-        int[] changshaBirdTiles = null) {
-        // InitGameRound 会 HidePresentationVisual，牌谱直出面板须先恢复父 CanvasGroup
-        if (RoundEndPresentation.Instance != null) {
-            RoundEndPresentation.Instance.gameObject.SetActive(true);
-            var cg = RoundEndPresentation.Instance.GetComponent<CanvasGroup>();
-            if (cg != null) {
-                cg.alpha = 1f;
-            }
-        }
+        int[] changshaBirdTiles = null, int actualWinningTile = 0, int publicBaoTile = 0) {
+        bool timed = isSpectator && GameRecordManager.Instance != null && GameRecordManager.Instance.IsTimedSpectatorLive;
+        RoundEndPresentation.Instance?.ShowRecordRoot(timed);
+        SpectatorResultReadyAt = timed ? double.PositiveInfinity : 0;
         matchEndMode = false;
         currentState = StateRecord;
         currentWinnerPointDelta = null;
@@ -632,17 +683,23 @@ public class EndResultPanel : MonoBehaviour {
             hepai_player_hand,
             hepai_player_combination_mask,
             RuleRegistry.Resolve(roomType,roomType)?.SettlementHasNoWinTile?.Invoke(hu_fan)==true
-                ? EndResultTileLayout.ClosedHandWithMelds : EndResultTileLayout.HuWithWinTile);
+                || HepaiRevealDirector.HongqueDrawWasConsumed(roomType, hu_class, hepai_player_hand, actualWinningTile)
+                ? EndResultTileLayout.ClosedHandWithMelds : EndResultTileLayout.HuWithWinTile,
+            allowEmptyHongqueHand: RuleRegistry.Resolve(roomType, roomType)?.RuleId == "hongque");
 
         bool animateFanReveal = RecordSetting.Instance != null
             && RecordSetting.Instance.IsShowHepaiAnimation;
 
         ShowRiichiExtrasPanel(roomType, riichiExtras);
+        ConfigureGuizhouSettlement(roomType, GameRecordManager.Instance?.GuizhouRecordInfo, hepai_player_index, !animateFanReveal);
+        ConfigureNanchangSettlement(roomType, GameRecordManager.Instance?.NanchangRecordInfo, hepai_player_index);
+        hu_fan = AppendGuizhouEntries(hu_fan);
         SetChangshaBirdTiles(changshaBirdTiles);
-        ShowChangshaBirdPanel(this.changshaBirdTiles);
+        if (publicBaoTile > 0) ShowSupplementalTileRow("宝牌", new[] { publicBaoTile });
+        else ShowChangshaBirdPanel(this.changshaBirdTiles);
         if (RuleRegistry.Resolve(roomType,roomType)?.RuleId == HongzhongGameState.RuleId)
-            ApplyRuleFootnote(guobiaoAngangCheckText,roomType,hu_fan);
-        else HideRuleFootnote(guobiaoAngangCheckText);
+            ApplyGuobiaoConcealedKongs(guobiaoAngangCheckText,roomType,hu_fan);
+        else HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
         TryPlayGongHuSound(roomType, hu_fan, hu_score);
 
         if (animateFanReveal) {
@@ -659,23 +716,24 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     private IEnumerator PlayRecordFanRevealRoutine(
-        string roomType, int huScore, string[] huFan, int? baseFu, string[] fuFanList,
+        string roomType, double huScore, string[] huFan, int? baseFu, string[] fuFanList,
         RiichiEndResultExtras riichiExtras, bool isSpectator) {
+        if (!restoringResult) yield return RevealGuizhouChicken();
         if (HasFuList(roomType) && fuFanList != null) {
             for (int i = 0; i < fuFanList.Length; i++) {
-                yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
+                if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
                 AddRecordFuEntry(roomType, fuFanList[i]);
             }
         }
 
         if (huFan != null) {
             for (int i = 0; i < huFan.Length; i++) {
-                yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
+                if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuFanRevealIntervalSeconds);
                 AddRecordFanEntry(roomType, huFan[i]);
             }
         }
 
-        yield return new WaitForSeconds(RoundEndTiming.HuBeforeTotalPanelSeconds);
+        if (!restoringResult) yield return new WaitForSeconds(RoundEndTiming.HuBeforeTotalPanelSeconds);
         ShowTotalPanel(roomType, huScore, huFan, baseFu, riichiExtras);
         CompleteRecordFanReveal(isSpectator);
         showResultCoroutine = null;
@@ -701,75 +759,15 @@ public class EndResultPanel : MonoBehaviour {
     }
 
 
-    private bool hongzhongFootnoteLayoutCached;
-    private Vector2 hongzhongFootnoteOriginalPosition;
-    private Vector2 hongzhongFootnoteOriginalSize;
-    private float hongzhongFootnoteOriginalFontSize;
-    private TextAlignmentOptions hongzhongFootnoteOriginalAlignment;
-    private TextWrappingModes hongzhongFootnoteOriginalWrapping;
-
-    private static Rect HongzhongFootnoteBounds(RectTransform rect, Transform parent) {
-        var corners = new Vector3[4];
-        rect.GetWorldCorners(corners);
-        Vector2 min = parent.InverseTransformPoint(corners[0]);
-        Vector2 max = min;
-        foreach (var corner in corners) {
-            Vector2 point = parent.InverseTransformPoint(corner);
-            min = Vector2.Min(min, point);
-            max = Vector2.Max(max, point);
-        }
-        return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
-    }
-
-    private void ConfigureHongzhongFootnoteLayout(TextMeshProUGUI label, bool isHongzhong) {
-        // The shared hook also serves LiujuPanel; only this panel owns bird cards.
-        if (label != guobiaoAngangCheckText) return;
-        var rect = label.rectTransform;
-        if (!hongzhongFootnoteLayoutCached) {
-            if (!isHongzhong) return;
-            hongzhongFootnoteOriginalPosition = rect.anchoredPosition;
-            hongzhongFootnoteOriginalSize = rect.sizeDelta;
-            hongzhongFootnoteOriginalFontSize = label.fontSize;
-            hongzhongFootnoteOriginalAlignment = label.alignment;
-            hongzhongFootnoteOriginalWrapping = label.textWrappingMode;
-            hongzhongFootnoteLayoutCached = true;
-        }
-        rect.anchoredPosition = hongzhongFootnoteOriginalPosition;
-        rect.sizeDelta = hongzhongFootnoteOriginalSize;
-        label.fontSize = hongzhongFootnoteOriginalFontSize;
-        label.alignment = hongzhongFootnoteOriginalAlignment;
-        label.textWrappingMode = hongzhongFootnoteOriginalWrapping;
-        if (!isHongzhong || ChangshaBirdContainer == null || FanCountTotalPanel == null) return;
-
-        // Use the free right column between bird cards and the total-score row.
-        // Measure even when either panel is hidden during the reveal animation.
-        var bird = HongzhongFootnoteBounds((RectTransform)ChangshaBirdContainer, rect.parent);
-        var total = HongzhongFootnoteBounds((RectTransform)FanCountTotalPanel.transform, rect.parent);
-        const float gap = 16f;
-        var area = Rect.MinMaxRect(bird.xMin, total.yMax + gap, total.xMax - gap, bird.yMin - gap);
-        if (area.width <= 0f || area.height <= 0f) return;
-        rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, area.width);
-        rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, area.height);
-        rect.anchoredPosition += area.center - HongzhongFootnoteBounds(rect, rect.parent).center;
-        label.fontSize = 30f;
-        label.alignment = TextAlignmentOptions.TopLeft;
-        label.textWrappingMode = TextWrappingModes.Normal;
-    }
-
-    /// <summary>结算/流局面板底部族附注：由清单 SettlementFootnote 给出文字，空则隐藏。</summary>
-    internal static void ApplyRuleFootnote(TMPro.TextMeshProUGUI label, string rule, string[] huFan) {
+    internal static void ApplyGuobiaoConcealedKongs(TMPro.TextMeshProUGUI label, string rule, string[] huFan) {
         if (label == null) return;
-        label.GetComponentInParent<EndResultPanel>(true)?.ConfigureHongzhongFootnoteLayout(
-            label, RuleRegistry.Resolve(rule, rule)?.RuleId == HongzhongGameState.RuleId);
-        var hook = RuleRegistry.Resolve(rule, rule)?.SettlementFootnote;
-        string text = hook?.Invoke(new SettlementTotalQuery { Rule = rule, HuFan = huFan });
+        string text = GuobiaoAngangCheck.BuildSummary(rule, huFan);
         label.text = text ?? string.Empty;
         label.gameObject.SetActive(!string.IsNullOrEmpty(text));
     }
 
-    internal static void HideRuleFootnote(TMPro.TextMeshProUGUI label) {
+    internal static void HideGuobiaoConcealedKongs(TMPro.TextMeshProUGUI label) {
         if (label == null) return;
-        label.GetComponentInParent<EndResultPanel>(true)?.ConfigureHongzhongFootnoteLayout(label, false);
         label.text = string.Empty;
         label.gameObject.SetActive(false);
     }
@@ -789,11 +787,29 @@ public class EndResultPanel : MonoBehaviour {
         FanCount fanCount = fanCountInstance.GetComponent<FanCount>();
         if (fanCount == null) return;
         string fanLabel = FanTextDictionary.GetFanNameDisplayText(roomType, fanKey);
-        fanCount.SetFanCount(fanLabel, FanTextDictionary.GetFanDisplayText(roomType, fanKey));
+        fanCount.SetFanCount(fanLabel, FanTextDictionary.GetFanDisplayText(roomType, fanKey), ChangshaFanText.IsChangshaRule(roomType));
         fanCount.ApplyFanColor();
     }
 
+    public double SpectatorResultReadyAt { get; private set; }
+
+    public void ShowSpectatorTransition(string caption) {
+        if (IsSichuanBoardVisible && spectatorBoardCaption != null) {
+            spectatorBoardCaption = caption;
+            return;
+        }
+        if (!IsAwaitingRecordResultConfirm || SpectatorResultReadyAt <= 0 || double.IsInfinity(SpectatorResultReadyAt)) return;
+        EndButton.interactable = false;
+        EndButton.gameObject.SetActive(true);
+        EndButtonText.text = caption;
+    }
+
     private void CompleteRecordFanReveal(bool isSpectator) {
+        if (isSpectator && SpectatorResultReadyAt > 0) {
+            SpectatorResultReadyAt = Time.realtimeSinceStartupAsDouble;
+            ShowSpectatorTransition(PlatformText.Get("等待中"));
+            return;
+        }
         // 牌谱需等报分结束后才可确认；观战仍由 end tick 推进。
         EndButton.gameObject.SetActive(!isSpectator);
         EndButton.interactable = !isSpectator;
@@ -891,55 +907,14 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     private void PopulateEndTilesContainer(int[] hand, int[][] combinationMask, EndResultTileLayout layout) {
-        if (hand == null || hand.Length == 0) return;
-        SettlementTileRowLayout.Ensure(EndTilescontainer);
-
-        if (layout == EndResultTileLayout.ClosedHandWithMelds) {
-            int[] sortedHand = (int[])hand.Clone();
-            System.Array.Sort(sortedHand, TileIdOrder.Comparer);
-            for (int i = 0; i < sortedHand.Length; i++) {
-                SpawnStaticTile(sortedHand[i]);
-            }
-            SpawnHideSplit();
-            SpawnCombinationTiles(combinationMask);
-            return;
-        }
-
-        int lastCard = hand[hand.Length - 1];
-        int[] closedHand = (int[])hand.Clone();
-        System.Array.Resize(ref closedHand, closedHand.Length - 1);
-        System.Array.Sort(closedHand, TileIdOrder.Comparer);
-
-        for (int i = 0; i < closedHand.Length; i++) {
-            SpawnStaticTile(closedHand[i]);
-        }
-        SpawnHideSplit();
-        SpawnCombinationTiles(combinationMask);
-        SpawnHideSplit();
-        SpawnStaticTile(lastCard);
+        SettlementHandRenderer.Populate(EndTilescontainer, StaticCardPrefab, HideSplit, hand, combinationMask, layout);
     }
 
-    private void SpawnStaticTile(int tileId) {
-        GameObject staticCard = Instantiate(StaticCardPrefab, EndTilescontainer.transform);
-        staticCard.transform.SetParent(EndTilescontainer.transform);
-        staticCard.GetComponent<StaticCard>().SetTileOnlyImage(tileId);
-    }
-
-    private void SpawnHideSplit() {
-        GameObject hideSplitInstance = Instantiate(HideSplit, EndTilescontainer.transform);
-        hideSplitInstance.transform.SetParent(EndTilescontainer.transform);
-    }
-
-    private void SpawnCombinationTiles(int[][] combinationMask) {
-        foreach (var group in SettlementMeldLayoutBuilder.Build(combinationMask)) {
-            foreach (var tile in group) {
-                SpawnStaticTile(tile.FaceDown ? 0 : tile.TileId);
-                // 加杠第四张也独立竖放，不旋转或叠在来源牌上。
-                if (tile.StackedTileId.HasValue) SpawnStaticTile(tile.StackedTileId.Value);
-                if (tile.StackedTiles != null) foreach (var stack in tile.StackedTiles)
-                    SpawnStaticTile(stack.FaceDown ? 0 : stack.TileId);
-            }
-        }
+    internal static int[] SortSettlementHand(int[] hand) {
+        if (RuleRegistry.Current?.RuleId != "duocai" && hand.Length > 0 && System.Array.TrueForAll(hand, HongqueTileVisual.IsHongqueId))
+            return HongqueDisplayOrder.SettlementHand(hand);
+        TileIdOrder.SortHand(hand);
+        return hand;
     }
 
     private static string StatusKeyToLabel(string statusKey) {
@@ -993,11 +968,11 @@ public class EndResultPanel : MonoBehaviour {
 
         ShowRiichiExtrasPanel(NormalGameStateManager.Instance.subRule, null);
         ShowChangshaBirdPanel(null);
-        HideRuleFootnote(guobiaoAngangCheckText);
+        HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
         // 该玩家手牌整体显示（流局无和牌张，不做末张拆分）
         if (hand != null && hand.Length > 0) {
             int[] sorted = (int[])hand.Clone();
-            Array.Sort(sorted, TileIdOrder.Comparer);
+            TileIdOrder.SortHand(sorted);
             for (int i = 0; i < sorted.Length; i++) {
                 GameObject staticCard = Instantiate(StaticCardPrefab, EndTilescontainer.transform);
                 staticCard.GetComponent<StaticCard>().SetTileOnlyImage(sorted[i]);
@@ -1033,11 +1008,7 @@ public class EndResultPanel : MonoBehaviour {
         }
 
         // 总计：0番 0点
-        FanCountTotalPanel.SetActive(true);
-        TotalFu.gameObject.SetActive(false);
-        TotalFan.text = "0番";
-        TotalScore.text = "0点";
-        TotalLimitDisplay.gameObject.SetActive(false);
+        ShowTotalPanel(new SettlementTotalDisplay { FanText = "0番", ScoreText = "0点" });
     }
 
     private static string FormatScoreWithDiff(int before, int after) {
@@ -1099,6 +1070,11 @@ public class EndResultPanel : MonoBehaviour {
             }
         }
         ApplySeatVisuals();
+        if (SettlementSync.SelfReady) {
+            endButtonConfirmed = true;
+            if (EndButton != null) EndButton.interactable = false;
+            if (EndButtonText != null) EndButtonText.text = "已准备";
+        }
     }
 
     /// <summary>缓存 ready 广播不受影响；仅控制当前面板是否绘制准备文字与准备配色。</summary>
@@ -1142,6 +1118,7 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     private void BeginRecordSichuanPanelShell() {
+        SpectatorResultReadyAt = 0;
         matchEndMode = false;
         currentState = StateRecord;
         currentWinnerPointDelta = null;
@@ -1176,14 +1153,16 @@ public class EndResultPanel : MonoBehaviour {
         RecordSettlementView recordView,
         int[] hand,
         int[][] combinationMask,
-        EndResultTileLayout tileLayout) {
+        EndResultTileLayout tileLayout, bool allowEmptyHongqueHand = false) {
+        SetOccupiedSeats(recordView?.IndexToPosition?.Values);
         Dictionary<string, string> names = recordView?.PositionToUsername;
         SelfUserName.text = names != null && names.TryGetValue("self", out string selfName) ? selfName : "";
         LeftUserName.text = names != null && names.TryGetValue("left", out string leftName) ? leftName : "";
         TopUserName.text = names != null && names.TryGetValue("top", out string topName) ? topName : "";
         RightUserName.text = names != null && names.TryGetValue("right", out string rightName) ? rightName : "";
 
-        if (hand != null && hand.Length > 0) {
+        if ((hand != null && hand.Length > 0)
+            || (allowEmptyHongqueHand && combinationMask != null && combinationMask.Length > 0)) {
             PopulateEndTilesContainer(hand, combinationMask, tileLayout);
         }
 
@@ -1215,6 +1194,7 @@ public class EndResultPanel : MonoBehaviour {
 
     /// <summary>按 缓存准备状态 + 被检查座位 重绘所有座位面板配色。</summary>
     private void ApplySeatVisuals() {
+        SetOccupiedSeats(NormalGameStateManager.Instance.indexToPosition.Values);
         foreach (var kvp in NormalGameStateManager.Instance.indexToPosition) {
             int seat = kvp.Key;
             string position = kvp.Value;
@@ -1242,12 +1222,19 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     /// <summary>收到服务端 show_result 时开启本轮结算生命周期。</summary>
+    private bool restoringResult;
+    public bool IsRestoringPresentation => restoringResult;
+
     public void BeginGameResultLifecycle() {
+        ResetDealerChoiceControls();
+        restoringResult = SettlementSync.IsRestoring;
         gameResultLifecycleActive = true;
         readyStatusVisible = true;
         cachedReadyStatus.Clear();
         checkedFocusSeat = -1;
         ResetSeatVisualsToNormal();
+        if (SettlementSync.Current?.player_to_ready != null)
+            UpdateReadyStatus(SettlementSync.Current.player_to_ready);
     }
 
     /// <summary>兼容不经 NormalGameStateManager.ShowResult 的旧入口。</summary>
@@ -1262,63 +1249,36 @@ public class EndResultPanel : MonoBehaviour {
         ApplySeatVisual("right", SeatVisual.Normal);
     }
 
+    public void SetOccupiedSeats(ICollection<string> positions) {
+        foreach (string position in new[] { "self", "left", "top", "right" }) {
+            Image background = SeatBackground(position);
+            if (background != null) background.gameObject.SetActive(positions == null || positions.Contains(position));
+        }
+    }
+
     /// <summary>
     /// 显示总计面板。古典麻将显示副数+番数+点数+满贯，国标/青雀仅显示番数+点数，
     /// 立直麻将显示番（han）+符（fu）+点数。
     /// </summary>
-    private void ShowTotalPanel(string rule, int huScore, string[] huFan, int? baseFu, RiichiEndResultExtras riichiExtras = null) {
-        ShowTotalPanel(BuildTotalDisplay(rule, huScore, huFan, baseFu, riichiExtras, currentWinnerPointDelta));
+    private void ShowTotalPanel(string rule, double huScore, string[] huFan, int? baseFu, RiichiEndResultExtras riichiExtras = null) {
+        ShowTotalPanel(nanchangSettlementTotal ?? (guizhouSettlement != null ? guizhouSettlement.TotalDisplay()
+            : BuildTotalDisplay(rule, huScore, huFan, baseFu, riichiExtras, currentWinnerPointDelta)));
     }
 
     /// <summary>总计栏只负责摆字：读 <see cref="SettlementTotalDisplay"/>，null 字段即隐藏该栏。</summary>
     private void ShowTotalPanel(SettlementTotalDisplay display) {
         FanCountTotalPanel.SetActive(true);
-        SetTotalColumn(TotalFan, display.FanText);
-        SetTotalColumn(TotalFu, display.FuText);
-        TotalScore.text = display.ScoreText ?? string.Empty;
-        SetTotalColumn(TotalLimitDisplay, display.LimitText);
-        RebuildFanCountTotalLayout();
+        FanCountTotalPanel.GetComponent<SettlementTotalLayout>().Show(display, TotalFan, TotalFu, TotalScore, TotalLimitDisplay);
     }
 
-    private static void SetTotalColumn(TMP_Text label, string text) {
-        if (label == null) return;
-        bool show = text != null;
-        label.gameObject.SetActive(show);
-        if (show) label.text = text;
-    }
-
-    /// <summary>
-    /// 排法跟国标同一条：父节点 HorizontalLayoutGroup 用场景左上对齐，不控宽高。
-    /// 国标只开番+点；符/满贯是额外列，只去掉横向 ContentSizeFitter，避免和布局组抢宽度。
-    /// </summary>
-    private void RebuildFanCountTotalLayout() {
-        if (FanCountTotalPanel == null) return;
-        var layout = FanCountTotalPanel.GetComponent<HorizontalLayoutGroup>();
-        if (layout != null) {
-            layout.childAlignment = TextAnchor.UpperLeft;
-            layout.childControlWidth = false;
-            layout.childControlHeight = false;
-            layout.childForceExpandWidth = false;
-            layout.childForceExpandHeight = false;
-        }
-        RelaxExtraColumnHorizontalFitter(TotalFu);
-        RelaxExtraColumnHorizontalFitter(TotalLimitDisplay);
-        if (FanCountTotalPanel.transform is RectTransform root) {
-            LayoutRebuilder.ForceRebuildLayoutImmediate(root);
-        }
-    }
-
-    private static void RelaxExtraColumnHorizontalFitter(TMP_Text column) {
-        if (column == null) return;
-        var fitter = column.GetComponent<ContentSizeFitter>();
-        if (fitter == null) return;
-        fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-        fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+    private void ConfigureNanchangSettlement(string rule, NanchangInfo info, int winner) {
+        if ((rule == NanchangGameState.RuleId || rule == NanchangGameState.SubRule || rule == NanchangGameState.StandardSubRule || rule == NanchangGameState.NewSubRule) && winner >= 0 && winner < 4)
+            nanchangSettlementTotal = NanchangSettlementDisplay.Build(info)?.TotalDisplay(winner);
     }
 
     /// <summary>总计文案：族清单的 SettlementTotal 钩子给出；未声明的族用通用"番 + 点"。</summary>
     private static SettlementTotalDisplay BuildTotalDisplay(
-        string rule, int huScore, string[] huFan, int? baseFu, RiichiEndResultExtras riichiExtras, int? winnerPointDelta) {
+        string rule, double huScore, string[] huFan, int? baseFu, RiichiEndResultExtras riichiExtras, int? winnerPointDelta) {
         var query = new SettlementTotalQuery {
             Rule = rule,
             HuScore = huScore,
@@ -1333,6 +1293,8 @@ public class EndResultPanel : MonoBehaviour {
 
     /// <summary>立直麻将结算扩展：宝牌/里宝牌指示牌槽位。长沙扎鸟走独立面板，不占用这里。</summary>
     private void ShowRiichiExtrasPanel(string rule, RiichiEndResultExtras extras) {
+        nanchangSettlementTotal = null;
+        ClearGuizhouSettlement();
         if (RiichiPanel != null) {
             RiichiPanel.SetActive(extras != null);
         }
@@ -1351,19 +1313,25 @@ public class EndResultPanel : MonoBehaviour {
         changshaBirdTiles = tiles != null && tiles.Length > 0 ? tiles : null;
     }
 
-    private void ShowChangshaBirdPanel(int[] birdTiles) {
-        bool show = birdTiles != null && birdTiles.Length > 0;
+    private void ShowChangshaBirdPanel(int[] birdTiles) => ShowSupplementalTileRow("扎鸟", birdTiles);
+
+    private void ShowSupplementalTileRow(string caption, int[] tiles) {
+        bool show = tiles != null && tiles.Length > 0;
         ClearChangshaBirdCards();
         if (ChangshaBirdPanel != null) {
             ChangshaBirdPanel.SetActive(show);
+            if (show) {
+                var label = ChangshaBirdPanel.transform.Find("ChangshaBirdLabel")?.GetComponent<TMP_Text>();
+                TableText.Set(label, caption);
+            }
         }
         if (!show || ChangshaBirdContainer == null || StaticCardPrefab == null) return;
-        for (int i = 0; i < birdTiles.Length; i++) {
+        for (int i = 0; i < tiles.Length; i++) {
             GameObject card = Instantiate(StaticCardPrefab, ChangshaBirdContainer);
             RectTransform rt = card.GetComponent<RectTransform>();
             if (rt != null) rt.sizeDelta = ChangshaBirdCardSize;
             StaticCard staticCard = card.GetComponent<StaticCard>();
-            if (staticCard != null) staticCard.SetTileOnlyImage(birdTiles[i]);
+            if (staticCard != null) staticCard.SetTileOnlyImage(tiles[i]);
         }
     }
 
@@ -1389,7 +1357,7 @@ public class EndResultPanel : MonoBehaviour {
         }
     }
 
-    private static void TryPlayGongHuSound(string rule, string[] huFan, int huScore) {
+    private static void TryPlayGongHuSound(string rule, string[] huFan, double huScore) {
         if (!FanTextDictionary.ShouldPlayGongHuSound(rule, huFan, huScore)) {
             return;
         }
@@ -1397,6 +1365,11 @@ public class EndResultPanel : MonoBehaviour {
     }
 
     public void ClearEndResultPanel(){
+        SpectatorResultReadyAt = 0;
+        nanchangSettlementTotal = null;
+        ResetDealerChoiceControls();
+        RestoreSichuanBoardChildren();
+        ClearGuizhouSettlement();
         if (showResultCoroutine != null) {
             StopCoroutine(showResultCoroutine);
             showResultCoroutine = null;
@@ -1423,7 +1396,7 @@ public class EndResultPanel : MonoBehaviour {
         FillDoraSlots(RiichiUraDoraSlots, null);
         changshaBirdTiles = null;
         ShowChangshaBirdPanel(null);
-        HideRuleFootnote(guobiaoAngangCheckText);
+        HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
 
         // 清空结算
         foreach (Transform child in EndTilescontainer.transform){

@@ -43,7 +43,7 @@ PostgreSQL
 | is_mcrpl_qualified | BOOLEAN | NOT NULL DEFAULT FALSE | 是否拥有 MCRPL 资格 |
 | email | VARCHAR(255) | NULL | 绑定邮箱 |
 | email_verified_at | TIMESTAMP | NULL | 邮箱验证时间；非空表示已验证 |
-| rename_count | INTEGER | NOT NULL DEFAULT 0 | 剩余自助改名次数。新注册为 0；列首次加入时已有非游客账号回填为 1 |
+| rename_count | INTEGER | NOT NULL DEFAULT 0 | 历史改名次数兼容列，已按 1:1 折算为改名卡并清零；正常改名直接扣库存卡 |
 | ban_expires_at | TIMESTAMP | NULL | 封禁到期时间；NULL 且 ban_type 非空表示永久封禁 |
 | ban_type | VARCHAR(32) | NULL | 封禁类型：`login` 禁止登录、`chat` 禁止发言、`match` 禁止排位、`full` 全面封禁；NULL 表示未封禁 |
 | ban_reason | TEXT | NULL | 封禁原因，登录被拒时展示给玩家 |
@@ -99,17 +99,21 @@ PostgreSQL
 | created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 最近更新时间 |
 
-### game_records 存储对局记录的牌谱
-| 字段名 | 类型 | 约束 | 说明 |
-|--------|------|------|------|
-| game_id | VARCHAR(16) | PRIMARY KEY | 对局唯一标识，10位base62字符串（a-zA-Z0-9） |
-| record | JSONB | NOT NULL | 完整的牌谱记录（包含 game_title 和 game_round） |
-| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+### game_replays 比赛牌谱
+
+| 字段名 | 类型 | 说明 |
+| --- | --- | --- |
+| game_id | VARCHAR(16)，主键 | 普通比赛保留原编号，四川复式两桌共用一个比赛编号 |
+| record | JSONB | 完整牌谱。普通比赛使用 main 桌，四川复式使用 open 和 closed 两桌 |
+| summary | JSONB | 复式列表使用的八人名单、比赛结果、权限及个人 IMP 摘要 |
+| created_at | TIMESTAMP | 创建时间 |
+
+game_record_tables 用原桌 game_id 关联 game_replays 的 replay_id、table_id 及桌的创建时间。统计直接读取定位表、game_player_records 或 game_player_metrics；需要逐桌正文时，按 replay_id 读取 game_replays.record.tables[table_id]。收藏和备注只从当前用户的 game_player_records 读取。
 
 ### game_player_records 牌谱记录表，用于存储玩家对局记录
 | 字段名 | 类型 | 约束 | 说明 |
 |--------|------|------|------|
-| game_id | VARCHAR(16) | NOT NULL, REFERENCES game_records(game_id) ON DELETE CASCADE | 对局ID，外键关联 game_records |
+| game_id | VARCHAR(16) | NOT NULL, REFERENCES game_record_tables(game_id) ON DELETE CASCADE | 玩家实际参赛的牌桌编号 |
 | user_id | BIGINT | NOT NULL | 用户ID（无外键约束，删除用户时保留记录以维护牌谱完整性） |
 | username | VARCHAR(255) | NOT NULL | 玩家用户名（对局时的用户名） |
 | score | INT | NOT NULL | 玩家最终分数（可能为负数） |
@@ -179,4 +183,3 @@ Web 上下分周榜按最近七个完整统计日累计 `pt_change`（北京时�
 > - **game_player_records** 表已移除外键约束，删除用户时不会删除牌谱记录
 > - 如果用户有牌谱记录，删除操作会被阻止，以保留牌谱完整性
 > - 牌谱记录中的 `user_id` 和 `username` 会永久保留，即使对应的用户已被删除
-

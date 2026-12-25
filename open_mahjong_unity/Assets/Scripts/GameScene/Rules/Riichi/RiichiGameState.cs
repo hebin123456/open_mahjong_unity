@@ -19,23 +19,56 @@ public class RiichiGameState : TurnBasedGameState {
     /// <summary>和牌方式 head_bump / multi_ron / three_ron_abort。</summary>
     public string HepaiWay { get; private set; } = "multi_ron";
     public bool RedDora { get; private set; }
+    private Dictionary<int, int[]> washizuPublicHands;
+
+    public IEnumerable<int> PublicOpponentHandTiles() {
+        if (washizuPublicHands == null) yield break;
+        foreach (var pair in washizuPublicHands) {
+            if (!Mirror.IndexToPosition.TryGetValue(pair.Key, out string seat) || seat == "self") continue;
+            foreach (int tile in pair.Value) if (tile != 0) yield return tile;
+        }
+    }
+
+    public IEnumerable<int> LiveVisibleIndicatorTiles() {
+        foreach (int tile in DoraIndicators) yield return tile;
+        foreach (int tile in KanDoraIndicators) yield return tile;
+        foreach (int tile in PublicOpponentHandTiles()) yield return tile;
+    }
     public int DealerIndex { get; private set; }
     private readonly HashSet<int> acceptedRiichiPlayers = new HashSet<int>();
 
     public static bool IsReadyLockTag(string tag) => tag == "riichi" || tag == "daburu_riichi";
+
+    public override bool UsesClaimCandidates(string actionType) =>
+        actionType == "peng" && (Session.SubRule == "riichi/kansai" || WashizuTile.UsesTransparentHands(Session.SubRule));
+
+    public override bool TryHandleActionButtonClick(string actionType) {
+        if (actionType == "riichi_cut") {
+            RiichiCutSelectionController.Instance.EnterRiichiCutMode();
+            return true;
+        }
+        return false;
+    }
 
     // =====================================================================
     // 开局
     // =====================================================================
 
     protected override void OnRoundStarted(GameInfo gameInfo) {
+        if (WashizuDoubles.IsEnabled(Session.SubRule) && gameInfo.washizu_doubles != null)
+            GameCanvas.Instance.UpdateWashizuRoles(gameInfo.washizu_doubles.team_by_player_index,
+                gameInfo.washizu_doubles.team_role_by_player_index, Mirror.IndexToPosition);
         acceptedRiichiPlayers.Clear();
+        washizuPublicHands = gameInfo.washizu_hands;
+        Game3DManager.Instance?.SetWashizuPublicHands(washizuPublicHands, Mirror.IndexToPosition);
+        ApplyRealtimeHandLayouts(gameInfo.washizu_layouts);
         Honba = gameInfo.honba ?? 0;
         RiichiSticks = gameInfo.riichi_sticks ?? 0;
         DoraIndicators = gameInfo.dora_indicators != null ? new List<int>(gameInfo.dora_indicators) : new List<int>();
         KanDoraIndicators = gameInfo.kan_dora_indicators != null ? new List<int>(gameInfo.kan_dora_indicators) : new List<int>();
         HepaiWay = gameInfo.hepai_way ?? "multi_ron";
         RedDora = gameInfo.red_dora ?? false;
+        DoraTileSheen.RefreshAll();
         DealerIndex = gameInfo.dealer_index ?? 0;
 
         // 仅为已支付供托的玩家还原点棒；旧快照未带成立字段时兼容原有标签。
@@ -63,6 +96,29 @@ public class RiichiGameState : TurnBasedGameState {
     protected override void OnHandAskReceived(AskHandActionGBInfo info) {
         base.OnHandAskReceived(info);
         RefreshRyuukyokuTenpaiChoice();
+    }
+
+    protected override void OnDoAction(Response response) {
+        if (response.do_action_info?.is_claim != true && response.do_action_info?.washizu_hands != null)
+            washizuPublicHands = response.do_action_info.washizu_hands;
+        // Deletions can start their first animation frame synchronously. Make
+        // removed physical keys available before that frame chooses a tile.
+        if (response.do_action_info?.is_claim != true) ApplyRealtimeHandLayouts(response.do_action_info?.washizu_layouts);
+        base.OnDoAction(response);
+        if (response.do_action_info?.is_claim != true && response.do_action_info?.washizu_hands != null)
+            Game3DManager.Instance?.SetWashizuPublicHands(response.do_action_info.washizu_hands, Mirror.IndexToPosition);
+    }
+
+    private void ApplyRealtimeHandLayouts(Dictionary<int, WashizuHandLayout> layouts, Response acknowledgement = null) {
+        if (Session.SubRule != WashizuTile.RealtimeSubRule || layouts == null) return;
+        Game3DManager.Instance?.SetWashizuRealtimeLayouts(layouts, Mirror.IndexToPosition);
+        if (layouts.TryGetValue(Session.SelfIndex, out WashizuHandLayout self))
+            GameCanvas.Instance.ReceiveWashizuSelfLayout(self, acknowledgement);
+        foreach (var pair in layouts) {
+            if (pair.Key == Session.SelfIndex) continue;
+            if (washizuPublicHands == null) washizuPublicHands = new Dictionary<int, int[]>();
+            washizuPublicHands[pair.Key] = pair.Value.tiles;
+        }
     }
 
     protected override void OnActionPlayed(TableAction action) {
@@ -96,6 +152,10 @@ public class RiichiGameState : TurnBasedGameState {
 
     protected override bool HandleExtraMessage(string suffix, Response response) {
         switch (suffix) {
+            case "hand_order":
+                if (response.gamestate_id != UserDataManager.Instance.GamestateId) return true;
+                ApplyRealtimeHandLayouts(response.washizu_layouts, response);
+                return true;
             case "declare_riichi":
                 OnRiichiDeclared(response);
                 return true;
@@ -112,15 +172,17 @@ public class RiichiGameState : TurnBasedGameState {
     }
 
     /// <summary>
-    /// 宣言广播只刷新标签和播放语音；宣言牌的横置由随后 cut 行动呈现。
+    /// 宣言广播确认座位，随后到达的 cut 行动负责横置声明牌。
     /// </summary>
     private void OnRiichiDeclared(Response response) {
         Debug.Log($"收到立直宣告: {response.message}");
         RefreshPlayerTagListInfo info = response.refresh_player_tag_list_info;
         RefreshTags(info?.player_to_tag_list);
         int? declarer = info?.riichi_declared_player_index;
-        if (declarer.HasValue && Mirror.IndexToPosition.TryGetValue(declarer.Value, out string seat)) {
+        if (!TableCatchupMode.IsFastForwarding && declarer.HasValue
+            && Mirror.IndexToPosition.TryGetValue(declarer.Value, out string seat)) {
             SoundManager.Instance.PlayRiichiVoice(seat);
+            GameCanvas.Instance?.ShowActionDisplay(seat, "riichi", RuleId);
         }
     }
 
@@ -143,13 +205,14 @@ public class RiichiGameState : TurnBasedGameState {
     private void OnDoraUpdated(int[] doraFromServer, int[] kanDoraFromServer) {
         if (doraFromServer != null) DoraIndicators = new List<int>(doraFromServer);
         if (kanDoraFromServer != null) KanDoraIndicators = new List<int>(kanDoraFromServer);
+        DoraTileSheen.RefreshAll();
         RefreshRoundPanel();
         TipsContainer.Instance?.RefreshTenpaiTipsIfCached();
     }
 
     private void RefreshRoundPanel() {
         if (RoundPanel.Instance != null) {
-            RoundPanel.Instance.RefreshRiichi(Honba, RiichiSticks, DoraIndicators, KanDoraIndicators);
+            RoundPanel.Instance.RefreshIndicators(RuleId, RoundIndicatorDisplay.Riichi(Honba, RiichiSticks, DoraIndicators, KanDoraIndicators));
         }
     }
 
@@ -170,6 +233,7 @@ public class RiichiGameState : TurnBasedGameState {
             TipsContainer.Instance.ResetRyuukyokuTenpaiChoiceForRound();
             TipsContainer.Instance.HideRyuukyokuTenpaiChoice();
         }
+        GameCanvas.Instance?.RefreshHandTileSelectability();
     }
 
     /// <summary>振听标记（服务端只向本人同步 furiten）；浪涌子规则下任一家带 langyong_wave 即亮浪潮标记。</summary>
@@ -200,7 +264,8 @@ public class RiichiGameState : TurnBasedGameState {
 
     /// <summary>从 show_result_info 提取立直扩展信息（han/fu/dora/里宝牌/本场/场供/赤宝牌数）；未携带相关字段时返回 null。</summary>
     public static RiichiEndResultExtras BuildExtras(ShowResultInfo info) {
-        bool hasHuExtras = info.han != null || info.fu != null || info.ura_dora_indicators != null || info.honba != null;
+        bool hasHuExtras = info.han != null || info.fu != null || info.ura_dora_indicators != null || info.honba != null
+            || info.pao_liable_player_index != null || info.pao_type != null;
         bool hasRyuuExtras = (info.tenpai_tiles != null && info.tenpai_tiles.Count > 0) || info.exhaustive_penalty != null;
         if (!hasHuExtras && !hasRyuuExtras && info.score_history_changes == null) return null;
         return new RiichiEndResultExtras {
@@ -221,6 +286,9 @@ public class RiichiGameState : TurnBasedGameState {
             NagashiManganWinners = info.nagashi_mangan_winners,
             LangyongScoredPoints = info.langyong_scored_points ?? 0,
             LangyongMultiplier = info.langyong_multiplier ?? 0,
+            PaoLiablePlayerIndex = info.pao_liable_player_index,
+            PaoType = info.pao_type,
+            KansaiChips = info.kansai_chips,
         };
     }
 
@@ -234,11 +302,16 @@ public class RiichiGameState : TurnBasedGameState {
                 RefreshRoundPanel();
             }
         } else if (env.HuClass == "ryuukyoku" || SpecialLiujuCaptions.IsSpecialLiuju(env.HuClass)) {
+            if (extras?.NagashiManganWinners?.Length > 0 && Session.SubRule == "riichi/kansai") {
+                RiichiSticks = 0;
+                RefreshRoundPanel();
+            }
             Game3DManager.Instance.ClearAllRiichiTenbous();
         }
     }
 
     protected override void AppendScoreboard(SettlementEnvelope env) {
+        if (SettlementSync.IsRestoring) return;
         RiichiEndResultExtras extras = env.ExtrasAs<RiichiEndResultExtras>();
         Presenter.AppendScoreboard(env, extras?.ScoreChanges, extras?.ScoreHistoryChanges);
     }
@@ -264,10 +337,12 @@ public class RiichiGameState : TurnBasedGameState {
     }
 
     public override void OnSessionReset() {
+        washizuPublicHands = null;
         acceptedRiichiPlayers.Clear();
         TipsContainer.Instance?.HideRyuukyokuTenpaiChoice();
         Honba = 0;
         RiichiSticks = 0;
+        RedDora = false;
         DoraIndicators = new List<int>();
         KanDoraIndicators = new List<int>();
         if (RiichiCutSelectionController.Instance != null && RiichiCutSelectionController.Instance.IsActive) {

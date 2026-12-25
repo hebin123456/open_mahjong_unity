@@ -9,11 +9,15 @@ using UnityEngine;
 /// 核心不 import 任何族。未注册的规则回退到 <see cref="DefaultGameStateFactory"/>（回合制标准族）。
 /// </summary>
 public static class RuleRegistry {
+    // 建房菜单末两位保留给自由模式和自定义规则。
+    public const int FreeLobbyOrder = int.MaxValue - 1;
+    public const int CustomLobbyOrder = int.MaxValue;
     private static readonly Dictionary<string, RuleManifest> ManifestsByRule =
         new Dictionary<string, RuleManifest>(StringComparer.Ordinal);
 
     /// <summary>当前对局/牌谱的规则清单；无对局或规则未注册时为 null。</summary>
     public static RuleManifest Current { get; private set; }
+    public static event Action CurrentChanged;
 
     /// <summary>当前对局的族 GameState；无对局时为 null。每局 SetCurrent 时新建。</summary>
     public static IGameState ActiveGameState { get; private set; }
@@ -48,6 +52,9 @@ public static class RuleRegistry {
         ActiveGameState = null;
     }
 
+    private static readonly Dictionary<string, RuleManifest> SubRules = new Dictionary<string, RuleManifest>();
+    public static void RegisterSubRule(string subRule, RuleManifest manifest) => SubRules[subRule] = manifest;
+
     public static void Register(RuleManifest manifest) {
         if (manifest == null || string.IsNullOrEmpty(manifest.RuleId)) {
             Debug.LogError("RuleRegistry.Register: 清单缺少 RuleId");
@@ -58,6 +65,9 @@ public static class RuleRegistry {
 
     /// <summary>按 room_rule 精确解析；room_rule 为空或未注册时尝试用 sub_rule 前缀解析。</summary>
     public static bool TryResolve(string roomRule, string subRule, out RuleManifest manifest) {
+        string subRuleKey = string.IsNullOrEmpty(subRule) ? roomRule : subRule;
+        if (!string.IsNullOrEmpty(subRuleKey) && SubRules.TryGetValue(subRuleKey, out manifest)
+            && (string.IsNullOrEmpty(roomRule) || roomRule == subRuleKey || roomRule == manifest.RuleId)) return true;
         if (!string.IsNullOrEmpty(roomRule) && ManifestsByRule.TryGetValue(roomRule, out manifest)) {
             return true;
         }
@@ -101,11 +111,15 @@ public static class RuleRegistry {
         TryResolve(roomRule, subRule, out RuleManifest manifest);
         string effectiveSubRule = subRule ?? (Current == manifest ? CurrentSubRule : null) ?? manifest?.DefaultSubRule;
         if (ActiveGameState != null && Current == manifest
-            && (manifest?.SubRuleGameStateFactory == null || CurrentSubRule == effectiveSubRule)) return ActiveGameState;
+            && (manifest?.SubRuleGameStateFactory == null || CurrentSubRule == effectiveSubRule)) {
+            CurrentSubRule = effectiveSubRule;
+            return ActiveGameState;
+        }
         ActiveGameState?.OnSessionReset();
         Current = manifest;
         CurrentSubRule = effectiveSubRule;
         ActiveGameState = CreateGameState(manifest, effectiveSubRule);
+        CurrentChanged?.Invoke();
         return ActiveGameState;
     }
 
@@ -115,6 +129,7 @@ public static class RuleRegistry {
         Current = null;
         CurrentSubRule = null;
         ActiveGameState = null;
+        CurrentChanged?.Invoke();
     }
 
     /// <summary>

@@ -18,7 +18,7 @@ from .nuki_actions import can_nuki, begin_nuki, check_nuki_ron
 from .kan_actions import commit_kan, rob_pending_kan
 from .rule_logic import draw_payments, finalize_scores, is_first_draw, apply_pao
 from .wait_action import wait_action, _is_valid_cut_action
-from .boardcast import broadcast_game_start, reconnected_send_pending_ask
+from .broadcast import broadcast_game_start, reconnected_send_pending_ask
 from ..public.ai.get_action import get_ai_action
 from ...game_calculation.riichi.rule_config import preset_room_config, normalize_riichi_config
 from ...game_calculation.riichi.sanma import tsumo_payments
@@ -55,6 +55,14 @@ def test_wall_has_108_tiles_and_only_two_red_fives(preset, red):
     assert g.dora_indicators == [g.tiles_list[-6]]
 
 
+@pytest.mark.parametrize('enabled', [False, True])
+def test_room_dora_tips_is_saved_in_replay_title(enabled):
+    from ..public.game_record_manager import build_game_title_data
+    g = sanma()
+    g.dora_tips = enabled
+    assert build_game_title_data(g)['dora_tips'] is enabled
+
+
 @pytest.mark.parametrize('seat', range(3))
 def test_seats_rotate_and_never_create_a_fourth_player(seat):
     g = sanma(); g.current_player_index = seat
@@ -63,7 +71,8 @@ def test_seats_rotate_and_never_create_a_fourth_player(seat):
     assert g.current_player_index == (seat + 1) % 3
     g._rotate_seats()
     assert [p.original_player_index for p in g.player_list] == [1,2,0]
-    assert get_index_relative_position(seat, (seat+2)%3, 3) == 'left'
+    expected = (('self', 'right', 'left'), ('left', 'self', 'right'), ('right', 'left', 'self'))
+    assert get_index_relative_position(seat, (seat+2)%3, 3) == expected[seat][(seat+2)%3]
 
 
 @pytest.mark.parametrize('riichi,drawn,allowed', [(False,False,True),(False,True,True),(True,False,False),(True,True,True)])
@@ -121,15 +130,24 @@ def test_robbing_north_requires_configured_shape_and_a_real_yaku(mode,shape,allo
         assert 'hu_first' not in check_nuki_ron(g)[1]
 
 
-def test_robbed_north_never_creates_bonus_replacement_or_kan_dora():
+@pytest.mark.parametrize('pending_dora', [False, True])
+def test_robbed_north_reveals_only_the_previous_kan_indicator(pending_dora):
     async def run():
         g=sanma();p=g.player_list[0];p.hand_tiles.append(44);p.has_draw_slot=True
         g.player_list[1].hand_tiles=[21,21,22,22,24,24,26,26,31,31,35,35,44]
+        g.dora_indicators = [41]
+        g._dora_slots = [41,34]
+        g._ura_slots = [46,47]
+        g._pending_kan_dora_count = int(pending_dora)
         await begin_nuki(g)
         assert g.game_status=='waiting_action_qianggang' and len(p.hand_tiles)==14
+        assert ('宝牌*2' in g.result_dict['hu_first']['yaku']) == pending_dora
         assert await rob_pending_kan(g)
         assert len(p.hand_tiles)==13 and p.huapai_list==[] and g.rinshan_count==0 and g.total_kans==0
-        assert g.game_record['game_round']['round_index_1']['action_ticks'][0][4]=='nuki'
+        assert g.kan_dora_indicators == ([34] if pending_dora else [])
+        ticks = g.game_record['game_round']['round_index_1']['action_ticks']
+        assert [tick[0] for tick in ticks] == (['dora', 'rk'] if pending_dora else ['rk'])
+        assert ticks[-1][4] == 'nuki'
     asyncio.run(run())
 
 
@@ -159,7 +177,7 @@ def test_tsumo_payments_and_settlement_conserve_points(seat,mode):
 
 
 @pytest.mark.parametrize('tenpai', [list(c) for n in range(4) for c in combinations(range(3),n)])
-@pytest.mark.parametrize('penalty', [0,3000])
+@pytest.mark.parametrize('penalty', [0,2000,3000])
 def test_every_three_player_noten_distribution(tenpai,penalty):
     g=sanma();g.detailed_config['noten_penalty']=penalty
     changes,winners=draw_payments(g,tenpai)
@@ -171,7 +189,7 @@ def test_every_three_player_noten_distribution(tenpai,penalty):
 @pytest.mark.parametrize('preset', ['sanma_majsoul', 'sanma_tenhou'])
 @pytest.mark.parametrize('tenpai', [list(c) for n in range(4) for c in combinations(range(3), n)])
 @pytest.mark.parametrize('rotation', range(3))
-@pytest.mark.parametrize('penalty', [0, 3000])
+@pytest.mark.parametrize('penalty', [0, 2000, 3000])
 def test_draw_result_record_and_history_only_include_three_real_players(preset, tenpai, rotation, penalty):
     g = sanma(preset)
     g.detailed_config['noten_penalty'] = penalty

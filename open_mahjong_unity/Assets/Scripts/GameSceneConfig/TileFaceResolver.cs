@@ -12,9 +12,7 @@ public static class TileFaceResolver {
     private static readonly Dictionary<int, Sprite> CustomHandSprites = new Dictionary<int, Sprite>();
     private static readonly Dictionary<int, Texture2D> CustomHandTextures = new Dictionary<int, Texture2D>();
     private static readonly Dictionary<int, Texture2D> CustomTableTextures = new Dictionary<int, Texture2D>();
-    private static readonly Dictionary<int, float> CustomTableImageScales = new Dictionary<int, float>();
     private static readonly Dictionary<int, Sprite> CustomTableSprites = new Dictionary<int, Sprite>();
-    private static readonly Dictionary<int, Sprite> OfficialSpriteCache = new Dictionary<int, Sprite>();
     private static Sprite handBackgroundSprite;
     private static Texture2D handBackgroundTexture;
     private static Texture2D defaultHandBackgroundTexture;
@@ -26,6 +24,7 @@ public static class TileFaceResolver {
     private static bool webGlLoadStarted;
     private static bool ownsRuntimeTextures;
     private static int loadVersion;
+    private static int notifyVersion;
     private static Sprite flatTableBackground;
 
     public static bool HasCustomStandardPack =>
@@ -35,6 +34,8 @@ public static class TileFaceResolver {
             || TilePackIds.IsBuiltinLayeredPack(ConfigManager.Instance.StandardTilePackId));
 
     public static IReadOnlyDictionary<int, Sprite> CustomHandPreview => CustomHandSprites;
+    public static bool HasCustomArtwork(int tileId, bool table) => table
+        ? CustomTableTextures.ContainsKey(WashizuTile.Face(tileId)) : CustomHandSprites.ContainsKey(WashizuTile.Face(tileId));
 
     // 标准手牌统一自动叠底，不依赖旧 UseHandFaceBackground 存档。
     public static bool UsesLayeredHandFaces => true;
@@ -43,6 +44,9 @@ public static class TileFaceResolver {
         ConfigManager.Instance != null && TilePackIds.IsLayeredPack(ConfigManager.Instance.StandardTilePackId);
 
     public static void EnsureLoaded() {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        if (!CardBackManager.AppearanceVisible) return;
+#endif
         if (ConfigManager.Instance == null) {
             return;
         }
@@ -59,15 +63,16 @@ public static class TileFaceResolver {
         packId = TilePackIds.NormalizePackId(packId);
         loadVersion++;
         if (ConfigManager.Instance != null) {
-            ConfigManager.Instance.SetStandardTilePackId(packId);
+            ConfigManager.Instance.StoreStandardTilePackId(packId);
         }
         diskLoaded = false;
         webGlLoadStarted = false;
         DestroyCustomTextures();
+        int beforeNotify = notifyVersion;
         if (TilePackIds.IsCustomPack(packId)) {
             EnsureLoaded();
         }
-        NotifyChanged();
+        if (notifyVersion == beforeNotify) NotifyChanged();
     }
 
     public static void ApplyImported(TilePackImporter.Result imported, bool persist, bool enableFlag) {
@@ -77,9 +82,10 @@ public static class TileFaceResolver {
         if (persist) {
             TilePackStorage.SaveImported(imported);
         }
-        ReplaceCustomTextures(imported.HandPngs, imported.TablePngs);
+        TilePackLayoutConfig.Register(TilePackIds.PackCustom, imported.LayoutConfig);
+        ReplaceCustomTextures(imported.Pngs);
         if (enableFlag && ConfigManager.Instance != null) {
-            ConfigManager.Instance.SetStandardTilePackId(TilePackIds.PackCustom);
+            ConfigManager.Instance.StoreStandardTilePackId(TilePackIds.PackCustom);
         }
         NotifyChanged();
     }
@@ -91,9 +97,10 @@ public static class TileFaceResolver {
     public static void ApplyLibraryPack(string id, TilePackImporter.Result imported) {
         if (!TilePackIds.IsCustomPack(id) || imported == null || !imported.Success) return;
         loadVersion++;
-        ConfigManager.Instance?.SetStandardTilePackId(id);
+        ConfigManager.Instance?.StoreStandardTilePackId(id);
         diskLoaded = webGlLoadStarted = true;
-        ReplaceCustomTextures(imported.HandPngs, imported.TablePngs);
+        TilePackLayoutConfig.Register(id, imported.LayoutConfig);
+        ReplaceCustomTextures(imported.Pngs);
         NotifyChanged();
     }
 
@@ -105,20 +112,25 @@ public static class TileFaceResolver {
     }
 
     public static Sprite LoadSprite(int tileId, bool applyWhiteDragonFaceSetting = true) {
+        if (RuleRegistry.Current?.RuleId == "malaysia" && MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Sprite(tileId);
+        if(DuocaiTileVisual.IsCurrent(tileId))return DuocaiTileVisual.Sprite(tileId);
+        if(VietnameseTileVisual.IsCurrentRuleTile(tileId))return VietnameseTileVisual.Sprite(tileId);
+        if (SingaporeTileVisual.IsAnimal(tileId)) return SingaporeTileVisual.Sprite(tileId);
+        if (MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Sprite(tileId);
         EnsureLoaded();
         if (HongqueTileVisual.IsHongqueId(tileId)) {
             return HongqueTileVisual.LoadSprite(tileId);
         }
         if (tileId == ConfigManager.HandBackImageId) {
-            return LoadCustomHandBackSprite() ?? Resources.Load<Sprite>(TilePackIds.DefaultHandBackResource);
+            return LoadCustomHandBackSprite() ?? IosResourceCache.Load<Sprite>(TilePackIds.DefaultHandBackResource);
         }
         // 旧编号 1 是横向牌体底图，不属于标准牌面包。
-        if (tileId == 1) return Resources.Load<Sprite>(TilePackIds.HandHorizontalBgResource);
+        if (tileId == 1) return IosResourceCache.Load<Sprite>(TilePackIds.HandHorizontalBgResource);
 
         int faceId = ResolveFaceId(tileId, applyWhiteDragonFaceSetting);
         string packId = CurrentPackId();
         if (TilePackIds.IsBuiltinPack(packId)) {
-            Sprite builtin = Resources.Load<Sprite>(TilePackIds.BuiltinHandResource(packId, faceId));
+            Sprite builtin = BuiltinTileSprites.Shared(packId, faceId) ?? BuiltinTileSprites.Hand(packId, faceId);
             if (builtin != null) {
                 return builtin;
             }
@@ -128,28 +140,42 @@ public static class TileFaceResolver {
             return custom;
         }
 
-        if (OfficialSpriteCache.TryGetValue(faceId, out Sprite cached) && cached != null) {
-            return cached;
+        return BuiltinTileSprites.Hand(TilePackIds.PackOfficial, faceId);
+    }
+
+    /// <summary>The shared atlas sprite actually used by this tile, including the official missing-face fallback.</summary>
+    public static Sprite LoadSharedTableSprite(int tileId) {
+        if (!DuocaiTileVisual.IsCurrent(tileId) && HongqueTileVisual.IsHongqueId(tileId)) {
+            return HongqueTileVisual.LoadSharedTableSprite(tileId);
         }
-        Sprite official = Resources.Load<Sprite>(TilePackIds.BuiltinHandResource(TilePackIds.PackOfficial, faceId));
-        if (official != null) {
-            OfficialSpriteCache[faceId] = official;
-        }
-        return official;
+        if (FixedFacePack.TryResolve(tileId, out _, out _)) return null;
+        EnsureLoaded();
+        int faceId = ResolveFaceId(tileId, applyWhiteDragonFaceSetting: true);
+        string packId = CurrentPackId();
+        if (TilePackIds.IsCustomPack(packId) && CustomTableTextures.ContainsKey(faceId)) return null;
+        if (!TilePackIds.IsBuiltinPack(packId)) packId = TilePackIds.PackOfficial;
+        return BuiltinTileSprites.Shared(packId, faceId) ?? BuiltinTileSprites.Shared(TilePackIds.PackOfficial, faceId);
     }
 
     public static Texture2D LoadTableTexture(int tileId) {
+        if (RuleRegistry.Current?.RuleId == "malaysia" && MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Texture(tileId);
+        if(DuocaiTileVisual.IsCurrent(tileId))return DuocaiTileVisual.Texture(tileId);
+        if(VietnameseTileVisual.IsCurrentRuleTile(tileId))return VietnameseTileVisual.Texture(tileId);
+        if (SingaporeTileVisual.IsAnimal(tileId)) return SingaporeTileVisual.Texture(tileId);
+        if (MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Texture(tileId);
         EnsureLoaded();
         if (HongqueTileVisual.IsHongqueId(tileId)) {
             return HongqueTileVisual.LoadTableTexture(tileId);
         }
-        if (!UsesCustomStandardFaces) {
-            return null;
-        }
         int faceId = ResolveFaceId(tileId, applyWhiteDragonFaceSetting: true);
         string packId = CurrentPackId();
+        if (TilePackIds.IsBuiltinPack(packId)) {
+            Sprite shared = BuiltinTileSprites.Shared(packId, faceId);
+            if (shared != null) return shared.texture;
+        }
+        if (!UsesCustomStandardFaces) return null;
         if (TilePackIds.IsBuiltinLayeredPack(packId)) {
-            Texture2D builtin = Resources.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId));
+            Texture2D builtin = IosResourceCache.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId));
             if (builtin != null) {
                 return builtin;
             }
@@ -158,22 +184,30 @@ public static class TileFaceResolver {
             && CustomTableTextures.TryGetValue(faceId, out Texture2D table) && table != null) {
             return table;
         }
-        return null;
+        return BuiltinTileSprites.Shared(TilePackIds.PackOfficial, faceId)?.texture;
     }
 
     /// <summary>按实际图案来源返回排版尺度；缺图回退与直接使用官方保持一致。</summary>
-    public static float TableImageScaleFor(int tileId, bool applyWhiteDragonFaceSetting = true) {
+    public static float TableImageScaleFor(int tileId, bool applyWhiteDragonFaceSetting = true, bool usePackDefaults = true) {
+        if(DuocaiTileVisual.IsCurrent(tileId))return DuocaiTiles.Joker(tileId)?1f:TableImageScaleFor(tileId%1000,applyWhiteDragonFaceSetting,usePackDefaults);
+        if(VietnameseTileVisual.IsCurrentRuleTile(tileId))return 1f;
+        if (SingaporeTileVisual.IsAnimal(tileId)) return 1f;
+        if (MalaysiaTileVisual.Contains(tileId)) return 1f;
         EnsureLoaded();
         if (HongqueTileVisual.IsHongqueId(tileId)) return 1f;
         int faceId = ResolveFaceId(tileId, applyWhiteDragonFaceSetting);
         string packId = CurrentPackId();
+        if (usePackDefaults && TilePackLayoutConfig.HasTileDefaults(packId, faceId, true)) return 1f;
+        if (TilePackIds.IsBuiltinPack(packId) && BuiltinTileSprites.Shared(packId, faceId) != null)
+            return packId == TilePackIds.PackOfficial ? TileTextureLayout.SnowTableImageScale : TileTextureLayout.TableImageScale;
         if (TilePackIds.IsCustomPack(packId)
             && CustomTableTextures.TryGetValue(faceId, out Texture2D uploaded) && uploaded != null) {
-            return CustomTableImageScales.TryGetValue(faceId, out float scale)
-                ? scale : TileTextureLayout.TableImageScale;
+            // Uploaded PNGs have no implicit inset or PNG-metadata scale. Their
+            // visible pack/per-tile settings (initialized from .cfg) are the only adjustments.
+            return 1f;
         }
         if (TilePackIds.IsBuiltinLayeredPack(packId)
-            && Resources.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId)) != null) {
+            && IosResourceCache.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId)) != null) {
             return packId == TilePackIds.PackFluffy && faceId >= 51 && faceId <= 58
                 ? TileTextureLayout.SnowTableImageScale : TileTextureLayout.TableImageScale;
         }
@@ -189,17 +223,26 @@ public static class TileFaceResolver {
     }
 
     public static Sprite LoadTableSprite(int tileId, bool applyWhiteDragonFaceSetting = true) {
+        if (RuleRegistry.Current?.RuleId == "malaysia" && MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Sprite(tileId);
+        if(DuocaiTileVisual.IsCurrent(tileId))return DuocaiTileVisual.Sprite(tileId,true);
+        if(VietnameseTileVisual.IsCurrentRuleTile(tileId))return VietnameseTileVisual.Sprite(tileId);
+        if (SingaporeTileVisual.IsAnimal(tileId)) return SingaporeTileVisual.Sprite(tileId);
+        if (MalaysiaTileVisual.Contains(tileId)) return MalaysiaTileVisual.Sprite(tileId);
         EnsureLoaded();
         if (HongqueTileVisual.IsHongqueId(tileId)) {
-            return HongqueTileVisual.LoadSprite(tileId);
+            return FixedFacePack.Load(FixedFacePack.Hongque, tileId, true);
         }
         int faceId = ResolveFaceId(tileId, applyWhiteDragonFaceSetting);
         string packId = CurrentPackId();
+        if (TilePackIds.IsBuiltinPack(packId)) {
+            Sprite shared = BuiltinTileSprites.Shared(packId, faceId);
+            if (shared != null) return shared;
+        }
         if (packId == TilePackIds.PackOfficial) {
-            return Resources.Load<Sprite>(TilePackIds.BuiltinTableResource(TilePackIds.PackOfficial, faceId));
+            return BuiltinTileSprites.OfficialTable(faceId);
         }
         if (TilePackIds.IsBuiltinLayeredPack(packId)) {
-            Sprite builtin = Resources.Load<Sprite>(TilePackIds.BuiltinTableResource(packId, faceId));
+            Sprite builtin = IosResourceCache.Load<Sprite>(TilePackIds.BuiltinTableResource(packId, faceId));
             if (builtin != null) {
                 return builtin;
             }
@@ -219,13 +262,17 @@ public static class TileFaceResolver {
             return created;
         }
         // 缺失的桌面牌面仍回退桌面资源，不能把完整手牌牌体贴进 3D 预览。
-        return Resources.Load<Sprite>(TilePackIds.BuiltinTableResource(TilePackIds.PackOfficial, faceId));
+        return BuiltinTileSprites.OfficialTable(faceId);
     }
 
     public static bool ShouldLayerHandFace(int tileId) {
+        if(DuocaiTileVisual.IsCurrent(tileId))return true;
+        if(VietnameseTileVisual.IsCurrentRuleTile(tileId))return true;
+        if (SingaporeTileVisual.IsAnimal(tileId)) return true;
+        tileId = DuocaiTileVisual.IsCurrent(tileId)?tileId%1000:WashizuTile.Face(tileId);
         // 缺失上传牌面也会回退到透明官方图，因此不能按“是否有上传图”跳过底图。
         return tileId != ConfigManager.HandBackImageId && tileId != 1
-            && !HongqueTileVisual.IsHongqueId(tileId) && TilePackIds.IsStandardFaceId(tileId);
+            && !HongqueTileVisual.IsHongqueId(tileId) && (TilePackIds.IsStandardFaceId(tileId) || MalaysiaTileVisual.Contains(tileId));
     }
 
     public static Sprite LoadHandBackground() {
@@ -320,18 +367,12 @@ public static class TileFaceResolver {
     }
 
     private static void RefreshVisibleHandCards() {
-        TileCard[] cards = UnityEngine.Object.FindObjectsByType<TileCard>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        for (int i = 0; i < cards.Length; i++) {
-            if (cards[i] != null && cards[i].tileId >= 0) {
-                cards[i].RefreshVisual();
-            }
-        }
-        StaticCard[] staticCards = UnityEngine.Object.FindObjectsByType<StaticCard>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        for (int i = 0; i < staticCards.Length; i++) {
-            if (staticCards[i] != null && staticCards[i].TileId >= 0) {
-                staticCards[i].RefreshVisual();
-            }
-        }
+        TileInstances<TileCard>.ForEach(card => {
+            if (card.tileId >= 0) card.RefreshVisual();
+        });
+        TileInstances<StaticCard>.ForEach(card => {
+            if (card.TileId >= 0) card.RefreshVisual();
+        });
     }
 
     public static void NotifyHandLayoutChanged() {
@@ -340,40 +381,73 @@ public static class TileFaceResolver {
         OnPackChanged?.Invoke();
     }
 
+    public static void NotifyTableLayoutChanged() {
+        TileInstances<Tile3D>.ForEach(tile => tile.RefreshArtworkLayout());
+        RefreshVisibleHandCards();
+        OnPackChanged?.Invoke();
+    }
+
     public static void NotifyHandBackgroundChanged() {
+        InvalidateHandBackground();
+        NotifyChanged();
+    }
+
+    private static void InvalidateHandBackground() {
         if (handBackgroundTexture != null && handBackgroundTexture != defaultHandBackgroundTexture) {
             ReplaceHandBackgroundSprite(null);
         }
-        NotifyChanged();
     }
 
     public static void NotifyTableBackgroundChanged() {
-        if (tableBackgroundSprite != null) {
-            ReplaceTableBackgroundSprite(null);
-        }
+        InvalidateTableBackground();
         NotifyChanged();
     }
 
+    private static void InvalidateTableBackground() {
+        if (tableBackgroundSprite != null) {
+            ReplaceTableBackgroundSprite(null);
+        }
+    }
+
     public static void NotifyHandBackChanged() {
+        InvalidateHandBack();
+        NotifyChanged();
+    }
+
+    private static void InvalidateHandBack() {
         if (customHandBackSprite != null) {
             DestroyTransient(customHandBackSprite);
             customHandBackSprite = null;
         }
         customHandBackTexture = null;
-        NotifyChanged();
     }
 
     public static Texture2D PeekDefaultHandBackTexture() {
-        Sprite sprite = Resources.Load<Sprite>(TilePackIds.DefaultHandBackResource);
+        Sprite sprite = IosResourceCache.Load<Sprite>(TilePackIds.DefaultHandBackResource);
         if (sprite != null && sprite.texture != null) {
             return sprite.texture;
         }
-        return Resources.Load<Texture2D>(TilePackIds.DefaultHandBackResource);
+        return IosResourceCache.Load<Texture2D>(TilePackIds.DefaultHandBackResource);
+    }
+
+    internal static void NotifyRestoredSurfaces() {
+        InvalidateHandBackground();
+        InvalidateTableBackground();
+        InvalidateHandBack();
+        NotifyChanged();
     }
 
     private static void NotifyChanged() {
+        notifyVersion++;
+        string pack = CurrentPackId();
+        if (TilePackIds.IsCustomPack(pack)) {
+            // A partial or asynchronously loading pack still needs the official missing-face fallback.
+            pack = CustomHandSprites.Count < TilePackIds.StandardFaceIds.Length ? TilePackIds.PackOfficial : null;
+        }
+        BuiltinTileSprites.BeginStandardPackRefresh(pack);
         RefreshVisibleCards();
         OnPackChanged?.Invoke();
+        BuiltinTileSprites.ReleaseUnusedStandardPacks();
     }
 
     private static string CurrentPackId() {
@@ -385,15 +459,17 @@ public static class TileFaceResolver {
     private static bool HasPackHandFace(int faceId) {
         string packId = CurrentPackId();
         if (TilePackIds.IsBuiltinPack(packId)) {
-            return Resources.Load<Sprite>(TilePackIds.BuiltinHandResource(packId, faceId)) != null;
+            return BuiltinTileSprites.Shared(packId, faceId) != null || BuiltinTileSprites.Hand(packId, faceId) != null;
         }
         return CustomHandSprites.ContainsKey(faceId);
     }
 
     private static bool HasPackTableFace(int faceId) {
         string packId = CurrentPackId();
-        if (packId == TilePackIds.PackOfficial || TilePackIds.IsBuiltinLayeredPack(packId)) {
-            return Resources.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId)) != null;
+        if (TilePackIds.IsBuiltinPack(packId) && BuiltinTileSprites.Shared(packId, faceId) != null) return true;
+        if (packId == TilePackIds.PackOfficial) return BuiltinTileSprites.OfficialTable(faceId) != null;
+        if (TilePackIds.IsBuiltinLayeredPack(packId)) {
+            return IosResourceCache.Load<Texture2D>(TilePackIds.BuiltinTableResource(packId, faceId)) != null;
         }
         return CustomTableTextures.ContainsKey(faceId);
     }
@@ -406,7 +482,8 @@ public static class TileFaceResolver {
         TilePackLibrary.Load(id, imported => {
             // 异步读取返回时，用户可能已切到另一套牌面。
             if (version != loadVersion || id != CurrentPackId()) return;
-            ReplaceCustomTextures(imported.HandPngs, imported.TablePngs);
+            TilePackLayoutConfig.Register(id, imported.LayoutConfig);
+            ReplaceCustomTextures(imported.Pngs);
             NotifyChanged();
         }, error => {
             if (version == loadVersion && id == CurrentPackId()) Debug.LogWarning(error);
@@ -414,6 +491,7 @@ public static class TileFaceResolver {
     }
 
     private static int ResolveFaceId(int tileId, bool applyWhiteDragonFaceSetting) {
+        tileId = DuocaiTileVisual.IsCurrent(tileId)?tileId%1000:WashizuTile.Face(tileId);
         if (applyWhiteDragonFaceSetting
             && ConfigManager.Instance != null
             && ConfigManager.Instance.UseBlankWhiteDragonFace(tileId)) {
@@ -422,31 +500,16 @@ public static class TileFaceResolver {
         return tileId;
     }
 
-    private static void ReplaceCustomTextures(Dictionary<int, byte[]> handPngs, Dictionary<int, byte[]> tablePngs) {
+    private static void ReplaceCustomTextures(Dictionary<int, byte[]> pngs) {
         DestroyCustomTextures();
         ownsRuntimeTextures = true;
-        if (handPngs != null) {
-            foreach (var pair in handPngs) {
-                Texture2D texture = BytesToTexture(pair.Value, "CustomHand_" + pair.Key, false);
-                if (texture == null) {
-                    continue;
-                }
-                CustomHandTextures[pair.Key] = texture;
-                CustomHandSprites[pair.Key] = Sprite.Create(
-                    texture,
-                    new Rect(0f, 0f, texture.width, texture.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f, 0, SpriteMeshType.FullRect);
-            }
-        }
-        if (tablePngs != null) {
-            foreach (var pair in tablePngs) {
-                Texture2D texture = BytesToTexture(pair.Value, "CustomTable_" + pair.Key, true);
-                if (texture != null) {
-                    CustomTableTextures[pair.Key] = texture;
-                    CustomTableImageScales[pair.Key] = TileTextureLayout.ReadTableImageScale(pair.Value);
-                }
-            }
+        foreach (var pair in pngs) {
+            Texture2D texture = LoadCustomFaceTexture(pair.Value, "CustomFace_" + pair.Key);
+            if (texture == null) continue;
+            CustomHandTextures[pair.Key] = texture;
+            CustomTableTextures[pair.Key] = texture;
+            CustomHandSprites[pair.Key] = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height),
+                new Vector2(.5f, .5f), 100f, 0, SpriteMeshType.FullRect);
         }
     }
 
@@ -454,7 +517,7 @@ public static class TileFaceResolver {
         if (defaultHandBackgroundTexture != null) {
             return;
         }
-        defaultHandBackgroundTexture = Resources.Load<Texture2D>(TilePackIds.DefaultHandBgResource);
+        defaultHandBackgroundTexture = IosResourceCache.Load<Texture2D>(TilePackIds.DefaultHandBgResource);
     }
 
     private static void ReplaceHandBackgroundSprite(Texture2D texture) {
@@ -509,23 +572,41 @@ public static class TileFaceResolver {
         return customHandBackSprite;
     }
 
-    private static Texture2D BytesToTexture(byte[] png, string name, bool markNonReadable) {
+    /// <summary>Creates a display texture from the original pack PNG. The caller owns the returned texture.</summary>
+    public static Texture2D LoadCustomFaceTexture(byte[] png, string name) {
         if (png == null || png.Length == 0) {
             return null;
         }
-        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        texture.name = name;
-        texture.filterMode = FilterMode.Bilinear;
-        texture.wrapMode = TextureWrapMode.Clamp;
-        if (!ImageConversion.LoadImage(texture, png, markNonReadable)) {
+        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+        try {
+            if (!ImageConversion.LoadImage(texture, png, false)) {
+                DestroyTransient(texture);
+                return null;
+            }
+            int longest = Mathf.Max(texture.width, texture.height);
+            if (longest > TilePackIds.MaxFaceTextureEdge) {
+                float scale = (float)TilePackIds.MaxFaceTextureEdge / longest;
+                int width = Mathf.Max(1, Mathf.RoundToInt(texture.width * scale));
+                int height = Mathf.Max(1, Mathf.RoundToInt(texture.height * scale));
+                texture.filterMode = FilterMode.Trilinear;
+                texture.wrapMode = TextureWrapMode.Clamp;
+                SceneConfigTextureCapture.ResizeInPlace(texture, width, height);
+            } else {
+                texture.Apply(false, true);
+            }
+            texture.name = name;
+            texture.filterMode = FilterMode.Trilinear;
+            texture.anisoLevel = 16;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            return texture;
+        } catch (UnityException error) {
             DestroyTransient(texture);
+            Debug.LogWarning($"无法加载自定义牌面 {name}：{error.Message}");
             return null;
         }
-        return texture;
     }
 
     private static void DestroyCustomTextures() {
-        CustomTableImageScales.Clear();
         if (!ownsRuntimeTextures) {
             CustomHandSprites.Clear();
             CustomHandTextures.Clear();
@@ -549,7 +630,7 @@ public static class TileFaceResolver {
             }
         }
         foreach (var pair in CustomTableTextures) {
-            if (pair.Value != null) {
+            if (pair.Value != null && !CustomHandTextures.ContainsValue(pair.Value)) {
                 DestroyTransient(pair.Value);
             }
         }

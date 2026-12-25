@@ -1,11 +1,11 @@
+from ..public.settlement_sync import send_game_packet
 import random
 import asyncio
 from typing import Any, Dict, List, Optional
-import time
 import logging
-from .action_check import check_action_hand_action, check_only_cut, refresh_waiting_tiles
+from .action_check import async_refresh_waiting_tiles, check_action_hand_action, check_only_cut, refresh_waiting_tiles
 from .wait_action import wait_action
-from .boardcast import (
+from .broadcast import (
     broadcast_game_start,
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
@@ -18,7 +18,6 @@ from .boardcast import (
     reconnected_send_pending_ask,
     send_realtime_spectator_snapshot,
 )
-from ..game_guobiao.combination_mask_view import get_combination_fields_for_viewer
 from ..public.logic_common import next_current_index, next_current_num, assign_strict_final_ranks
 from .init_tiles import init_qingque_tiles
 from ..public.next_game_round import next_game_round_qingque_switchseat
@@ -26,6 +25,7 @@ from ..public.round_end_timing import (
     hu_result_ready_wait_seconds,
     liuju_ready_wait_seconds,
 )
+from ..public.ready_phase import run_result_ready_phase
 from ..public.spectator_rules import too_many_ai_for_spectator
 from ..public.vote_manager import vote_checkpoint
 from ..public.game_record_manager import init_game_record, init_game_round, player_action_record_deal, player_action_record_hu, player_action_record_liuju, player_action_record_round_end, end_game_record, build_score_changes_by_seat, build_score_changes_dict, capture_player_entry_order, remember_local_record_detail
@@ -64,7 +64,7 @@ class QingquePlayer:
         # [1,13,0,11,0,12] = 吃上家 312m s12
         # [0,17,1,17,0,17] = 碰对家 777m k17
         # [1,22,1,22,0,22,0,22] = 加杠 2222p g22
-        # [2,17,2,17,2,17,2,17] = 暗杠 7777m G17 (国标中17应使用0代替 避免暗杠信息泄露)
+        # [2,17,0,17,0,17,2,17] = 暗杠 7777m G17（暗亮亮暗，牌种对所有视角可见）
         self.combination_mask = []                    
         self.score = 0                                # 分数
         self.remaining_time = remaining_time          # 剩余时间 （局时）
@@ -123,6 +123,8 @@ class QingqueGameState:
                 username = "麻雀罗伯特"
             elif user_id == 2:
                 username = "牌效罗伯特"
+            elif user_id == 3:
+                username = "高性能罗伯特"
             else:
                 username = player_setting.get("username", f"用户{user_id}")
             player = QingquePlayer(user_id, username, [], room_data["round_timer"])
@@ -143,6 +145,15 @@ class QingqueGameState:
         self.round_time = room_data["round_timer"] # 局时
         # room_rule 表示具体规则（qingque等），room_type 表示房间类型（custom/match等） sub_rule 表示子规则（qingque/standard等）
         self.room_rule = room_data["room_rule"]
+        self.match_queue_type = room_data.get('match_queue_type')
+        from ...match.rating_rules import ELO_ALGORITHM_VERSION
+        self.match_rating_algorithm = room_data.get('rating_algorithm', ELO_ALGORITHM_VERSION)
+        from ...match.qingque_score_elo import ALGORITHM as POINT_ALGORITHM
+        self.finish_round_when_offline = room_data.get('room_type') == 'match' and self.match_rating_algorithm == POINT_ALGORITHM
+        self.unlimited_rounds = room_data.get("unlimited_rounds", False) is True and (
+            room_data["room_type"] == "custom" or self.match_queue_type == 'qingque_elo_unlimited')
+        from .unlimited_session import UnlimitedSession
+        self.unlimited_session = UnlimitedSession(self)
         self.room_type = room_data["room_type"]
         self.sub_rule = room_data.get("sub_rule") # 子规则
         self.match_tier = room_data.get("match_tier")
@@ -232,7 +243,12 @@ class QingqueGameState:
             from ..public.offline import schedule_offline_auto_on_disconnect
             schedule_offline_auto_on_disconnect(self, user_id)
         from ..public.lifecycle import close_if_all_humans_offline
-        await close_if_all_humans_offline(self)
+        from ...match.qingque_session import uses_point_rating
+        from ..public.lifecycle import all_humans_offline
+        if uses_point_rating(self) and all_humans_offline(self):
+            self.unlimited_session.stop_after_disconnect()
+        else:
+            await close_if_all_humans_offline(self)
 
     async def player_reconnect(self, user_id: int):
         """玩家重连：移除 offline 标签并广播，然后向该玩家发送游戏状态"""
@@ -259,6 +275,8 @@ class QingqueGameState:
                         'current_player_index': self.current_player_index,
                         "action_tick": self.server_action_tick,
                         'max_round': self.max_round,
+                        'unlimited_rounds': self.unlimited_rounds,
+                        'unlimited_info': self.unlimited_session.snapshot(),
                         'tile_count': len(self.tiles_list),
                         'commitment': self.commitment,  # 承诺值
                         'salt': self.salt,  # 盐字符串
@@ -279,7 +297,6 @@ class QingqueGameState:
                     
                     # 构建玩家信息列表
                     for player in self.player_list:
-                        combo_tiles, combo_masks = get_combination_fields_for_viewer(player, p.player_index)
                         player_info = {
                             'user_id': player.user_id,
                             'username': player.username,
@@ -287,8 +304,8 @@ class QingqueGameState:
                             'hand_tiles': player.hand_tiles if player.user_id == user_id else None,  # 只有自己可见手牌
                             'discard_tiles': player.discard_tiles,
                             'discard_origin_tiles': player.discard_origin_tiles,
-                            'combination_tiles': combo_tiles,
-                            "combination_mask": combo_masks,
+                            'combination_tiles': player.combination_tiles,
+                            "combination_mask": player.combination_mask,
                             "huapai_list": player.huapai_list,
                             'remaining_time': player.remaining_time,
                             'player_index': player.player_index,
@@ -317,7 +334,7 @@ class QingqueGameState:
                         game_info=game_info
                     )
                     
-                    await player_conn.websocket.send_json(response.dict(exclude_none=True))
+                    await send_game_packet(self, player_conn.websocket, response.model_dump(exclude_none=True))
                     logger.info(f"已向重连玩家 {p.username} 发送游戏状态信息")
                     await reconnected_send_pending_ask(self, user_id)
                 break
@@ -330,7 +347,7 @@ class QingqueGameState:
         await self.spectator_manager.cleanup()
         
         # 取消游戏循环任务
-        if self.game_task and not self.game_task.done():
+        if self.game_task and not self.game_task.done() and self.game_task is not asyncio.current_task():
             self.game_task.cancel()
             try:
                 await self.game_task
@@ -338,6 +355,10 @@ class QingqueGameState:
                 logger.info(f"已取消游戏循环任务，room_id: {self.room_id}")
             except Exception as e:
                 logger.error(f"取消游戏循环任务时出错，room_id: {self.room_id}, 错误: {e}")
+        from ...match.qingque_session import uses_point_rating, completed_hands, finish_aborted_state, retry_rating_io
+        if (uses_point_rating(self) and not getattr(self, 'point_rating_completed', False)
+                and completed_hands(self.game_record)):
+            await retry_rating_io(finish_aborted_state, self)
 
     async def run_game_loop(self):
         """
@@ -359,7 +380,8 @@ class QingqueGameState:
             )
             try:
                 # 出错时尝试执行清理逻辑
-                await self.cleanup_game_state()
+                await self.game_server.gamestate_manager.cleanup_game_state_complete(
+                    gamestate_id=self.gamestate_id, reason='runtime_error')
             except Exception as cleanup_err:
                 logger.error(
                     f"清理游戏状态时出错，room_id: {self.room_id}, gamestate_id: {self.gamestate_id}, 错误: {cleanup_err}",
@@ -398,13 +420,15 @@ class QingqueGameState:
         # 牌谱/观战用：子规则与起和限制写入 game_title，客户端据此做番表显示
         self.game_record["game_title"]["sub_rule"] = self.sub_rule
         self.game_record["game_title"]["hepai_limit"] = self.hepai_limit
+        self.game_record["game_title"]["unlimited_rounds"] = self.unlimited_rounds
         if self.match_tier is not None:
             self.game_record["game_title"]["match_tier"] = self.match_tier
         if self.event_id is not None:
             self.game_record["game_title"]["event_id"] = self.event_id
         # 游戏主循环
-        while self.current_round <= self.max_round * 4:
+        while self.unlimited_rounds or self.current_round <= self.max_round * 4:
 
+            self.ron_winning_tile = None
             init_qingque_tiles(self)  # 初始化牌山和手牌
             self.backward_tiles_list_type = "double" # 重置倒序摸牌状态
 
@@ -417,8 +441,10 @@ class QingqueGameState:
             self.game_status = "waiting_hand_action"  # 初始行动
             self.dihe_possible = True # 地和标志：庄家首次切牌且未暗杠时，被他家荣和即为地和
 
+            # 所有座位先用13张配牌计算听牌，闲家在首次摸牌前也能铳和/抢杠。
+            for player in self.player_list:
+                await async_refresh_waiting_tiles(self, player.player_index)
             # 庄家（player 0）摸第14张牌
-            self.refresh_waiting_tiles(self.current_player_index) # 摸牌前用13张手牌计算听牌
             self.player_list[0].get_tile(self.tiles_list) # 从牌山摸牌
             # 牌谱记录摸牌
             player_action_record_deal(self, deal_tile=self.player_list[0].hand_tiles[-1], deal_type="d")
@@ -444,7 +470,7 @@ class QingqueGameState:
                             self.game_status = "END" # 结束游戏
                             break
                         self.next_current_index() # 切换到下一个玩家
-                        self.refresh_waiting_tiles(self.current_player_index) # 摸牌前更新听牌
+                        await async_refresh_waiting_tiles(self, self.current_player_index) # 摸牌前更新听牌
                         self.player_list[self.current_player_index].get_tile(self.tiles_list) # 摸牌
                         # 牌谱记录摸牌
                         player_action_record_deal(self,deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],deal_type = "d")
@@ -460,7 +486,11 @@ class QingqueGameState:
                     # 杠后摸牌操作：当前玩家进行摸牌
                     case "deal_card_after_gang": # 杠后发牌历时行为
                         self.dihe_possible = False # 庄家暗杠/加杠/明杠后，地和不再可能
-                        self.refresh_waiting_tiles(self.current_player_index) # 摸牌前更新听牌
+                        # 声明杠及抢杠询问已处理；只有实际需要补牌时才流局。
+                        if not self.tiles_list:
+                            self.game_status = "END"
+                            break
+                        await async_refresh_waiting_tiles(self, self.current_player_index) # 摸牌前更新听牌
                         self.player_list[self.current_player_index].get_gang_tile(self.tiles_list, self) # 倒序摸牌
                         # 牌谱记录摸牌
                         player_action_record_deal(self,deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],deal_type = "gd")
@@ -498,6 +528,10 @@ class QingqueGameState:
                     case _:
                         logger.error(f"没有匹配到游戏状态: {self.game_status}")
 
+            # Freeze the finish decision before publishing any settlement message.
+            end_after_round = self.unlimited_session.should_end_after_round()
+            if end_after_round:
+                self.unlimited_session.freeze()
             # 卡牌摸完 或者有人和牌
             hu_score = None
             hu_fan = None
@@ -584,17 +618,19 @@ class QingqueGameState:
                 for i in self.player_list:
                     player_to_score[i.player_index] = i.score
                 # 获取和牌显示中的 手牌 花牌 组合掩码
-                he_hand = self.player_list[hepai_player_index].hand_tiles
+                he_hand = list(self.player_list[hepai_player_index].hand_tiles)
+                if self.hu_class != "hu_self":
+                    he_hand.append(self.ron_winning_tile)
                 he_huapai = self.player_list[hepai_player_index].huapai_list
                 he_combination_mask = self.player_list[hepai_player_index].combination_mask
 
                 score_changes_dict = build_score_changes_dict(self.player_list, scores_before)
 
-                # 广播和牌结算结果（使用实际和牌分数，而不是番数）
+                # 与牌谱共用精算番值；实际得分通过 score_changes 传递。
                 await broadcast_result(self,
                                        hepai_player_index = hepai_player_index, # 和牌玩家索引
                                        player_to_score = player_to_score, # 所有玩家分数
-                                       hu_score = actual_hu_score, # 和牌分数（整数）
+                                       hu_score = hu_score, # 青雀精算番值（保留小数）
                                        hu_fan = hu_fan, # 和牌番种
                                        hu_class = self.hu_class, # 和牌类别
                                        hepai_player_hand = he_hand, # 和牌玩家手牌
@@ -603,7 +639,7 @@ class QingqueGameState:
                                        score_changes = score_changes_dict,
                                        next_status = (
                                            "match_end"
-                                           if self.current_round >= self.max_round * 4
+                                           if end_after_round
                                            else "round_end_by_ready"
                                        ),
                                        )
@@ -629,7 +665,7 @@ class QingqueGameState:
                                        score_changes = liuju_score_changes,
                                        next_status = (
                                            "match_end"
-                                           if self.current_round >= self.max_round * 4
+                                           if end_after_round
                                            else "round_end_by_ready"
                                        ),
                                        )
@@ -656,47 +692,40 @@ class QingqueGameState:
             if self.hu_class in ["hu_self","hu_first","hu_second","hu_third"]:
                 player_action_record_hu(self, hu_class=self.hu_class, hu_score=hu_score,
                                         hu_fan=hu_fan, hepai_player_index=hepai_player_index,
-                                        score_changes=score_changes)
+                                        score_changes=score_changes, hepai_tile=he_hand[-1])
             else:
                 player_action_record_liuju(self)
             player_action_record_round_end(self)
+            from ...match.qingque_session import checkpoint_state, retry_rating_io
+            await retry_rating_io(checkpoint_state, self)
             
             # 根据和牌类型处理等待逻辑（整场最后一局跳过 waiting_ready，由客户端 match_end 收尾）
             self.next_status = (
                 "match_end"
-                if self.current_round >= self.max_round * 4
+                if end_after_round
                 else "round_end_by_ready"
             )
             if self.next_status != "match_end":
                 if self.hu_class == "liuju":
-                    await asyncio.sleep(liuju_ready_wait_seconds())
+                    await self.unlimited_session.wait_for_continuation(asyncio.sleep(liuju_ready_wait_seconds()))
                 else:
                     fan_count = len(hu_fan) if hu_fan else 0
                     wait_time = hu_result_ready_wait_seconds(fan_count)
-                    ready_phase_deadline = time.time() + wait_time
+                    await self.unlimited_session.wait_for_continuation(run_result_ready_phase(self, wait_time, broadcast_ready_status))
 
-                    self.action_dict = {}
-                    for player in self.player_list:
-                        if player.user_id <= 10:
-                            self.action_dict[player.player_index] = []
-                        else:
-                            self.action_dict[player.player_index] = ["ready"]
-                            player.remaining_time = int(wait_time)
+            # No await between this gate and advancing the next hand. An accepted
+            # stop during result/ready publication must still prevent dealing.
+            end_after_round = self.unlimited_session.should_end_after_round()
 
-                    self.game_status = "waiting_ready"
-                    await broadcast_ready_status(self)
-                    while any(self.action_dict[i] for i in self.action_dict):
-                        for p in self.player_list:
-                            if self.action_dict.get(p.player_index):
-                                p.remaining_time = max(0, int(ready_phase_deadline - time.time()))
-                        if await wait_action(self) is False:
-                            break
-
-            if self.current_round < self.max_round * 4:
+            if not end_after_round:
                 # 开启下一局的准备工作
                 next_game_round_qingque_switchseat(self)
                 logger.info(f"重新开始下一局")
             else:
+                self.unlimited_session.freeze()
+                self.next_status = 'match_end'
+                if self.unlimited_session.enabled:
+                    await self.unlimited_session.broadcast()
                 logger.info("最后一局结束，不再推进局数")
                 break
             # ↑ 重新开始下一局循环
@@ -711,17 +740,17 @@ class QingqueGameState:
 
         # 存储游戏牌谱（先于 game_end，以便附带完整牌谱）
         from ...match.settlement import settle_ranked_game
-        match_type = settle_ranked_game(self)
-        game_id = None
-        try:
-            game_id = self.db_manager.store_qingque_game_record(
-                self.game_record,
-                self.player_list,
-                self.room_type,
-                match_type
-            )
-        except Exception as e:
-            logger.error(f"存储青雀牌谱失败: {e}", exc_info=True)
+        from ...match.qingque_session import uses_point_rating, finish_state
+        if uses_point_rating(self):
+            match_type, game_id = await retry_rating_io(finish_state, self)
+        else:
+            match_type = settle_ranked_game(self)
+            game_id = None
+            try:
+                game_id = self.db_manager.store_qingque_game_record(
+                    self.game_record, self.player_list, self.room_type, match_type)
+            except Exception as e:
+                logger.error(f"存储青雀牌谱失败: {e}", exc_info=True)
         remember_local_record_detail(self, game_id, match_type)
 
         # 发送游戏结算信息

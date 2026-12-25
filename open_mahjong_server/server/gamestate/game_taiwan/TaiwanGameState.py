@@ -20,7 +20,7 @@ from .action_check import (
 )
 from .init_tiles import init_taiwan_tiles
 from .wait_action import wait_action
-from .boardcast import (
+from .broadcast import (
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
     broadcast_do_action,
@@ -37,6 +37,7 @@ from .boardcast import (
 from ..game_guobiao.combination_mask_view import (
     build_revealed_angang_masks,
 )
+from ..public.tail_wall import UpperFirstTail
 from ..public.game_record_manager import (
     append_action_tick,
     build_score_changes_by_seat,
@@ -162,7 +163,7 @@ class TaiwanPlayer:
         return tile
 
 
-class TaiwanGameState:
+class TaiwanGameState(UpperFirstTail):
     """台湾麻将标准规则状态机。"""
 
     flower_tiles = FLOWER_TILES
@@ -417,6 +418,7 @@ class TaiwanGameState:
     # ------------------------------------------------------------------
 
     def _reset_taiwan_players(self) -> None:
+        self.tail_upper_next = True
         for player in self.player_list:
             player.water = False
             player.kuikae_forbidden_tiles = set()
@@ -491,7 +493,7 @@ class TaiwanGameState:
         return max(0, len(self.tiles_list) - self.dead_wall_count)
 
     def _take_supplement_tile(self) -> int:
-        tile = self.tiles_list.pop(-1)
+        tile = self._pop_tail_upper_first()
         mode = getattr(getattr(self, "rules", None), "dead_wall_mode", "fixed_tail_16")
         if mode == "fixed_replacement_wall_16":
             remaining = getattr(self, "replacement_wall_remaining", self.dead_wall_count)
@@ -1643,7 +1645,7 @@ class TaiwanGameState:
     ) -> Optional[dict]:
         if not self.can_take_supplement_tile() or not self.tiles_list:
             return None
-        replacement_tile = self.tiles_list[-1]
+        replacement_tile = self.tiles_list[self._tail_position()]
         if replacement_tile in self.flower_tiles:
             return None
         _, _, detail = self._seven_flowers_steal_eighth_details(
@@ -2880,7 +2882,13 @@ class TaiwanGameState:
                 next_status="round_continue",
                 hepai_tile=tile if source == "discard" else None,
             )
-            await self.run_hu_result_ready_phase(len(hu_fan))
+            # 错和后可能继续本盘，结算确认只是临时借用玩家的剩余局时。
+            saved_times = [(item, item.remaining_time) for item in self.player_list]
+            try:
+                await self.run_hu_result_ready_phase(len(hu_fan))
+            finally:
+                for item, remaining_time in saved_times:
+                    item.remaining_time = remaining_time
 
             if "peida" not in player.tag_list:
                 player.tag_list.append("peida")
@@ -2928,6 +2936,9 @@ class TaiwanGameState:
 
     def _declared_ready_auto_jiagang_tile(self, player_index: int) -> Optional[int]:
         player = self.player_list[player_index]
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
+        if is_auto_cut_bot(player):
+            return None
         if (
             not self.rules.declared_ready_auto_added_kong
             or not getattr(player, "ready_locked", False)
@@ -2950,6 +2961,9 @@ class TaiwanGameState:
 
     async def _prepare_hand_action_after_draw(self) -> None:
         player_index = self.current_player_index
+        if type(self) is TaiwanGameState and hasattr(self, "rules_dict"):
+            from .action_check import async_refresh_waiting_tiles
+            await async_refresh_waiting_tiles(self, player_index)
         self.result_dict = {}
         self.action_dict = self.check_hand_actions(player_index)
         auto_jiagang_tile = self._declared_ready_auto_jiagang_tile(player_index)
@@ -3031,6 +3045,7 @@ class TaiwanGameState:
     async def _run_hand(self) -> None:
         self.game_status = "playing"
         self.opening_dealer_action = True
+        self._last_opening_replacement_at = None
         await self._opening_flower_replacement()
         if self.game_status == "END":
             return

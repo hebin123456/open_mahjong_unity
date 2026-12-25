@@ -17,13 +17,24 @@ public class UserDataManager : MonoBehaviour {
     public int TitleId { get; private set; }
     public TitleState Titles { get; private set; }
     public event Action OnTitlesChanged;
+    public WalletState Wallet { get; private set; }
+    public event Action OnWalletChanged;
+    public void ApplyWalletState(WalletState state) {
+        if (state == null || state.user_id != UserId || state.currency != "game_yuan" || state.scale != 100
+            || state.balance_minor < 0 || state.earned_minor < 0 || state.spent_minor < 0 || state.version < 0) return;
+        if (Wallet != null && state.version < Wallet.version) return;
+        Wallet = state;
+        OnWalletChanged?.Invoke();
+    }
     public InventoryState Inventory { get; private set; }
-    public int AvatarFrameId { get; private set; }
+    public int AvatarFrameId { get; private set; } = AvatarFrameGraphic.DefaultItemId;
     public event Action OnInventoryChanged;
 
     public void ApplyInventoryState(InventoryState state) {
         if (state == null || state.user_id != UserId) return;
+        state.NormalizeAvatarFrame();
         Inventory = state;
+        ApplyWalletState(state.wallet);
         if (state.appearance != null) {
             CharacterId = state.appearance.character_id;
             VoiceId = state.appearance.voice_id;
@@ -112,7 +123,9 @@ public class UserDataManager : MonoBehaviour {
         IsTourist = isTourist;
         if (accountChanged) {
             Inventory = null;
-            AvatarFrameId = 0;
+            Wallet = null;
+            OnWalletChanged?.Invoke();
+            AvatarFrameId = AvatarFrameGraphic.DefaultItemId;
             OnInventoryChanged?.Invoke();
             Titles = null;
             TitleId = 1;
@@ -129,7 +142,7 @@ public class UserDataManager : MonoBehaviour {
         this.ProfileImageId = profile_image_id;
         this.CharacterId = character_id;
         this.VoiceId = voice_id;
-        this.AvatarFrameId = avatar_frame_id;
+        this.AvatarFrameId = avatar_frame_id == 0 ? AvatarFrameGraphic.DefaultItemId : avatar_frame_id;
     }
 
     // 大厅成员身份由 room 消息维护，game_start 不会改写它。
@@ -188,13 +201,17 @@ public class UserDataManager : MonoBehaviour {
     /// 断线/登出时清空在线会话，保留本地保存的账号密码输入。
     /// </summary>
     public void ClearSessionState() {
+        PartyNetworkManager.Instance?.ResetState();
+        ChatManager.Instance?.EndSession();
         ratings.Clear();GuobiaoRank="10级";GuobiaoScore=0;
         RankDataChanged?.Invoke();
         Username = null;
         Userkey = null;
         UserId = 0;
         Inventory = null;
-        AvatarFrameId = 0;
+        Wallet = null;
+        OnWalletChanged?.Invoke();
+        AvatarFrameId = AvatarFrameGraphic.DefaultItemId;
         OnInventoryChanged?.Invoke();
         Titles = null;
         TitleId = 1;

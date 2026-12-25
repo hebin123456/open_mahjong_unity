@@ -65,28 +65,30 @@ public partial class GameCanvas : MonoBehaviour {
     private int createdRegularButtonCount;
 
     private ActionButton CreateActionButton(ActionButtonColorPreset preset) {
-        ActionButton actionButton = Instantiate(ActionButtonPrefab, ActionButtonHost);
+        createdRegularButtonCount++;
+        return InstantiateActionButton(ActionButtonHost, preset);
+    }
+
+    private ActionButton InstantiateActionButton(Transform parent, ActionButtonColorPreset preset) {
+        ActionButton actionButton = Instantiate(ActionButtonPrefab, parent);
         Button button = actionButton.GetComponent<Button>();
         if (button != null && preset != null) {
             button.colors = preset.ToColorBlock();
         }
         ConfigureActionButtonText(actionButton.TextObject);
-        createdRegularButtonCount++;
         return actionButton;
     }
 
     /// <summary>声明选牌的本地取消按钮；复用操作按钮外观，不绑定发送对局动作的组件。</summary>
     internal Button CreateReadyCancelButton(Transform parent) {
-        ActionButton actionButton = Instantiate(ActionButtonPrefab, parent);
+        ActionButton actionButton = InstantiateActionButton(parent, GetActionButtonColorPreset("pass"));
         actionButton.gameObject.name = "CancelReadyButton";
         actionButton.enabled = false;
         TMP_Text label = actionButton.TextObject;
-        ConfigureActionButtonText(label);
-        label.text = StandardActionCaptions.Resolve(null, "riichi_cut_cancel");
+        label.text = ButtonCaption("riichi_cut_cancel");
         label.raycastTarget = false;
         Button button = actionButton.GetComponent<Button>();
         button.onClick = new Button.ButtonClickedEvent();
-        button.colors = GetActionButtonColorPreset("pass").ToColorBlock();
         Destroy(actionButton);
 
         // 取消按钮沿用询问操作区的位置，隐藏原按钮后仍在同一行显示。
@@ -98,12 +100,12 @@ public partial class GameCanvas : MonoBehaviour {
             panelRect.pivot = actionRect.pivot;
             panelRect.anchoredPosition = actionRect.anchoredPosition;
             panelRect.sizeDelta = actionRect.sizeDelta;
+            panelRect.localScale = actionRect.localScale;
         }
         RectTransform buttonRect = button.transform as RectTransform;
         buttonRect.anchorMin = buttonRect.anchorMax = Vector2.one;
         buttonRect.pivot = Vector2.one;
         buttonRect.anchoredPosition = Vector2.zero;
-        buttonRect.sizeDelta = new Vector2(220f, buttonRect.sizeDelta.y);
         return button;
     }
 
@@ -127,12 +129,16 @@ public partial class GameCanvas : MonoBehaviour {
             Button button = actionButton.GetComponent<Button>();
             ActionButtonColorPreset preset = GetActionButtonColorPreset(persistentWord);
             if (button != null && preset != null) button.colors = preset.ToColorBlock();
+            ActionButtonB01bVisual.Apply(button, actionButton.TextObject, persistentWord, actionButton.TextObject.text);
         }
         ExtraActionButton.gameObject.SetActive(visible);
     }
 
     private static void ConfigureActionButtonText(TMP_Text text) {
         if (text == null) return;
+        var localization = text.GetComponent<LocalizedPlatformLabel>();
+        if (!localization) { TableText.Set(text, text.text); localization = text.GetComponent<LocalizedPlatformLabel>(); }
+        localization.context = RuleRegistry.Current?.RuleId;
         text.enableAutoSizing = true;
         text.fontSizeMax = Mathf.Max(text.fontSize, 36f);
         text.fontSizeMin = 18f;
@@ -141,59 +147,11 @@ public partial class GameCanvas : MonoBehaviour {
         text.alignment = TextAlignmentOptions.Center;
     }
 
-    private ActionButtonColorPreset GetActionButtonColorPreset(string action) {
-        if (!GameSettings.Current.ActionButtonColorEnabled) {
-            return actionButtonColorPresets.fallback;
-        }
-        switch (action) {
-            case "chi_left":
-            case "chi_mid":
-            case "chi_right":
-                return actionButtonColorPresets.chi;
-            case "peng":
-                return actionButtonColorPresets.peng;
-            case "gang":
-                return actionButtonColorPresets.gang;
-            case "buzhang":
-                return actionButtonColorPresets.buzhang;
-            case "angang":
-                return actionButtonColorPresets.angang;
-            case "jiagang":
-                return actionButtonColorPresets.jiagang;
-            case "hu":
-            case "hu_first":
-            case "hu_second":
-            case "hu_third":
-                return actionButtonColorPresets.hu;
-            case "hu_self":
-            case "hu_flower":
-            case "initial_hu":
-                return actionButtonColorPresets.huSelf;
-            case "buhua":
-                return actionButtonColorPresets.buhua;
-            case "jiuzhongjiupai":
-                return actionButtonColorPresets.jiuzhongjiupai;
-            case "riichi_cut":
-                return actionButtonColorPresets.riichi;
-            case "pass":
-            case "force_pass":
-                return actionButtonColorPresets.pass;
-            default:
-                return GetActionButtonColorPresetByKind(ActionWords.KindOf(action));
-        }
-    }
+    internal ActionButtonColorPresets GetActionButtonColorPresetsForVisuals() => actionButtonColorPresets;
 
-    /// <summary>规则模块登记的词按词表类别配色，未归类的词用默认色。</summary>
-    private ActionButtonColorPreset GetActionButtonColorPresetByKind(ActionWordKind kind) {
-        switch (kind) {
-            case ActionWordKind.Chi: return actionButtonColorPresets.chi;
-            case ActionWordKind.Peng: return actionButtonColorPresets.peng;
-            case ActionWordKind.MingGang: return actionButtonColorPresets.gang;
-            case ActionWordKind.Ron: return actionButtonColorPresets.hu;
-            case ActionWordKind.Tsumo: return actionButtonColorPresets.huSelf;
-            case ActionWordKind.Pass: return actionButtonColorPresets.pass;
-            default: return actionButtonColorPresets.fallback;
-        }
+    private ActionButtonColorPreset GetActionButtonColorPreset(string action) {
+        var caption = StandardActionCaptions.Resolve(RuleRegistry.Current, action);
+        return ActionButtonVisualRegistry.Preset(ActionButtonVisualRegistry.Resolve(action, caption).group);
     }
 
     /// <summary>标准词的按钮文案：清单覆盖（长沙"开杠"……）→ 词表 → 通用文案。</summary>
@@ -227,7 +185,7 @@ public partial class GameCanvas : MonoBehaviour {
         ActionButtonColorPreset preset = GetActionButtonColorPreset(actionButton.actionTypeList[0]);
         Button button = actionButton.GetComponent<Button>();
         if (button != null && preset != null) {
-            button.colors = preset.ToColorBlock();
+            if (!button.TryGetComponent<ActionButtonB01bVisual>(out _)) button.colors = preset.ToColorBlock();
         }
     }
 
@@ -343,7 +301,7 @@ public partial class GameCanvas : MonoBehaviour {
                 Debug.Log($"补花");
                 ActionButton ActionButtonObj = CreateActionButton(colorPreset);
                 TMP_Text buttonText = ActionButtonObj.TextObject;
-                buttonText.text = action_list[i] == "nuki" ? "拔北" : "补花";
+                buttonText.text = ButtonCaption(action_list[i]);
                 Debug.Log($"补花按钮: {ActionButtonObj}");
                 ActionButtonObj.actionTypeList.Add(action_list[i]);
             }
@@ -392,11 +350,11 @@ public partial class GameCanvas : MonoBehaviour {
                 chiButton.actionTypeList.Add(action_list[i]);
                 Debug.Log($"添加吃牌选项: {action_list[i]}");
             }
-            // 九老峰回
+            // 共用协议动作，日麻为九种九牌，古典为九老峰回。
             else if (action_list[i] == "jiuzhongjiupai"){
                 ActionButton ActionButtonObj = CreateActionButton(colorPreset);
                 TMP_Text buttonText = ActionButtonObj.TextObject;
-                buttonText.text = "九老峰回";
+                buttonText.text = ButtonCaption("jiuzhongjiupai");
                 ActionButtonObj.actionTypeList.Add(action_list[i]);
             }
             // 听牌声明（仅在服务器允许时下发；点击后进入声明切牌选择模式）
@@ -424,6 +382,7 @@ public partial class GameCanvas : MonoBehaviour {
             }
         }
 
+        ApplyActionButtonVisuals();
         // 展开态画布窄于按钮行（场景按 1920 摆位）时把行钳回画布内，
         // 并让倒计时避开按钮行；自由模式按钮栏在右下角自管布局，不参与。
         if (!freeMode) {
@@ -434,6 +393,7 @@ public partial class GameCanvas : MonoBehaviour {
         // 播放操作按钮出现音效：只数本次新建的询问按钮。
         // 单独出现常驻槽位按钮时保持安静；被 Destroy 的旧按钮本帧仍在 childCount 里，不能拿它判断。
         if (createdRegularButtonCount > 0 && !freeMode) {
+            ActionButtonHost.GetComponent<DecisionHudLayout>()?.SlideIn();
             SoundManager.Instance.PlayActionButtonAppearSound();
         }
 
@@ -443,8 +403,23 @@ public partial class GameCanvas : MonoBehaviour {
         TipsContainer.Instance?.ReapplyPlacement();
     }
 
+    private void ApplyActionButtonVisuals() {
+        ApplyActionButtonVisualsIn(ActionButtonContainer);
+        ApplyActionButtonVisualsIn(DedicatedActionButtonContainer);
+        ApplyActionButtonVisualsIn(ExtraActionButton);
+    }
+    private void ApplyActionButtonVisualsIn(Transform root) {
+        if (root==null) return;
+        for (int i=0;i<root.childCount;i++) {
+            var action=root.GetChild(i).GetComponent<ActionButton>();
+            if (action==null || action.actionTypeList==null || action.actionTypeList.Count==0 || action.TextObject==null) continue;
+            var button=action.GetComponent<Button>();
+            if (button!=null) ActionButtonB01bVisual.Apply(button,action.TextObject,action.actionTypeList[0],action.TextObject.text);
+        }
+    }
     // 选择行动
     public void ChooseAction(string actionType, int targetTile, int chiComboIndex = -1){
+        if (NetworkManager.Instance?.TableInputHeld == true) return;
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         // 有自己出站通道的族（如虹雀）自行发送动作，核心不再走通用 SendAction
         IGameState state = RuleRegistry.ActiveGameState;

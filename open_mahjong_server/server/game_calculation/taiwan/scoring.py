@@ -488,17 +488,24 @@ class TaiwanScorer:
         if winning_tile not in context.hand_tiles:
             return ScoreResult(False, reason="最终手牌中缺少胡牌张")
 
+        decompositions = enumerate_decompositions(
+            context.hand_tiles,
+            context.meld_codes,
+            winning_tile,
+        )
+        eight_pairs_half = context.rules.eight_and_a_half_pairs_enabled and is_eight_pairs_half(
+            context.hand_tiles, context.meld_codes
+        )
+        if not decompositions and not eight_pairs_half:
+            if compound_eight_flowers:
+                return self._special_result(context, "eight_flowers_and_seasons")
+            return ScoreResult(False, reason="手牌不构成台湾麻将和牌形")
         pre_win = (
             list(context.pre_win_tiles)
             if context.pre_win_tiles is not None
             else derive_pre_win_tiles(context.hand_tiles, winning_tile)
         )
         waits = frozenset(structural_waits(pre_win, context.meld_codes, context.rules))
-        decompositions = enumerate_decompositions(
-            context.hand_tiles,
-            context.meld_codes,
-            winning_tile,
-        )
         (
             single_wait_eligible_keys,
             all_chows_eligible_keys,
@@ -526,7 +533,7 @@ class TaiwanScorer:
             tai = _score_tai(fans)
             candidates.append((tai, len(fans), decomposition.stable_key(), fans, decomposition))
 
-        if context.rules.eight_and_a_half_pairs_enabled and is_eight_pairs_half(context.hand_tiles, context.meld_codes):
+        if eight_pairs_half:
             fans = _score_eight_pairs_half(context)
             decomposition = Decomposition(
                 pair=0,
@@ -535,12 +542,6 @@ class TaiwanScorer:
                 special="eight_and_a_half_pairs",
             )
             candidates.append((_score_tai(fans), len(fans), decomposition.stable_key(), fans, decomposition))
-
-        if not candidates and compound_eight_flowers:
-            # 复合模式在补齐八花时强制结束；当时没有普通牌形也仍按固定花胡结算。
-            return self._special_result(context, "eight_flowers_and_seasons")
-        if not candidates:
-            return ScoreResult(False, waits=waits, reason="不满足标准面子加一将结构")
 
         selection_pool = candidates
         if (

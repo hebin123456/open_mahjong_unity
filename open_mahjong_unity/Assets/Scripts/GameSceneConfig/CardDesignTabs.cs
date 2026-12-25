@@ -15,6 +15,10 @@ public sealed class CardDesignTabs : MonoBehaviour
     [SerializeField] private GameObject handImagesPage;
     [SerializeField] private GameObject tableFacePage;
     [SerializeField] private GameObject cardModelPreview;
+    [SerializeField] private CardFaceScrollLayout scrollLayout;
+    [SerializeField] private CardDesignScrollLayout cardScrollLayout;
+    [SerializeField] private Button[] exportPackButtons;
+    [SerializeField] private Button[] downloadPackButtons;
 
     private int faceTab;
     private int cardTab;
@@ -25,6 +29,18 @@ public sealed class CardDesignTabs : MonoBehaviour
 
     private void Awake()
     {
+        if (exportPackButtons != null) foreach (var button in exportPackButtons) if (button != null)
+            button.onClick.AddListener(ExportPack);
+        if (downloadPackButtons != null) foreach (var button in downloadPackButtons) if (button != null)
+            button.onClick.AddListener(() => {
+                var font = button.GetComponentInChildren<TMPro.TMP_Text>(true)?.font;
+                var familyPreview = GetComponentInChildren<CardFaceFamilyPreview>(true);
+                string initialKind = familyPreview != null && familyPreview.IsShowingHongque
+                    ? CardPackBrowser.KindHongque : CardPackBrowser.KindStandard;
+                CardPackBrowser.Open(transform, font, facePanel.ImportZip,
+                    (bytes, fileName) => HongqueTilePackLibrary.ImportWithDialog(transform, font, bytes, fileName),
+                    initialKind);
+            });
         for (int i = 0; i < faceTabs.Length; i++) {
             int tab = i;
             faceTabs[i].onClick.AddListener(() => ShowFace(tab));
@@ -33,6 +49,12 @@ public sealed class CardDesignTabs : MonoBehaviour
             int tab = i;
             cardTabs[i].onClick.AddListener(() => ShowCard(tab));
         }
+    }
+    public void ExportPack()
+    {
+        foreach (var panel in GetComponentsInChildren<SingleTileAdjustmentPanel>(true)) panel.Close();
+        Card3DPresetLibrary.Instance?.Flush();
+        HandSurfaceLibrary.EnsureReady(() => CardPackExporter.Export(CardPackFileSave.Save, SceneConfigUi.ShowTip));
     }
 
     public void ShowFace(int tab)
@@ -44,6 +66,19 @@ public sealed class CardDesignTabs : MonoBehaviour
 
     private void ShowFace(int tab, bool preserveSelection)
     {
+        if (scrollLayout != null) {
+            PageChanged?.Invoke();
+            faceTab = 0;
+            cardDesignRoot.SetActive(false);
+            tableFacePage.SetActive(false);
+            handImagesPage.SetActive(false);
+            faceDesignRoot.SetActive(true);
+            facePanel.ShowPanel();
+            backgroundPanel.ShowPanel();
+            scrollLayout.Show(preserveSelection);
+            PanelShown?.Invoke(true);
+            return;
+        }
         // Keep existing direct callers of the former third face tab working.
         if (tab == 2) { ShowTableBackground(); return; }
         PageChanged?.Invoke();
@@ -66,6 +101,23 @@ public sealed class CardDesignTabs : MonoBehaviour
     public void ShowCard(int tab)
     {
         PageChanged?.Invoke();
+        if (cardScrollLayout != null) {
+            cardTab = 0;
+            faceDesignRoot.SetActive(false);
+            handImagesPage.SetActive(false);
+            cardDesignRoot.SetActive(true);
+            tableFacePage.SetActive(true);
+            backgroundPanel.ShowPanel();
+            backgroundPanel.RefreshSolidColorUi();
+            backPanel.ShowPanel();
+            backPanel.ReloadSaved();
+            edgePanel.gameObject.SetActive(true);
+            edgePanel.ReloadSaved();
+            cardModelPreview.SetActive(true);
+            cardScrollLayout.Show();
+            PanelShown?.Invoke(false);
+            return;
+        }
         cardTab = Mathf.Clamp(tab, 0, cardTabs.Length - 1);
         faceDesignRoot.SetActive(false);
         backgroundPanel.HidePanel();
@@ -93,6 +145,12 @@ public sealed class CardDesignTabs : MonoBehaviour
         backgroundPanel.HidePanel();
         handImagesPage.SetActive(false);
         tableFacePage.SetActive(false);
+    }
+
+    public void TrimPreviewPools()
+    {
+        scrollLayout?.TrimPreviewPools();
+        cardModelPreview?.GetComponent<CardDesignModelPreview>()?.ReleasePreviewResources();
     }
 
     public void RefreshPanel()

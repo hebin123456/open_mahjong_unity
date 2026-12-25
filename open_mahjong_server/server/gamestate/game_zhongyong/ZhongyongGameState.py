@@ -1,12 +1,16 @@
 from __future__ import annotations
+from ..public.settlement_sync import send_game_packet
+from ..public.action_window import claim_result_decided
 
 import asyncio
 import logging
+import time
+from ..public.ai.pacing import wait_opening_flower_settle
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from .action_check import ZhongyongActionPolicy
-from ..game_jiandan.init_tiles import init_jiandan_tiles
+from ..game_zhongyong.init_tiles import init_zhongyong_tiles
 from .settlement import ZhongyongSettlementPolicy
 from ..public.hand_slot_utils import has_draw_slot, pick_timeout_discard_tile
 from ..public.logic_common import back_current_num
@@ -119,6 +123,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.db_manager = db_manager
         self.gamestate_id = gamestate_id
         self.room_id = room_data["room_id"]
+        self.seat_count = len(room_data.get("player_list", ())) or 4
         self.tips = room_data.get("tips", False)
         self.count_tips = bool(room_data.get("count_tips", False))
         self.pointer_tips = bool(room_data.get("pointer_tips", True))
@@ -131,7 +136,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.is_nanque = self.sub_rule == "zhongyong/nanque"
         self.winner_limit = 3 if self.is_nanque else 1
         self.discard_log = []
-        self.last_discard_offsets = [-1] * 4
+        self.last_discard_offsets = [-1] * self.seat_count
         self._final_result_pending = False
         self.action_policy = ZhongyongActionPolicy()
         self.settlement_policy = ZhongyongSettlementPolicy()
@@ -174,6 +179,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.realtime_spectators = []
 
         self.tiles_list: list[int] = []
+        self.tail_upper_next = True
         self.current_player_index = 0
         self.dealer_index = 0
         self.current_round = 1
@@ -193,12 +199,12 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.round_record_finalized = False
         self.bot_tasks: set[asyncio.Task] = set()
         self.bot_action_ticks: dict[int, int] = {}
-        self.action_events: Dict[int, asyncio.Event] = {i: asyncio.Event() for i in range(4)}
-        self.action_queues: Dict[int, asyncio.Queue] = {i: asyncio.Queue() for i in range(4)}
+        self.action_events: Dict[int, asyncio.Event] = {i: asyncio.Event() for i in range(len(self.player_list))}
+        self.action_queues: Dict[int, asyncio.Queue] = {i: asyncio.Queue() for i in range(len(self.player_list))}
         self.waiting_players_list: list[int] = []
-        self.action_dict: Dict[int, list[str]] = {i: [] for i in range(4)}
-        self.hand_action_is_gang_draw: Dict[int, bool] = {i: False for i in range(4)}
-        self.natural_draw_count: Dict[int, int] = {i: 0 for i in range(4)}
+        self.action_dict: Dict[int, list[str]] = {i: [] for i in range(len(self.player_list))}
+        self.hand_action_is_gang_draw: Dict[int, bool] = {i: False for i in range(len(self.player_list))}
+        self.natural_draw_count: Dict[int, int] = {i: 0 for i in range(len(self.player_list))}
         self.opening_action_taken = False
         self.opening_flow_interrupted = False
         self.live_pending_window: Optional[dict] = None
@@ -228,12 +234,12 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         """
         try:
             self.start_game_recording()
-            while self.current_round <= self.max_round * 4:
+            while self.current_round <= self.max_round * self.seat_count:
                 self.initialize_round()
                 self.start_round_recording()
                 self.emit_game_start_payloads()
                 await self.flush_outbound_payloads()
-                self.open_action_window(self.begin_hand_action(self.current_player_index))
+                self.open_action_window(self.begin_round_play())
                 await self.flush_outbound_payloads()
                 while self.game_status != "END":
                     await vote_checkpoint(self)
@@ -241,18 +247,24 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                     await self.flush_outbound_payloads()
                 self.finalize_round_recording()
                 await self.run_round_ready_phase(timeout=self.estimated_round_result_ready_timeout())
-                if self.current_round >= self.max_round * 4:
+                if self.is_match_finished():
                     break
                 self.advance_round_after_ready()
                 await self.flush_outbound_payloads()
             self.finalize_game_recording()
             await self.complete_game_lifecycle()
         except asyncio.CancelledError:
-            logger.info("Jiandan game loop cancelled, room_id=%s", self.room_id)
+            logger.info("Nanque game loop cancelled, room_id=%s", self.room_id)
             raise
         except Exception as exc:
-            logger.error("Jiandan game loop failed, room_id=%s: %s", self.room_id, exc, exc_info=True)
+            logger.error("Nanque game loop failed, room_id=%s: %s", self.room_id, exc, exc_info=True)
             raise
+
+    def begin_round_play(self):
+        return self.begin_hand_action(self.current_player_index)
+
+    def is_match_finished(self):
+        return self.current_round >= self.max_round * self.seat_count
 
     async def cleanup_game_state(self) -> None:
         """Cancel the live loop task and outstanding bot work."""
@@ -268,9 +280,9 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             try:
                 await self.game_task
             except asyncio.CancelledError:
-                logger.info("Jiandan game loop cancelled during cleanup, room_id=%s", self.room_id)
+                logger.info("Nanque game loop cancelled during cleanup, room_id=%s", self.room_id)
             except Exception as exc:
-                logger.error("Error while cancelling jiandan game loop, room_id=%s: %s", self.room_id, exc)
+                logger.error("Error while cancelling nanque game loop, room_id=%s: %s", self.room_id, exc)
         for task in list(self.bot_tasks):
             if not task.done():
                 task.cancel()
@@ -302,22 +314,24 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         from ..public.outbound_pipe import drain_viewer
         await drain_viewer(self, view_player_index)
         payload = self.build_game_start_payload(view_player_index)
-        await conn.websocket.send_json(payload)
+        await send_game_packet(self, conn.websocket, payload)
         if self.game_status in {"END", "waiting_ready"}:
-            await conn.websocket.send_json(self.build_final_settlement_payload(view_player_index))
+            await send_game_packet(self, conn.websocket, self.build_final_settlement_payload(view_player_index))
             if self.game_status == "waiting_ready":
-                from .boardcast import ready_status_payload
-                await conn.websocket.send_json(ready_status_payload(self, view_player_index))
+                from .broadcast import ready_status_payload
+                await send_game_packet(self, conn.websocket, ready_status_payload(self, view_player_index))
         else:
             pending = self.build_pending_action_payload(view_player_index)
             if pending is not None:
-                await conn.websocket.send_json(pending)
+                await send_game_packet(self, conn.websocket, pending)
 
     async def _deliver_claim_payload(self, viewer_index, payload):
+        from ..public.settlement_sync import remember_result
+        remember_result(self, payload, viewer_index)
         player = self.player_list[viewer_index]
         connection = (getattr(self.game_server, "user_id_to_connection", {}) or {}).get(player.user_id)
         if connection is not None and getattr(connection, "websocket", None) is not None:
-            await connection.websocket.send_json(payload)
+            await send_game_packet(self, connection.websocket, payload)
             self.websocket_sent_payloads.append(payload)
         await self.send_to_realtime_spectators(viewer_index, payload)
 
@@ -379,7 +393,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                         self.build_final_settlement_payload(player.player_index),
                     )
                     if self.game_status == "waiting_ready":
-                        from .boardcast import ready_status_payload
+                        from .broadcast import ready_status_payload
                         await self.send_payload_to_player(
                             player.player_index, ready_status_payload(self, player.player_index)
                         )
@@ -415,6 +429,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                 "TileId": TileId,
                 "cutIndex": cutIndex,
                 "cutClass": cutClass,
+                "_action_tick": self.server_action_tick,
             }
         )
         self.action_events[player_index].set()
@@ -466,18 +481,25 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             "is_timeout_action": action_type == "cut",
         }
 
-    async def wait_action(self, timeout: Optional[float] = None) -> Dict[int, dict]:
-        """Collect queued actions for the current action_dict.
+    def _claim_priority_rank(self, action_type, player_index, response=None):
+        return self.action_priority.get(action_type)
 
-        This adapter does
-        not resolve priority or mutate hand state; the public driver helpers do
-        that after the selected responses are known.
-        """
-        self.waiting_players_list = [idx for idx, actions in self.action_dict.items() if actions]
-        for idx in range(4):
-            self.action_events[idx].clear()
-            while not self.action_queues[idx].empty():
-                self.action_queues[idx].get_nowait()
+    def _maybe_finish_priority_claim(self, responses):
+        """Close superseded offers and supply a full response set to the rule adapter."""
+        if not claim_result_decided(self.game_status, responses, self.waiting_players_list,
+                                    self.action_dict, self._claim_priority_rank):
+            return False
+        for index in self.waiting_players_list:
+            responses[index] = {"player_index": index, "action_type": "pass", "is_priority_auto_pass": True}
+            self.action_dict[index] = []
+            self.action_events[index].clear()
+        self.waiting_players_list.clear()
+        return True
+
+    async def wait_action(self, timeout: Optional[float] = None) -> Dict[int, dict]:
+        """Collect replies until all seats answer or a claim supersedes the remaining offers."""
+        from ..public.action_window import prepare_action_window
+        prepare_action_window(self, tactical=False)
 
         self.schedule_bot_actions()
         results: Dict[int, dict] = {}
@@ -525,6 +547,8 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                     self.action_dict[idx] = []
                     self.action_events[idx].clear()
                     self.waiting_players_list.remove(idx)
+            if self._maybe_finish_priority_claim(results):
+                break
             now = loop.time()
             expired = []
             if not is_ready_phase:
@@ -539,6 +563,9 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                 if timeout_action is not None:
                     results[idx] = timeout_action
 
+            if expired and self._maybe_finish_priority_claim(results):
+                break
+
         for idx in list(self.waiting_players_list):
             timeout_action = self._build_timeout_action(idx)
             if timeout_action is not None:
@@ -547,6 +574,8 @@ class ZhongyongGameState(HandFlow, RoundRecording):
 
     async def run_round_ready_phase(self, timeout: Optional[float] = None) -> Dict[int, dict]:
         """Wait for non-bot players to acknowledge the round result before the next hand."""
+        from ..public.settlement_sync import begin_ready, ready_remaining
+        begin_ready(self, timeout)
         self.game_status = "waiting_ready"
         self.action_dict = {}
         for player in self.player_list:
@@ -556,11 +585,13 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                 self.action_dict[player.player_index] = ["ready"]
         self.waiting_players_list = [idx for idx, actions in self.action_dict.items() if actions]
         self.server_action_tick += 1
+        from ..public.action_window import prepare_action_window
+        prepare_action_window(self, new_ask=True, tactical=False)
         self.emit_ready_status_payloads()
         await self.flush_outbound_payloads()
         if timeout is None:
             timeout = 8.0
-        results = await self.wait_action(timeout=timeout)
+        results = await self.wait_action(timeout=ready_remaining(self))
         self.emit_ready_status_payloads()
         await self.flush_outbound_payloads()
         return results
@@ -584,7 +615,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         return hu_result_ready_wait_seconds(count, pre_panel_delay_sec=0 if self.is_nanque else None)
 
     def schedule_bot_actions(self) -> None:
-        from ..game_jiandan.bot import jiandan_bot_action
+        from ..game_zhongyong.bot import nanque_bot_action
 
         if self.game_status == "END":
             return
@@ -595,7 +626,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             if self.bot_action_ticks.get(player_index) == self.server_action_tick:
                 continue
             task = asyncio.create_task(
-                jiandan_bot_action(
+                nanque_bot_action(
                     self,
                     player_index,
                     list(actions),
@@ -612,16 +643,18 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.live_pending_window = window
         self.game_status = window.get("status", self.game_status)
         actions = window.get("actions") or {}
-        self.action_dict = {idx: list(actions.get(idx, [])) for idx in range(4)}
+        self.action_dict = {idx: list(actions.get(idx, [])) for idx in range(len(self.player_list))}
         self.waiting_players_list = [idx for idx, items in self.action_dict.items() if items]
         self.server_action_tick += 1
+        from ..public.action_window import prepare_action_window
+        prepare_action_window(self, new_ask=True, tactical=False)
         window["action_tick"] = self.server_action_tick
         self.emit_window_payloads(window)
         return window
 
     def emit_window_payloads(self, window: dict) -> list[dict]:
         """Build and queue payloads for the active action window."""
-        from .boardcast import ask_action_payload, final_settlement_payloads
+        from .broadcast import ask_action_payload, final_settlement_payloads
 
         payloads: list[dict] = []
         if window.get("status") == "END":
@@ -635,7 +668,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             # 与青雀一致：行动窗口通知所有视角。只有实际需要决策的玩家
             # 携带非空 action_list；其他真人客户端仍可由通用 ask 路径同步
             # 当前行动者与服务端权威余牌数，无需规则专用客户端刷新逻辑。
-            for idx in [action_player_index] + [i for i in range(4) if i != action_player_index]:
+            for idx in [action_player_index] + [i for i in range(len(self.player_list)) if i != action_player_index]:
                 # An empty response ask would disclose the still-hidden cut.
                 if cut_tile is not None and not self.action_dict.get(idx):
                     continue
@@ -653,7 +686,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         return payloads
 
     def emit_visible_action_payloads(self, action_info: dict, *, reveal_final: bool = False) -> list[dict]:
-        from .boardcast import visible_action_payload
+        from .broadcast import visible_action_payload
 
         self.record_visible_action(action_info)
         if action_info.get("action") == "cut":
@@ -661,8 +694,8 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             begin_discard(self, action_info["player"])
         if action_info.get("action", "").startswith("hu"):
             if self.is_nanque:
-                from .boardcast import mid_win_payload
-                payloads = [mid_win_payload(self, idx, action_info["player"]) for idx in range(4)]
+                from .broadcast import mid_win_payload
+                payloads = [mid_win_payload(self, idx, action_info["player"]) for idx in range(len(self.player_list))]
                 self.outbound_payloads.extend(payloads)
                 self.outbound_payloads.append({"_pause": 1.7})
                 return payloads
@@ -672,7 +705,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                 **visible_action_payload(self, idx, action_info, reveal_final=reveal_final),
                 "player_index": idx,
             }
-            for idx in range(4)
+            for idx in range(len(self.player_list))
         ]
         self.outbound_payloads.extend(payloads)
         return payloads
@@ -692,38 +725,40 @@ class ZhongyongGameState(HandFlow, RoundRecording):
 
 
     def build_game_start_payload(self, player_index: int) -> dict:
-        from .boardcast import game_start_payload
+        from .broadcast import game_start_payload
 
         return game_start_payload(self, player_index, reveal_final=self.game_status in {"END", "waiting_ready"})
 
     def emit_game_start_payloads(self) -> list[dict]:
-        payloads = [self.build_game_start_payload(idx) for idx in range(4)]
+        self._watch_opening_flowers = any(player.is_bot for player in self.player_list)
+        self._last_opening_replacement_at = None
+        payloads = [self.build_game_start_payload(idx) for idx in range(len(self.player_list))]
         self.outbound_payloads.extend(payloads)
         return payloads
 
     def build_pending_action_payload(self, player_index: int) -> Optional[dict]:
-        from .boardcast import pending_action_payload
+        from .broadcast import pending_action_payload
 
         return pending_action_payload(self, player_index)
 
     def build_final_settlement_payload(self, player_index: int) -> dict:
-        from .boardcast import final_settlement_payloads
+        from .broadcast import final_settlement_payloads
 
         return final_settlement_payloads(self, player_index)[-1]
 
     def emit_ready_status_payloads(self) -> list[dict]:
-        from .boardcast import ready_status_payload
+        from .broadcast import ready_status_payload
 
-        payloads = [ready_status_payload(self, idx) for idx in range(4)]
+        payloads = [ready_status_payload(self, idx) for idx in range(len(self.player_list))]
         self.outbound_payloads.extend(payloads)
         return payloads
 
     def emit_game_end_payloads(self) -> list[dict]:
-        from .boardcast import game_end_payload
+        from .broadcast import game_end_payload
         from ..public.logic_common import assign_strict_final_ranks
 
         assign_strict_final_ranks(list(self.player_list))
-        payloads = [game_end_payload(self, idx) for idx in range(4)]
+        payloads = [game_end_payload(self, idx) for idx in range(len(self.player_list))]
         self.outbound_payloads.extend(payloads)
         return payloads
 
@@ -731,7 +766,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         if self.lifecycle_completed:
             return
         self.lifecycle_completed = True
-        self.action_dict = {idx: [] for idx in range(4)}
+        self.action_dict = {idx: [] for idx in range(len(self.player_list))}
         self.waiting_players_list = []
         self.emit_ready_status_payloads()
         await self.flush_outbound_payloads()
@@ -741,7 +776,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
 
         assign_strict_final_ranks(list(self.player_list))
         game_id = self.persist_game_record()
-        remember_local_record_detail(self, game_id, f"{self.max_round}/4")
+        remember_local_record_detail(self, game_id, f"{self.max_round}/{len(self.player_list)}")
 
         self.emit_game_end_payloads()
         await self.flush_outbound_payloads()
@@ -757,14 +792,63 @@ class ZhongyongGameState(HandFlow, RoundRecording):
 
     async def flush_outbound_payloads(self) -> None:
         """Send newly recorded payloads to connected players where possible."""
+        pending_deliveries = []
+        sending_opening_flowers = False
         while self.outbound_send_cursor < len(self.outbound_payloads):
             payload = self.outbound_payloads[self.outbound_send_cursor]
             self.outbound_send_cursor += 1
+            if getattr(self, "_watch_opening_flowers", False):
+                actions = (payload.get("do_action_info") or {}).get("action_list") or ()
+                # 南京等规则凑成花杠时，最后一张补牌用杠摸广播。
+                is_flower = ("buhua" in actions or "deal_buhua_tile" in actions
+                             or (sending_opening_flowers and "deal_gang_tile" in actions))
+                if sending_opening_flowers and not is_flower:
+                    # 从前面各视角的补牌实际发完计时，而不是从生成载荷计时。
+                    await asyncio.gather(*pending_deliveries)
+                    pending_deliveries.clear()
+                    self._last_opening_replacement_at = time.monotonic()
+                sending_opening_flowers = is_flower
+                if "cut" in actions:
+                    self._watch_opening_flowers = False
+                ask = payload.get("ask_hand_action_info")
+                if ask and self._last_opening_replacement_at is not None:
+                    actor = ask.get("player_index")
+                    if "cut" in self.action_dict.get(actor, ()) and self.player_list[actor].is_bot:
+                        await wait_opening_flower_settle(self._last_opening_replacement_at)
+                        self._last_opening_replacement_at = None
             if "_pause" in payload:
+                await asyncio.gather(*pending_deliveries)
+                pending_deliveries.clear()
                 await asyncio.sleep(payload["_pause"])
                 continue
             player_index = payload.get("player_index")
             if player_index is None:
+                continue
+            if not self.claim_protection and getattr(self, "_cp_discard_delivery", None) is None:
+                from ..public.outbound_pipe import schedule_viewer_send
+                from ..public.claim_protection import take_post_meld_gap_delay
+                async def deliver(vi=player_index, p=payload):
+                    await self._deliver_claim_payload(vi, p)
+                pending_deliveries.append(schedule_viewer_send(
+                    self, player_index, deliver,
+                    delay_before=take_post_meld_gap_delay(self, player_index),
+                ))
+                continue
+            ask_info = payload.get("ask_hand_action_info") or payload.get("ask_other_action_info")
+            if ask_info is not None and self.room_rule in ("zhongyong", "nanque", "nanque"):
+                # Enqueue each seat immediately in its own FIFO. A slow viewer
+                # must not hold back another player's actionable prompt. Derived
+                # regional engines retain their own delivery/clock contracts.
+                from ..public.outbound_pipe import schedule_viewer_send
+                from ..public.claim_protection import take_post_meld_gap_delay
+                async def deliver_ask(vi=player_index, p=payload):
+                    await self._deliver_claim_payload(vi, p)
+                delivery = schedule_viewer_send(
+                    self, player_index, deliver_ask,
+                    delay_before=take_post_meld_gap_delay(self, player_index),
+                )
+                if ask_info.get("action_list"):
+                    pending_deliveries.append(delivery)
                 continue
             action_list = (payload.get("do_action_info") or {}).get("action_list") or []
             is_cut = bool(action_list) and action_list[0] == "cut"
@@ -811,7 +895,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                     if self.game_server is not None:
                         connection = getattr(self.game_server, "user_id_to_connection", {}).get(player.user_id)
                     if connection is not None and getattr(connection, "websocket", None) is not None:
-                        await connection.websocket.send_json(p)
+                        await send_game_packet(self, connection.websocket, p)
                         self.websocket_sent_payloads.append(p)
                     await self.send_to_realtime_spectators(vi, p)
 
@@ -823,17 +907,20 @@ class ZhongyongGameState(HandFlow, RoundRecording):
                 if is_real_meld and _ipv(self, player_index):
                     mark_post_meld_gap(self, player_index)
 
+        await asyncio.gather(*pending_deliveries)
+        if sending_opening_flowers:
+            self._last_opening_replacement_at = time.monotonic()
         if self._final_result_pending:
             self._final_result_pending = False
             await self.present_final_settlements()
 
     async def present_final_settlements(self):
-        from .boardcast import final_settlement_payloads
+        from .broadcast import final_settlement_payloads
         from ..public.round_end_timing import hu_result_ready_pre_panel_seconds, sichuan_settle_hu_panel_wait_seconds
         self.apply_deferred_score_changes()
-        views = [final_settlement_payloads(self, idx) for idx in range(4)]
+        views = [final_settlement_payloads(self, idx) for idx in range(len(self.player_list))]
         for step in range(len(views[0])):
-            for idx in range(4):
+            for idx in range(len(self.player_list)):
                 await self._send_claim_protection_payload(idx, views[idx][step])
             info = views[0][step]["show_result_info"]
             if self.is_nanque and step < len(views[0]) - 1:
@@ -848,6 +935,8 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         record_fallback: bool = True,
     ) -> bool:
         """Send a payload to one player, or keep it in the local outbox when offline."""
+        from ..public.settlement_sync import remember_result
+        remember_result(self, payload, player_index)
         if player_index not in range(len(self.player_list)):
             raise ValueError(f"Invalid player index for payload send: {player_index}")
         payload.setdefault("player_index", player_index)
@@ -860,7 +949,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             from ..public.claim_protection import take_post_meld_gap_delay
 
             async def _do(conn=connection, p=payload):
-                await conn.websocket.send_json(p)
+                await send_game_packet(self, conn.websocket, p)
 
             await send_to_viewer(
                 self,
@@ -888,6 +977,14 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         if window.get("status") == "waiting_action_after_cut":
             await self.finish_claim_protection()
             # 受保护观众后续帧走 outbound_pipe，此处不再全局 sleep
+        async_refresh = getattr(self.action_policy, "async_refresh_waiting_tiles", None)
+        if callable(async_refresh) and window.get("status") in {"waiting_hand_action", "onlycut_after_action"}:
+            pidx = window.get("player")
+            act = (results.get(pidx) or {}).get("action_type")
+            if act in {"cut", "jiagang"}:
+                for other in self.player_list:
+                    if other.player_index != pidx and not other.is_hu:
+                        await async_refresh(self, other.player_index)
         return self.apply_action_results(window, results, settlements=settlements)
 
     def apply_action_results(
@@ -950,6 +1047,8 @@ class ZhongyongGameState(HandFlow, RoundRecording):
             win_responses: Dict[int, str] = {}
             claim_responses: Dict[int, str] = {}
             for player_index, action_data in action_results.items():
+                if action_data.get("is_priority_auto_pass"):
+                    continue
                 action = action_data["action_type"]
                 if action in {"hu", "pass", "", "none"}:
                     win_responses[player_index] = action
@@ -1039,14 +1138,14 @@ class ZhongyongGameState(HandFlow, RoundRecording):
     def _hu_action_for_settlement(settlement: Optional[dict]) -> str:
         if settlement is None:
             return "hu_first"
-        from .boardcast import _settlement_hu_class
+        from .broadcast import _settlement_hu_class
 
         return _settlement_hu_class(settlement)
 
     @staticmethod
     def _default_room_data() -> Dict[str, Any]:
         return {
-            "room_id": "jiandan-test-room",
+            "room_id": "nanque-test-room",
             "player_list": [101, 102, 103, 104],
             "player_settings": {},
             "round_timer": 0,
@@ -1066,10 +1165,10 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.advance_dealer_after_round()
         self.current_player_index = self.dealer_index
         self.live_pending_window = None
-        self.action_dict = {idx: [] for idx in range(4)}
+        self.action_dict = {idx: [] for idx in range(len(self.player_list))}
         self.waiting_players_list = []
-        self.hand_action_is_gang_draw = {idx: False for idx in range(4)}
-        self.natural_draw_count = {idx: 0 for idx in range(4)}
+        self.hand_action_is_gang_draw = {idx: False for idx in range(len(self.player_list))}
+        self.natural_draw_count = {idx: 0 for idx in range(len(self.player_list))}
         self.opening_action_taken = False
         self.opening_flow_interrupted = False
         self.bot_action_ticks = {}
@@ -1079,6 +1178,7 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         for player in self.player_list:
             player.reset_for_round(self.round_time)
         self.tiles_list = []
+        self.tail_upper_next = True
         self.current_player_index = self.dealer_index
         self.hu_order_counter = 0
         self.deferred_hu_settlements = []
@@ -1086,56 +1186,24 @@ class ZhongyongGameState(HandFlow, RoundRecording):
         self.ended_by = None
         self.game_status = "waiting"
         self.live_pending_window = None
-        self.action_dict = {idx: [] for idx in range(4)}
+        self.action_dict = {idx: [] for idx in range(len(self.player_list))}
         self.waiting_players_list = []
-        for idx in range(4):
+        for idx in range(len(self.player_list)):
             self.action_events[idx].clear()
             while not self.action_queues[idx].empty():
                 self.action_queues[idx].get_nowait()
-        self.hand_action_is_gang_draw = {idx: False for idx in range(4)}
-        self.natural_draw_count = {idx: 0 for idx in range(4)}
+        self.hand_action_is_gang_draw = {idx: False for idx in range(len(self.player_list))}
+        self.natural_draw_count = {idx: 0 for idx in range(len(self.player_list))}
         self.opening_action_taken = False
         self.opening_flow_interrupted = False
         self.bot_action_ticks = {}
         self.discard_log = []
-        self.last_discard_offsets = [-1] * 4
+        self.last_discard_offsets = [-1] * self.seat_count
         self._final_result_pending = False
         self.round_random_seed = self._derive_round_seed()
 
     def initialize_round(self) -> None:
         self.reset_round_state()
-        init_jiandan_tiles(self)
+        init_zhongyong_tiles(self)
         self.current_player_index = self.dealer_index
         self.game_status = "waiting_hand_action"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

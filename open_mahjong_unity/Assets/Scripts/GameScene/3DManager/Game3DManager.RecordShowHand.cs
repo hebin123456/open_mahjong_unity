@@ -10,6 +10,26 @@ public partial class Game3DManager {
     /// <summary>主列末张与摸牌区间隔（对齐 2D 摸牌区 half-gap）。</summary>
     private const float RecordDrawSlotGapFactor = 0.5f;
 
+    /// <summary>翻癞子这一静默步骤没有摸打动画；就地重排展开的主列，保持摸牌/和牌张独立。</summary>
+    public void RefreshRecordJokerHandOrder() {
+        if (GameRecordManager.Instance == null || !GameRecordManager.Instance.gameObject.activeSelf) return;
+        foreach (string position in new[] { "left", "top", "right" }) {
+            Transform row = GetPosPanel(position)?.ShowCardsPosition;
+            if (row == null || !TryGetRecordShowHandLayout(position, out Vector3 direction, out Quaternion rotation)) continue;
+            var main = new List<Transform>();
+            foreach (Transform card in row) {
+                Tile3D tile = card.GetComponent<Tile3D>();
+                if (tile != null && !tile.isRecordDrawSlotPinned) main.Add(card);
+            }
+            TileIdOrder.SortHand(main, card => card.GetComponent<Tile3D>().GetTileId());
+            Vector3 origin = HandRowOrigin(row, direction);
+            for (int i = 0; i < main.Count; i++) {
+                main[i].SetSiblingIndex(i);
+                main[i].position = PlaceTileOnTable(origin + direction.normalized * handStep * i, rotation);
+            }
+        }
+    }
+
     private bool TryGetRecordShowHandLayout(string playerPosition, out Vector3 direction, out Quaternion rotation) {
         direction = Vector3.zero;
         rotation = Quaternion.identity;
@@ -79,8 +99,8 @@ public partial class Game3DManager {
         player.showHandDrawSlotActive = false;
     }
 
-    private void LayRecordShowHandTiles(string playerPosition, Transform showCardsPosition, IList<int> handTiles, bool pinLastAsDraw, bool ronPresentationCopy) {
-        if (!TryGetRecordShowHandLayout(playerPosition, out Vector3 direction, out Quaternion rotation)) return;
+    private System.Collections.IEnumerable LayRecordShowHandTiles(string playerPosition, Transform showCardsPosition, IList<int> handTiles, bool pinLastAsDraw, bool ronPresentationCopy) {
+        if (!TryGetRecordShowHandLayout(playerPosition, out Vector3 direction, out Quaternion rotation)) yield break;
 
         // 摸牌巡(showHandDrawSlotActive)时，真正的摸入张是 tileList 的最后一个元素（d/gd/bd 行动 Add 入尾），
         // 不能随主列一起排序——否则排序后的末张会被误当作摸入张，导致自摸和牌张错位（如摸 2m 却把 9s 钉到摸牌区）。
@@ -92,7 +112,13 @@ public partial class Game3DManager {
         for (int i = 0; i < mainSourceCount; i++) {
             mainTiles.Add(handTiles[i]);
         }
-        mainTiles.Sort(TileIdOrder.Compare);
+        var realtime = GameRecordManager.Instance?.GetWashizuRecordLayout(playerPosition, true);
+        if (realtime != null) {
+            // The draw may have been merged into the middle of a manually arranged hand.
+            hasDraw = realtime.draw_pinned && realtime.drawn_key != 0;
+            mainTiles = new List<int>(realtime.tiles);
+            if (hasDraw) { drawTileId = mainTiles[mainTiles.Count - 1]; mainTiles.RemoveAt(mainTiles.Count - 1); }
+        } else TileIdOrder.SortHand(mainTiles);
 
         int mainCount = mainTiles.Count;
         ComputeRecordShowTargetPositions(showCardsPosition, direction, mainCount, hasDraw, rotation,
@@ -101,10 +127,11 @@ public partial class Game3DManager {
         for (int i = 0; i < mainCount; i++) {
             GameObject cardObj = MahjongObjectPool.Instance.Spawn(mainTiles[i], mainPositions[i], rotation);
             if (cardObj == null) continue;
-            cardObj.transform.SetParent(showCardsPosition, worldPositionStays: true);
+            TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, showCardsPosition);
             cardObj.name = $"RecordShow_{i}";
 
             Card3DHoverManager.Instance.RegisterCard(cardObj, mainTiles[i]);
+            yield return null;
 
         }
 
@@ -114,7 +141,7 @@ public partial class Game3DManager {
                 ? MahjongObjectPool.Instance.SpawnPresentationTile(drawTileId, drawPosition.Value, rotation)
                 : MahjongObjectPool.Instance.Spawn(drawTileId, drawPosition.Value, rotation);
             if (drawObj != null) {
-                drawObj.transform.SetParent(showCardsPosition, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(drawObj.transform, showCardsPosition);
                 drawObj.name = "RecordGet_Draw";
                 Tile3D drawTile3D = drawObj.GetComponent<Tile3D>();
                 if (drawTile3D != null) {
@@ -135,13 +162,14 @@ public partial class Game3DManager {
         Transform showCards = panel.ShowCardsPosition;
         if (!TryGetRecordShowHandLayout(playerPosition, out Vector3 direction, out Quaternion rotation)) yield break;
 
+        HandDrawReflow reflow = PrepareHandDrawReflow(playerPosition, showCards, direction);
         Vector3? drawPosition = ComputeRecordShowDrawSlotPosition(showCards, direction, rotation);
         Vector3 spawnPosition = drawPosition ?? PlaceTileOnTable(HandRowOrigin(showCards, direction), rotation);
 
         GameObject cardObj = MahjongObjectPool.Instance.Spawn(tileId, spawnPosition, rotation);
         if (cardObj == null) yield break;
 
-        cardObj.transform.SetParent(showCards, worldPositionStays: true);
+        TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, showCards);
         cardObj.name = "RecordGet_Draw";
         Tile3D tile3D = cardObj.GetComponent<Tile3D>();
         if (tile3D != null) {
@@ -150,6 +178,7 @@ public partial class Game3DManager {
 
         Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
 
+        StartHandDrawReflow(playerPosition, reflow);
         yield return null;
     }
 
@@ -170,11 +199,11 @@ public partial class Game3DManager {
     /// <summary>
     /// 出牌/手补/鸣牌后：摸牌张归并进主列，全体按 tileId 排序并动画归位（对齐对局 RearrangeHandCardsWithAnimation）。
     /// </summary>
-    private IEnumerator RearrangeRecordShowMergeAllWithAnimation(Transform showCardsPosition, string playerPosition) {
+    private IEnumerator RearrangeRecordShowMergeAllWithAnimation(Transform showCardsPosition, string playerPosition, bool preserveDrawSource = false) {
         if (showCardsPosition == null || showCardsPosition.childCount == 0) yield break;
         if (!TryGetRecordShowHandLayout(playerPosition, out Vector3 direction, out Quaternion rotation)) yield break;
 
-        ClearRecordPlayerDrawSlotState(playerPosition);
+        if (!preserveDrawSource) ClearRecordPlayerDrawSlotState(playerPosition);
 
         List<Transform> allCards = new List<Transform>();
         for (int i = 0; i < showCardsPosition.childCount; i++) {
@@ -187,11 +216,8 @@ public partial class Game3DManager {
             }
         }
 
-        allCards.Sort((a, b) => {
-            int idA = a.GetComponent<Tile3D>()?.GetTileId() ?? 0;
-            int idB = b.GetComponent<Tile3D>()?.GetTileId() ?? 0;
-            return TileIdOrder.Compare(idA, idB);
-        });
+        if (!WashizuTile.IsRealtimeHandOrder)
+            TileIdOrder.SortHand(allCards, card => card.GetComponent<Tile3D>()?.GetTileId() ?? 0);
 
         Vector3 startPos = HandRowOrigin(showCardsPosition, direction);
         float step = handStep;
@@ -209,17 +235,18 @@ public partial class Game3DManager {
     /// fromDrawSlot=true 表示摸切/摸补/摸杠，仅从摸牌区删除；false 表示手切/手补/手杠，从主列删除。
     /// </summary>
     private IEnumerator RemoveRecordShowHandCardCoroutine(Transform showCardsPosition, int tileId, bool fromDrawSlot, string playerPosition) {
+        StopHandDrawReflow(playerPosition, finish: true);
         if (showCardsPosition.childCount == 0) {
             yield break;
         }
 
-        Transform targetCard = null;
-        if (fromDrawSlot) {
+        Transform targetCard = FindRemovedWashizuTile(playerPosition, showCardsPosition, tileId);
+        if (targetCard == null && fromDrawSlot) {
             Tile3D drawTile = GetRecordShowDrawTile3D(showCardsPosition);
             if (drawTile != null && RecordShowTileIdMatches(drawTile, tileId)) {
                 targetCard = drawTile.transform;
             }
-        } else {
+        } else if (targetCard == null) {
             for (int i = 0; i < showCardsPosition.childCount; i++) {
                 Transform child = showCardsPosition.GetChild(i);
                 Tile3D tile3D = child.GetComponent<Tile3D>();
@@ -271,6 +298,7 @@ public partial class Game3DManager {
     /// 牌谱展开模式：根据组合掩码从 ShowCardsPosition 中删除指定手牌（跳过 flag=1 河牌来源位）。
     /// </summary>
     private IEnumerator RemoveRecordShowHandCardsByMaskCoroutine(Transform showCardsPosition, int[] combinationMask, string playerPosition) {
+        StopHandDrawReflow(playerPosition, finish: true);
         if (showCardsPosition == null || combinationMask == null) yield break;
 
         List<int> tilesToRemove = new List<int>();
@@ -292,7 +320,7 @@ public partial class Game3DManager {
                     if (tile3D == null) continue;
                     if (preferDraw != tile3D.isRecordDrawSlotPinned) continue;
                     if (!RecordShowTileIdMatches(tile3D, tileId)
-                        && RiichiTileUtil.Normalize(tile3D.GetTileId()) != RiichiTileUtil.Normalize(tileId)) {
+                        && !WashizuTile.SameCopyKind(tile3D.GetTileId(), tileId)) {
                         continue;
                     }
                     if (tile3D.isRecordDrawSlotPinned) {
@@ -337,7 +365,8 @@ public partial class Game3DManager {
             if (existingDraw != null) {
                 MahjongObjectPool.Instance.Return(-1, existingDraw.gameObject);
             }
-            winObj = TryTakeLastDiscardObjectForRon(winTileId, request.DiscardPlayerPosition);
+            if (!request.KeepRonDiscardForLaterWinner && !RecordRonSourceAlreadyPresented(request))
+                winObj = TryTakeLastDiscardObjectForRon(winTileId, request.DiscardPlayerPosition);
         }
 
         Vector3? endPos = ComputeRecordShowDrawSlotPosition(showCards, direction, rotation);
@@ -345,11 +374,13 @@ public partial class Game3DManager {
 
         if (winObj == null) {
             Vector3 spawnPos = isSelfDraw ? PlaceTileOnTable(showCards.position, rotation) : endPos.Value;
-            winObj = MahjongObjectPool.Instance.Spawn(winTileId, spawnPos, rotation);
+            // 多家点和共用一张实体河牌；后续赢家只需要展示副本。
+            winObj = isSelfDraw ? MahjongObjectPool.Instance.Spawn(winTileId, spawnPos, rotation)
+                : MahjongObjectPool.Instance.SpawnPresentationTile(winTileId, spawnPos, rotation);
         }
         if (winObj == null) yield break;
 
-        winObj.transform.SetParent(showCards, worldPositionStays: true);
+        TableWorldObjectMount.AttachPreservingWorld(winObj.transform, showCards);
         winObj.name = "RecordGet_Draw";
 
         Tile3D tile3D = winObj.GetComponent<Tile3D>();

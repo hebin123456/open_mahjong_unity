@@ -36,8 +36,9 @@ public partial class GameRecordManager {
         Button button = buttonObject.GetComponent<Button>();
         TMP_Text text = buttonObject.GetComponentInChildren<TMP_Text>(true);
         if (text != null) {
-            text.text = label;
-            text.enableAutoSizing = false;
+            TableText.Set(text, label);
+            text.enableAutoSizing = true;
+            text.fontSizeMin = 16; text.fontSizeMax = 32;
             text.fontSize = 32f;
         }
         buttonObject.SetActive(false);
@@ -62,8 +63,11 @@ public partial class GameRecordManager {
         string shareUrl = includePosition
             ? SharedRecordLink.BuildShareUrl(recordShareGameId, currentRoundIndex, currentNode)
             : SharedRecordLink.BuildShareUrl(recordShareGameId);
-        ClipboardUtility.Copy(shareUrl);
-        GameHost.Current.ShowTip("牌谱", true,
-            includePosition ? "已复制目前局面牌谱链接" : "已复制本局牌谱链接");
+        if (MatchSession != null) shareUrl += "&cursor=v2&table=" + MatchSession.ActiveTable;
+        shareUrl = SharedRecordLink.WithPlayer(shareUrl, selectedPlayerUserid, selectedPlayerOriginalIndex);
+        ClipboardUtility.Copy(shareUrl, ok => {
+            if (ok) GameHost.Current.ShowTip("牌谱", true,
+                includePosition ? "已复制目前局面牌谱链接" : "已复制本局牌谱链接");
+        });
     }
 }

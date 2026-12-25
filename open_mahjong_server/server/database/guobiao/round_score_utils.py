@@ -47,10 +47,10 @@ def infer_guobiao_seats(current_round: int) -> List[int]:
 def resolve_round_seats(rd: Dict[str, Any]) -> List[int]:
     """优先用牌谱 seats；旧牌谱缺字段时按国标换位从 current_round 还原。"""
     seats = rd.get("seats") if isinstance(rd, dict) else None
-    if isinstance(seats, list) and len(seats) == 4:
+    if isinstance(seats, list) and len(seats) in (3, 4):
         try:
-            parsed = [int(s) % 4 for s in seats]
-            if len(set(parsed)) == 4:
+            parsed = [int(s) for s in seats]
+            if set(parsed) == set(range(len(seats))):
                 return parsed
         except (TypeError, ValueError):
             pass
@@ -91,6 +91,11 @@ def extract_player_round_deltas(record: Dict[str, Any], original_player_index: i
             if not tick:
                 continue
             action = tick[0]
+            if (record.get("game_title") or {}).get("sub_rule") == "changsha/exchange_six" and action == "changsha_exchange_six_draw_scores":
+                changes = _parse_score_changes(tick[1])
+                if changes is not None and seat_idx < len(changes):
+                    round_delta += changes[seat_idx]
+                continue
             if action not in _HU_ACTIONS or len(tick) < 5:
                 continue
             score_changes = _parse_score_changes(tick[4])

@@ -14,8 +14,10 @@ public class UserContainer : MonoBehaviour {
     [SerializeField] private TMP_Text rankText;
     [SerializeField] private Slider rankProgressBar;
     [SerializeField] private TMP_Text rankScoreText;
+    [SerializeField] private TMP_Text eloScoreText;
 
     [SerializeField] private Button rankSwitchButton;
+    private UserDataManager rankSource;
     public string CurrentRule { get; private set; } = "guobiao";
     public void CycleRule(){CurrentRule=RankedRules.Next(CurrentRule);RefreshRankDisplay();}
     private void Awake() {
@@ -36,24 +38,52 @@ public class UserContainer : MonoBehaviour {
     }
 
     private void OnEnable() {
-        if(UserDataManager.Instance!=null)UserDataManager.Instance.RankDataChanged+=RefreshRankDisplay;
+        BindRankSource();
         GameSettings.TitleChanged += RefreshTitle;
         GameSettings.AppearanceChanged += RefreshAppearance;
+        ConfigManager.OnLanguageChanged += RefreshLanguage;
         RefreshAppearance(null);
         RefreshTitle(0, 1);
         RefreshRankDisplay();
     }
 
     private void OnDisable() {
-        if(UserDataManager.Instance!=null)UserDataManager.Instance.RankDataChanged-=RefreshRankDisplay;
+        if (rankSource != null) rankSource.RankDataChanged -= RefreshRankDisplay;
+        rankSource = null;
         GameSettings.TitleChanged -= RefreshTitle;
         GameSettings.AppearanceChanged -= RefreshAppearance;
+        ConfigManager.OnLanguageChanged -= RefreshLanguage;
+    }
+
+    private void Start() {
+        // A persistent presenter may enable before UserDataManager.Awake.
+        BindRankSource();
+        RefreshAppearance(null);
+        RefreshTitle(0, 1);
+        RefreshRankDisplay();
+    }
+
+    private void BindRankSource() {
+        var source = UserDataManager.Instance;
+        if (rankSource == source) return;
+        if (rankSource != null) rankSource.RankDataChanged -= RefreshRankDisplay;
+        rankSource = source;
+        if (rankSource != null) rankSource.RankDataChanged += RefreshRankDisplay;
+    }
+
+    private void OnDestroy() {
+        if (Instance == this) Instance = null;
     }
 
     private void RefreshAppearance(InventoryAppearance appearance) {
         if (UserDataManager.Instance == null || profileImage == null) return;
-        profileImage.sprite = ConfigManager.GetProfileSprite(UserDataManager.Instance.ProfileImageId);
+        ConfigManager.SetProfilePortrait(profileImage, UserDataManager.Instance.ProfileImageId);
         AvatarFrameGraphic.Apply(profileImage, UserDataManager.Instance.AvatarFrameId);
+    }
+
+    private void RefreshLanguage() {
+        RefreshTitle(0, 1);
+        RefreshRankDisplay();
     }
 
     private void RefreshTitle(int userId, int titleId) {
@@ -87,10 +117,14 @@ public class UserContainer : MonoBehaviour {
     public void RefreshRankDisplay() {
         if(UserDataManager.Instance==null)return;
         var rating=UserDataManager.Instance.GetRating(CurrentRule);
-        rankText.text=RankedRules.RankCaption(rating);
-        rankScoreText.text=RankedRules.ScoreCaption(rating).Replace("  ·  ","\n");
+        bool isGrade=RankedRules.IsGrade(CurrentRule);
+        rankText.text=PlatformText.Get(RankedRules.Name(CurrentRule))+(isGrade?" · "+PlatformText.Get(rating.rank_name):"");
+        rankScoreText.gameObject.SetActive(isGrade);
+        eloScoreText.gameObject.SetActive(!isGrade);
+        if(isGrade)rankScoreText.text=RankedRules.ScoreCaption(rating);
+        else eloScoreText.text=$"R {rating.elo:0.##}";
         if(profileImage&&profileImage.TryGetComponent<ProfileOnClick>(out var click))click.ratingRule=CurrentRule;
-        rankProgressBar.gameObject.SetActive(RankedRules.IsGrade(CurrentRule));
+        rankProgressBar.gameObject.SetActive(isGrade);
         rankProgressBar.value=RankedRules.Progress(rating);
     }
 }

@@ -1,4 +1,5 @@
 """广东政策适配器：复用台湾/推倒和已经验证的权威动作状态机。"""
+from ..public.settlement_sync import send_game_packet
 
 import random
 from dataclasses import replace
@@ -9,17 +10,19 @@ from ...game_calculation.guangdong.scoring import Context
 from ...game_calculation.guangdong.settlement import kong_payments
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan.action_check import hu_action_for_player
-from ..game_taiwan.boardcast import broadcast_do_action
+from ..game_taiwan.broadcast import broadcast_do_action
 from ..public.game_record_manager import append_action_tick
 from ..public.random_seed_manager import derive_round_seed
-from ..public.ai.bot_executor import run_room_bot_cpu
+from ...game_calculation.calc_executor import run_room_calc_cpu
 from .lifecycle import GuangdongMatchMixin
-from .tips import GuangdongTipsMixin
+from .client_context import GuangdongClientContextMixin
 from .timing import GuangdongTimingMixin
 from .tactical import GuangdongTacticalMixin
 
 
-class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongTipsMixin, GuangdongTimingMixin, TaiwanGameState):
+class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongClientContextMixin, GuangdongTimingMixin, TaiwanGameState):
+    profile = book.SUB_RULE
+    multi_win_mode = "head_bump"
     flower_tiles = ()  # 55–58 是留在手内的实体鬼，不能自动补花。
     structure_tiles = book.TILES
     concealed_kongs_public = True  # 原书五-5：先公示，再仅扣两侧两张。
@@ -30,14 +33,14 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
         return [2, tile, 0, tile, 0, tile, 2, tile]
 
     def __init__(self, game_server, room_data, calculation_service, db_manager, gamestate_id):
-        if room_data.get("sub_rule", book.SUB_RULE) != book.SUB_RULE:
+        if room_data.get("sub_rule", self.profile) != self.profile:
             raise ValueError("广东花鬼执行器只接受 MIL2023 子规则")
-        config = book.normalize_config(room_data.get("detailed_config"))
+        config = self.normalize_room_config(room_data.get("detailed_config"), self.profile)
         super().__init__(game_server, {**room_data, "detailed_config": None},
                          calculation_service, db_manager, gamestate_id)
-        self.room_rule, self.sub_rule = "guangdong", book.SUB_RULE
+        self.room_rule, self.sub_rule = "guangdong", self.profile
         self.rules = replace(self.rules, dead_wall_count=0, ready_qualification_mode="disabled",
-            public_ready_enabled=False, multi_win_mode="head_bump",
+            public_ready_enabled=False, multi_win_mode=self.multi_win_mode,
             chow_discard_restriction_mode="none", pung_same_tile_discard_forbidden=False,
             allow_kong_from_upper_discard=True, direct_kong_replacement_win_allowed=True,
             missed_win_blocks_self_draw=False, missed_win_blocks_claims=False,
@@ -52,13 +55,14 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
         self.initialize_action_timing()
         self.initialize_tactical_calls(room_data)
 
+    normalize_room_config = staticmethod(book.normalize_config)
+
     def _reset_taiwan_players(self):
         super()._reset_taiwan_players()
         self.kong_ledger = []
         self._score_event = None
         self._terminal_result = None
         self.direct_kong_payer = None
-        self._tips_cache = {}
         self._recorded_tips = {}
         self._candidate_cache = {}
         for player in self.player_list:
@@ -69,7 +73,7 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
         await super().player_reconnect(user_id)
         connection = self.game_server.user_id_to_connection.get(user_id)
         if connection is not None and self._terminal_result is not None:
-            await connection.websocket.send_json(self._terminal_result)
+            await send_game_packet(self, connection.websocket, self._terminal_result)
 
     def refresh_waits(self, index):
         player = self.player_list[index]
@@ -113,7 +117,7 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
         pending = [key for key in queries if key not in self._candidate_cache]
         if not pending:
             return
-        results = await run_room_bot_cpu(self, rules.evaluate_score_batch, pending)
+        results = await run_room_calc_cpu(self, rules.evaluate_score_batch, pending)
         if len(self._candidate_cache) + len(pending) > 32:
             self._candidate_cache.clear()
         self._candidate_cache.update(zip(pending, results))
@@ -147,6 +151,13 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
 
     def ready_candidate_cuts(self, index):
         return {}
+
+    def is_riichi_horizontal_discard(self, index, tile):
+        return tile in book.GHOSTS
+
+    def decorate_record_cut_tick(self, tick):
+        if len(tick) >= 2 and tick[0] == "c" and tick[1] in book.GHOSTS and "H" not in tick[3:]:
+            tick.append("H")
 
     def _register_initial_heavenly_ready(self):
         pass
@@ -228,7 +239,7 @@ class GuangdongGameState(GuangdongTacticalMixin, GuangdongMatchMixin, GuangdongT
             index = (self.current_player_index + distance) % 4
             action = hu_action_for_player(self.current_player_index, index)
             self.result_dict.pop(action, None)
-            if tile not in book.TILES or "peida" in self.player_list[index].tag_list:
+            if tile not in book.TILES or "peida" in self.player_list[index].tag_list or getattr(self.player_list[index], "is_hu", False):
                 continue
             detail = self.score_candidate(index, source, tile)
             if detail:

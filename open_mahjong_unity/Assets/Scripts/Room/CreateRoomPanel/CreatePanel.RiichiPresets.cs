@@ -1,26 +1,13 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
 public partial class CreatePanel {
-    // Keep the chosen baseline when its individual options are customized.
+    // Keep the chosen sidebar preset selected when its options are customized.
     private int selectedRiichiPresetIndex;
 
-    private void RefreshDetailedConfigButtonLabel() {
-        if (!DetailedConfigButton) return;
-        var label = DetailedConfigButton.GetComponentInChildren<TMP_Text>(true);
-        if (!label) return;
-        if (_ruleState != "riichi") { label.text = "馆规设置"; return; }
-        var state = GetDetailedConfigState("riichi");
-        int baseline = state != null && state.PendingRoomPreset >= 0
-            ? state.PendingRoomPreset : selectedRiichiPresetIndex;
-        bool changed = state != null
-            && !DetailedConfigPresetMatches(state, state.Definition.Presets[baseline]);
-        label.text = changed ? "高级设置 <color=#00AFC1>（已更改）</color>" : "高级设置";
-    }
+    private static int DefaultSanmaPresetIndex =>
+        Array.FindIndex(RiichiRoomRules.Presets, preset => preset.Id == "sanma_majsoul");
 
     public void ApplyRiichiPreset(int index) {
         if (_ruleState != "riichi" || index < 0 || index >= RiichiRoomRules.Presets.Length) return;
@@ -48,8 +35,24 @@ public partial class CreatePanel {
         HepaiWayDropdown.SetValueWithoutNotify(Array.IndexOf(new[] { "multi_ron", "three_ron_abort", "head_bump" }, (string)values["hepai_way"]));
         RefreshVisibility(); RefreshRoomPresentation(true); RefreshSubRuleDescription();
         Canvas.ForceUpdateCanvases();
-        RoomContent.GetComponentInParent<ScrollRect>().StopMovement();
+        RoomContent.GetComponentInParent<ScrollRect>(true).StopMovement();
         RoomContent.anchoredPosition = scrollPosition;
+    }
+
+    private void RefreshRiichiStartingScoreRange() {
+        bool aotenjou = GetSelectedRiichiSubRule() == "riichi/aotenjou";
+        RiichiStartingScoreInput.characterLimit = aotenjou ? 9 : 7;
+        string range = aotenjou ? "1000–500000000" : "1000–1000000";
+        string help = $"起始点数：输入 {range} 的整数，并且必须是 100 的倍数";
+        RiichiStartingScoreInput.GetComponent<CreateRoomHelpTrigger>()?.Configure(this, help);
+        RiichiStartingScoreInput.transform.parent.GetComponent<CreateRoomHelpTrigger>()?.Configure(this, help);
+        foreach (var label in RiichiStartingScorePanel.GetComponentsInChildren<TMPro.TMP_Text>(true)) {
+            var localized = label.GetComponent<LocalizedPlatformLabel>();
+            if ((localized ? localized.Source : label.text)?.StartsWith("1000–", StringComparison.Ordinal) != true) continue;
+            string hint = $"{range} 点，100 的倍数\n四家使用相同起始点数";
+            if (localized) localized.SetSource(hint);
+            else label.text = hint;
+        }
     }
 
     private bool RiichiPresetMatches(int index) {

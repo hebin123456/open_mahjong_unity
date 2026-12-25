@@ -2,71 +2,107 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAdminAuthStore } from '@/stores/adminAuth'
 import { useEventAdminAuthStore } from '@/stores/eventAdminAuth'
 import { usePlayerAuthStore } from '@/stores/playerAuth'
+import playerApi from '@/api/playerClient'
+import { ElMessage } from 'element-plus'
 import { watch } from 'vue'
-import { locale, tr, setLocale } from '@/i18n'
+import { locale, tr, setLocale, restorePersistentLocale } from '@/i18n'
 import { requestedGameLocale } from '@/i18n/locale-utils.js'
+import { mobileDownloadRedirect } from '@/utils/iosDownload.js'
 import { seoEntryFor, noindexEntryFor } from '@/seo'
-import { MCR_PAGES } from '@/seo/mcr-pages.js'
+import { STATIC_PAGES } from '@/seo/pages.js'
 import { applyRouteHead } from '@/seo/head.js'
-import DefaultLayout from '@/layouts/DefaultLayout.vue'
-import PlayerDataLayout from '@/layouts/PlayerDataLayout.vue'
-import AccountLayout from '@/layouts/AccountLayout.vue'
-import Home from '@/views/Home.vue'
-import Login from '@/views/Login.vue'
-import Register from '@/views/Register.vue'
-import ForgotPassword from '@/views/ForgotPassword.vue'
-import Account from '@/views/Account.vue'
-import EventsList from '@/views/EventsList.vue'
-import EventDetail from '@/views/EventDetail.vue'
-import CalculatorView from '@/views/CalculatorView.vue'
-import PailiView from '@/views/PailiView.vue'
-import PlayerData from '@/views/PlayerData.vue'
-import PlatformData from '@/views/PlatformData.vue'
-import RecordAnalysis from '@/views/RecordAnalysis.vue'
-import FunData from '@/views/FunData.vue'
-import UnityGame from '@/views/UnityGame.vue'
-import Rulebook from '@/views/Rulebook.vue'
-import Library from '@/views/Library.vue'
-import LibraryRule from '@/views/LibraryRule.vue'
-import LibraryLineage from '@/views/LibraryLineage.vue'
-import LibraryLayout from '@/layouts/LibraryLayout.vue'
-import RuleResearch from '@/views/RuleResearch.vue'
-import SeedVerify from '@/views/SeedVerify.vue'
-import MobileDownload from '@/views/MobileDownload.vue'
-import UsageGuide from '@/views/UsageGuide.vue'
-import Tiles from '@/views/Tiles.vue'
-import GuessFanApp from '@/views/guess-fan/GuessFanApp.vue'
-import RecordConvert from '@/views/RecordConvert.vue'
-import AdminLayout from '@/layouts/AdminLayout.vue'
-import AdminLogin from '@/views/admin/Login.vue'
-import AdminDashboard from '@/views/admin/Dashboard.vue'
-import AdminUsers from '@/views/admin/Users.vue'
-import AdminTitles from '@/views/admin/Titles.vue'
-import AdminInventory from '@/views/admin/Inventory.vue'
-import AdminUserDetail from '@/views/admin/UserDetail.vue'
-import AdminRank from '@/views/admin/Rank.vue'
-import AdminGames from '@/views/admin/Games.vue'
-import AdminGameControl from '@/views/admin/GameControl.vue'
-import AdminAudit from '@/views/admin/Audit.vue'
-import AdminMessages from '@/views/admin/Messages.vue'
-import AdminSendEmail from '@/views/admin/SendEmail.vue'
-import AdminIpBans from '@/views/admin/IpBans.vue'
-import AdminStats from '@/views/admin/Stats.vue'
-import AdminEvents from '@/views/admin/Events.vue'
-import AdminEventDetail from '@/views/admin/EventDetail.vue'
-import AdminEventApplications from '@/views/admin/EventApplications.vue'
-import AdminActivities from '@/views/admin/Activities.vue'
-import AdminClassicRecords from '@/views/admin/ClassicRecords.vue'
-import AdminTileContent from '@/views/admin/TileContent.vue'
-import EventAdminLayout from '@/layouts/EventAdminLayout.vue'
-import EventAdminLogin from '@/views/event-admin/Login.vue'
-import EventAdminEvents from '@/views/event-admin/Events.vue'
-import EventAdminEventDetail from '@/views/event-admin/EventDetail.vue'
+const DefaultLayout = () => import('@/layouts/DefaultLayout.vue')
+const PlayerDataLayout = () => import('@/layouts/PlayerDataLayout.vue')
+const AccountLayout = () => import('@/layouts/AccountLayout.vue')
+const Home = () => import('@/views/Home.vue')
+const Login = () => import('@/views/Login.vue')
+const Register = () => import('@/views/Register.vue')
+const ForgotPassword = () => import('@/views/ForgotPassword.vue')
+const Account = () => import('@/views/Account.vue')
+const EventsList = () => import('@/views/EventsList.vue')
+const EventDetail = () => import('@/views/EventDetail.vue')
+const CalculatorView = () => import('@/views/CalculatorView.vue')
+const PailiView = () => import('@/views/PailiView.vue')
+const PlayerData = () => import('@/views/PlayerData.vue')
+const PlatformData = () => import('@/views/PlatformData.vue')
+const RecordAnalysis = () => import('@/views/RecordAnalysis.vue')
+const FunData = () => import('@/views/FunData.vue')
+const UnityGame = () => import('@/views/UnityGame.vue')
+const Rulebook = () => import('@/views/Rulebook.vue')
+const Library = () => import('@/views/Library.vue')
+const LibraryRule = () => import('@/views/LibraryRule.vue')
+const LibraryLineage = () => import('@/views/LibraryLineage.vue')
+const LibraryLayout = () => import('@/layouts/LibraryLayout.vue')
+const RuleResearch = () => import('@/views/RuleResearch.vue')
+const SeedVerify = () => import('@/views/SeedVerify.vue')
+const MobileDownload = () => import('@/views/MobileDownload.vue')
+const UsageGuide = () => import('@/views/UsageGuide.vue')
+const Tiles = () => import('@/views/Tiles.vue')
+const GuessFanApp = () => import('@/views/guess-fan/GuessFanApp.vue')
+const MenchinTraining = () => import('@/views/MenchinTraining.vue')
+const MenchinDuel = () => import('@/views/menchin/MenchinDuel.vue')
+const RecordConvert = () => import('@/views/RecordConvert.vue')
+const AdminLayout = () => import('@/layouts/AdminLayout.vue')
+const AdminLogin = () => import('@/views/admin/Login.vue')
+const AdminDashboard = () => import('@/views/admin/Dashboard.vue')
+const AdminUsers = () => import('@/views/admin/Users.vue')
+const AdminSponsors = () => import('@/views/admin/Sponsors.vue')
+const AdminAccountBans = () => import('@/views/admin/AccountBans.vue')
+const AdminDisconnectScores = () => import('@/views/admin/DisconnectScores.vue')
+const AdminChatHistory = () => import('@/views/admin/ChatHistory.vue')
+const AdminTitles = () => import('@/views/admin/Titles.vue')
+const AdminRedemption = () => import('@/views/admin/Redemption.vue')
+const AdminInventory = () => import('@/views/admin/Inventory.vue')
+const AdminUserDetail = () => import('@/views/admin/UserDetail.vue')
+const AdminRank = () => import('@/views/admin/Rank.vue')
+const AdminGames = () => import('@/views/admin/Games.vue')
+const AdminGameControl = () => import('@/views/admin/GameControl.vue')
+const AdminAudit = () => import('@/views/admin/Audit.vue')
+const AdminMessages = () => import('@/views/admin/Messages.vue')
+const AdminSendEmail = () => import('@/views/admin/SendEmail.vue')
+const AdminMailbox = () => import('@/views/admin/Mailbox.vue')
+const AdminIpBans = () => import('@/views/admin/IpBans.vue')
+const AdminStats = () => import('@/views/admin/Stats.vue')
+const AdminEvents = () => import('@/views/admin/Events.vue')
+const AdminEventDetail = () => import('@/views/admin/EventDetail.vue')
+const AdminActivities = () => import('@/views/admin/Activities.vue')
+const AdminClassicRecords = () => import('@/views/admin/ClassicRecords.vue')
+const AdminTileContent = () => import('@/views/admin/TileContent.vue')
+const EventAdminLayout = () => import('@/layouts/EventAdminLayout.vue')
+const EventAdminLogin = () => import('@/views/event-admin/Login.vue')
+const EventAdminEvents = () => import('@/views/event-admin/Events.vue')
+const EventAdminEventDetail = () => import('@/views/event-admin/EventDetail.vue')
 
+const legacyRulebookSubRules = {
+  'guobiao-sixteen': 'guobiao/sixteen',
+  'guobiao-lanshi': 'guobiao/lanshi',
+  'guobiao-huahun': 'guobiao/huahun',
+  'guobiao-four-jokers': 'guobiao/four_jokers',
+  'guobiao-transparent': 'guobiao/transparent',
+  kansai: 'riichi/kansai',
+  washizu: 'riichi/washizu',
+}
+
+const minecraftHost = window.location.hostname === 'mc.salasasa.cn'
+const minecraftAdmin = () => import('@/views/MinecraftAdmin.vue')
 const routes = [
-  ...MCR_PAGES.map((page) => ({
+  {
+    path: '/minecraft-admin', name: 'MinecraftAdmin', component: minecraftAdmin,
+    meta: { title: 'Minecraft 管理后台', noindex: true },
+  },
+  {
+    path: minecraftHost ? '/' : '/minecraft-download',
+    name: 'MinecraftDownload',
+    component: () => import('@/views/MinecraftDownload.vue'),
+    meta: {
+      title: 'Salasasa for Minecraft · 官方服务器',
+      description: '下载麻将、棋类和转播模组，加入 Salasasa Minecraft 官服，绑定 QQ 和正版 Java 版账号。',
+      canonical: 'https://mc.salasasa.cn/',
+    },
+  },
+  ...STATIC_PAGES.map((page) => ({
     path: page.path,
-    name: `McrLanding-${page.locale}`,
+    name: `Content-${page.family}-${page.locale}`,
     component: () => import('@/views/McrLanding.vue'),
     meta: { title: page.title },
   })),
@@ -75,8 +111,9 @@ const routes = [
     path: '/',
     component: DefaultLayout,
     children: [
+      { path: 'community', name: 'Community', component: () => import('@/views/Community.vue'), meta: { title: '社群', responsiveShell: true } },
       {
-        path: '',
+        path: minecraftHost ? 'platform' : '',
         name: 'Home',
         component: Home,
         meta: { title: '欢迎访问 salasasa.cn' }
@@ -85,31 +122,31 @@ const routes = [
         path: 'login',
         name: 'Login',
         component: Login,
-        meta: { title: '玩家登录 - salasasa.cn' }
+        meta: { title: '玩家登录 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'register',
         name: 'Register',
         component: Register,
-        meta: { title: '玩家注册 - salasasa.cn' }
+        meta: { title: '玩家注册 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'forgot-password',
         name: 'ForgotPassword',
         component: ForgotPassword,
-        meta: { title: '找回密码 - salasasa.cn', noindex: true }
+        meta: { title: '找回密码 - salasasa.cn', noindex: true, responsiveShell: true }
       },
       {
         path: 'events',
         name: 'EventsList',
         component: EventsList,
-        meta: { title: '比赛 / 基地 - salasasa.cn' }
+        meta: { title: '比赛 / 基地 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'events/:eventId',
         name: 'EventDetail',
         component: EventDetail,
-        meta: { title: '比赛详情 - salasasa.cn' }
+        meta: { title: '比赛详情 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'shanten',
@@ -119,23 +156,30 @@ const routes = [
         path: 'paili',
         name: 'Paili',
         component: PailiView,
-        meta: { title: '牌理 - salasasa.cn' }
+        meta: { responsiveShell: true }
       },
       {
         path: 'paili/hongque',
         name: 'PailiHongque',
-        component: PailiView
+        component: PailiView,
+        meta: { responsiveShell: true }
       },
+      { path: 'paili/qingque', name: 'PailiQingque', component: PailiView, meta: { responsiveShell: true } },
+      { path: 'paili/riichi', name: 'PailiRiichi', component: PailiView, meta: { responsiveShell: true } },
       {
         path: 'calc/chinese',
         name: 'CalculatorChinese',
-        component: CalculatorView
+        component: CalculatorView,
+        meta: { responsiveShell: true }
       },
       {
         path: 'calc/hongque',
         name: 'CalculatorHongque',
-        component: CalculatorView
+        component: CalculatorView,
+        meta: { responsiveShell: true }
       },
+      { path: 'calc/qingque', name: 'CalculatorQingque', component: CalculatorView, meta: { responsiveShell: true } },
+      { path: 'calc/riichi', name: 'CalculatorRiichi', component: CalculatorView, meta: { responsiveShell: true } },
       {
         path: 'calc',
         redirect: '/calc/chinese'
@@ -144,53 +188,114 @@ const routes = [
         path: 'chinese',
         redirect: '/calc/chinese'
       },
+      ...Object.entries(legacyRulebookSubRules).map(([oldPath, subRule]) => ({
+        path: `rulebook/${oldPath}`,
+        redirect: to => ({
+          name: 'Rulebook',
+          params: { rule: subRule.split('/')[0] },
+          query: { ...to.query, sub_rule: subRule },
+          hash: to.hash,
+        }),
+      })),
+      {
+        path: 'rulebook/custom',
+        redirect: to => ({
+          name: 'Rulebook',
+          params: { rule: 'new_chinese' },
+          query: { ...to.query, sub_rule: to.query.sub_rule || 'new_chinese/standard' },
+          hash: to.hash,
+        }),
+      },
+      {
+        path: 'rulebook/shiyangjin',
+        redirect: to => ({ name: 'LibraryRule', params: { rule: 'shiyangjin' }, query: to.query, hash: to.hash }),
+      },
       {
         path: 'rulebook/:rule?',
         name: 'Rulebook',
         component: Rulebook,
-        meta: { title: '规则书 - salasasa.cn' }
+        meta: { title: '规则书 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'duplicate',
         name: 'DuplicateGuide',
         component: () => import('@/views/DuplicateGuide.vue'),
-        meta: { title: '创建复式牌墙 - salasasa.cn' }
+        meta: { title: '创建复式牌墙 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'seed-verify',
         name: 'SeedVerify',
         component: SeedVerify,
-        meta: { title: '随机种子验证 - salasasa.cn' }
+        meta: { title: '随机种子验证 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'mobile-download',
         name: 'MobileDownload',
         component: MobileDownload,
-        meta: { title: '手机版下载 - salasasa.cn' }
+        meta: { title: '手机版下载 - salasasa.cn', responsiveShell: true }
+      },
+      {
+        path: 'ios-download',
+        name: 'IosDownload',
+        component: () => import('@/views/IosDownload.vue'),
+        meta: { title: 'iOS下载 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'guide',
         name: 'UsageGuide',
         component: UsageGuide,
-        meta: { title: '使用说明 - salasasa.cn' }
+        meta: { title: '使用说明 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'tiles',
         name: 'Tiles',
         component: Tiles,
-        meta: { title: '牌面 - salasasa.cn' }
+        meta: { title: '牌面 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'guess-fan/:playMode(solo|play)?',
         name: 'GuessFan',
         component: GuessFanApp,
-        meta: { title: '猜番对抗 - salasasa.cn', requiresPlayer: true }
+        meta: { title: '猜番对抗 - salasasa.cn', requiresPlayer: true, responsiveShell: true }
+      },
+      {
+        path: 'menchin',
+        name: 'MenchinTraining',
+        component: MenchinTraining,
+        meta: { title: '门清大战 - salasasa.cn', responsiveShell: true }
+      },
+      {
+        path: 'menchin/practice',
+        name: 'MenchinPractice',
+        component: MenchinTraining,
+        props: { page: 'practice' },
+        meta: { title: '休闲训练 - 门清大战 - salasasa.cn', responsiveShell: true }
+      },
+      {
+        path: 'menchin/challenge',
+        name: 'MenchinChallenge',
+        component: MenchinTraining,
+        props: { page: 'challenge' },
+        meta: { title: '限时挑战 - 门清大战 - salasasa.cn', responsiveShell: true }
+      },
+      {
+        path: 'menchin/pvp',
+        name: 'MenchinDuel',
+        component: MenchinDuel,
+        meta: { title: '双人万字对战 - 门清大战 - salasasa.cn', responsiveShell: true }
+      },
+      {
+        path: 'menchin/rankings',
+        name: 'MenchinRankings',
+        component: MenchinTraining,
+        props: { page: 'rankings' },
+        meta: { title: '挑战排行榜 - 门清大战 - salasasa.cn', responsiveShell: true }
       },
       {
         path: 'tools/record-convert',
         name: 'RecordConvert',
         component: RecordConvert,
-        meta: { title: '牌谱格式转换 - salasasa.cn' }
+        meta: { title: '牌谱格式转换 - salasasa.cn', responsiveShell: true }
       }
     ]
   },
@@ -264,13 +369,19 @@ const routes = [
     path: '/2d',
     name: 'Game2DLobby',
     component: () => import('@/views/game2d/Lobby.vue'),
-    meta: { title: 'Salasasa 2D 国标麻将' }
+    meta: { title: 'Salasasa 2D 麻将大厅' }
+  },
+  {
+    path: '/2d/demo',
+    name: 'Game2DTableDemo',
+    component: () => import('@/views/game2d/TableDemo.vue'),
+    meta: { title: '2D 设定牌桌 - Salasasa', noindex: true }
   },
   {
     path: '/2d/game',
     name: 'Game2D',
-    component: () => import('@/views/game2d/Game.vue'),
-    meta: { title: 'Salasasa 2D 国标对局' }
+    component: () => import('@/views/game2d/LiveTable.vue'),
+    meta: { title: 'Salasasa 2D 麻将对局' }
   },
   {
     path: '/2d/record/:gameId',
@@ -290,6 +401,12 @@ const routes = [
     component: () => import('@/views/lab/UnitySimLab.vue'),
     meta: { title: '国标 Unity 组件测试台（本地）', noindex: true }
   },
+  ...(import.meta.env.DEV ? [{
+    path: '/lab/responsive-shell',
+    name: 'ResponsiveShellLab',
+    component: () => import('@/views/lab/ResponsiveShellLab.vue'),
+    meta: { title: '响应式骨架验证台（本地）', noindex: true }
+  }] : []),
   {
     path: '/player-data',
     component: PlayerDataLayout,
@@ -357,8 +474,16 @@ const routes = [
     children: [
       { path: '', name: 'AdminDashboard', component: AdminDashboard, meta: { title: '管理仪表盘' } },
       { path: 'users', name: 'AdminUsers', component: AdminUsers, meta: { title: '用户管理' } },
+      { path: 'sponsors', name: 'AdminSponsors', component: AdminSponsors, meta: { title: '赞助玩家和特殊设定' } },
+      { path: 'account-bans', name: 'AdminAccountBans', component: AdminAccountBans, meta: { title: '账号封禁名单' } },
+      { path: 'minecraft', name: 'AdminMinecraft', component: () => import('@/views/admin/MinecraftManagers.vue'), meta: { title: 'Minecraft 管理', noindex: true } },
+      { path: 'minecraft-bindings', name: 'AdminMinecraftBindings', component: minecraftAdmin, props: { siteAdmin: true }, meta: { title: 'Minecraft 管理后台', noindex: true } },
+      { path: 'disconnect-scores', name: 'AdminDisconnectScores', component: AdminDisconnectScores, meta: { title: '掉线异常名单' } },
+      { path: 'chat-history', name: 'AdminChatHistory', component: AdminChatHistory, meta: { title: '聊天记录' } },
       { path: 'titles', name: 'AdminTitles', component: AdminTitles, meta: { title: '头衔管理' } },
       { path: 'inventory', name: 'AdminInventory', component: AdminInventory, meta: { title: '物品管理' } },
+      { path: 'shop', name: 'AdminShop', component: () => import('@/views/admin/Shop.vue'), meta: { title: '商店管理' } },
+      { path: 'redemption', name: 'AdminRedemption', component: AdminRedemption, meta: { title: '兑换码' } },
       {
         path: 'users/:userId',
         name: 'AdminUserDetail',
@@ -382,24 +507,26 @@ const routes = [
       {
         path: 'event-applications',
         name: 'AdminEventApplications',
-        component: AdminEventApplications,
-        meta: { title: '办赛申请', venueKind: 'event' }
+        redirect: (to) => ({ name: 'AdminEvents', query: to.query, hash: '#applications' })
       },
       {
         path: 'base-applications',
         name: 'AdminBaseApplications',
-        component: AdminEventApplications,
-        meta: { title: '基地申请', venueKind: 'base' }
+        redirect: (to) => ({ name: 'AdminBases', query: to.query, hash: '#applications' })
       },
       { path: 'tile-content', name: 'AdminTileContent', component: AdminTileContent, meta: { title: '牌面审核' } },
       { path: 'rank', name: 'AdminRank', component: AdminRank, meta: { title: '段位管理' } },
       { path: 'games', name: 'AdminGames', component: AdminGames, meta: { title: '对局记录管理' } },
+      { path: 'anti-cheat', name: 'AdminAntiCheat', component: () => import('@/views/admin/AntiCheat.vue'), meta: { title: '反作弊数据中心' } },
+      { path: 'room-control', name: 'AdminRoomControl', component: () => import('@/views/admin/RoomControl.vue'), meta: { title: '房间管理' } },
       { path: 'game-control', name: 'AdminGameControl', component: AdminGameControl, meta: { title: '对局管理' } },
       { path: 'audit', name: 'AdminAudit', component: AdminAudit, meta: { title: '操作审计' } },
       { path: 'messages', name: 'AdminMessages', component: AdminMessages, meta: { title: '消息推送' } },
       { path: 'activities', name: 'AdminActivities', component: AdminActivities, meta: { title: '活动设计' } },
       { path: 'classic-records', name: 'AdminClassicRecords', component: AdminClassicRecords, meta: { title: '经典牌谱' } },
+      { path: 'platform-content', name: 'AdminPlatformContent', component: () => import('@/views/admin/PlatformContent.vue'), meta: { title: '鸣谢与社群' } },
       { path: 'send-email', name: 'AdminSendEmail', component: AdminSendEmail, meta: { title: '发送邮件' } },
+      { path: 'mailbox', name: 'AdminMailbox', component: AdminMailbox, meta: { title: '邮箱 · 游戏内邮件' } },
       { path: 'ip-bans', name: 'AdminIpBans', component: AdminIpBans, meta: { title: 'IP 封禁' } },
       { path: 'stats', name: 'AdminStats', component: AdminStats, meta: { title: '全站统计' } }
     ]
@@ -438,6 +565,7 @@ const routes = [
 function applySeoRoutes(routes, parentPath = '') {
   for (const route of routes) {
     const fullPath = (parentPath + (route.path || '')).replace(/\/+/g, '/').replace(/\/$/, '') || '/'
+    if (route.name === 'MinecraftDownload') continue
     const seo = seoEntryFor(fullPath)
     const noindex = noindexEntryFor(fullPath)
     if (seo || noindex) {
@@ -467,10 +595,36 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to, from, next) => {
+  const legacyMcPath = to.path.replace(/\/$/, '') === '/minecraft-download'
+  if (legacyMcPath && minecraftHost) {
+    return next({ path: '/', query: to.query, hash: to.hash, replace: true })
+  }
+  if (legacyMcPath && window.location.hostname === 'salasasa.cn') {
+    window.location.replace('https://mc.salasasa.cn/' + to.fullPath.slice(to.path.length))
+    return next(false)
+  }
+  if (to.name === 'MinecraftAdmin') {
+    const auth = usePlayerAuthStore()
+    if (!auth.loaded) await auth.fetchMe()
+    const login = { name: 'MinecraftDownload', query: { manage: '1' }, hash: '#account', replace: true }
+    if (!auth.isLoggedIn) return next(login)
+    try {
+      await playerApi.get('/minecraft-bindings/manage/access')
+      return next()
+    } catch (error) {
+      if (error.response?.status === 401) return next(login)
+      ElMessage.error(error.response?.data?.message || '无法核实 Minecraft 管理权限，请稍后重试。')
+      return next({ name: 'MinecraftDownload', replace: true })
+    }
+  }
+  // A global guard also handles removing an explicit Android query on this route.
+  const downloadRedirect = mobileDownloadRedirect(to, globalThis.navigator)
+  if (downloadRedirect) return next(downloadRedirect)
   const gameLocale = requestedGameLocale(to.path, new URLSearchParams(
     typeof to.query.lang === 'string' ? { lang: to.query.lang } : {}
   ).toString())
-  if (gameLocale) setLocale(gameLocale)
+  if (gameLocale) setLocale(gameLocale, { persist: false })
+  else if (to.name !== 'MinecraftDownload' && !/^\/2d(?:\/|$)/.test(to.path)) restorePersistentLocale()
   if (to.path.startsWith('/admin')) {
     const auth = useAdminAuthStore()
     if (to.meta.publicAdmin) {

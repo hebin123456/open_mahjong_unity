@@ -36,6 +36,8 @@ public sealed class TurnClock {
     public int LastAskHandPlayerIndex = -1;
     /// <summary>当前是否在等待自己做出手牌/鸣牌操作（供回到主菜单时的红色提醒按钮判断）。</summary>
     public bool IsSelfActionRequired;
+    /// <summary>短等待到期后仍保留鸣牌资格；只由服务器后续询问/动作或主动选择关闭。</summary>
+    public bool IsRetainedClaimAsk { get; private set; }
     /// <summary>本家剩余局时（开局同步）。</summary>
     public int SelfRemainingTime;
 
@@ -68,6 +70,8 @@ public sealed class TurnClock {
             RiichiCandidateCuts.Clear();
             ForbiddenCutTiles.Clear();
         }
+        // 立直、报听、敲牌使用同一个选牌窗口，关闭时不依赖各规则自行实现清理钩子。
+        RiichiCutSelectionController.Instance?.ExitRiichiCutMode();
     }
 
     // ---- 询问 ----
@@ -77,10 +81,15 @@ public sealed class TurnClock {
     /// 他家时只清本家输入并更新行动者指示。
     /// </summary>
     public void BeginHandAsk(string seat, int remainingTime, int askHandPlayerIndex,
-                             string dealTileType = null, int stepTimeOverride = -1) {
+                             string dealTileType = null, int stepTimeOverride = -1,
+                             bool consolidateOnActorChange = true) {
+        if (IsRetainedClaimAsk) GameCanvas.Instance.StopTimeRunning();
+        IsRetainedClaimAsk = false;
         int displayStepTime = stepTimeOverride >= 0 ? stepTimeOverride : Session.RoomStepTime;
-        // 仅行动者换人时收拢：首次 ask、同玩家连补花后的再次 ask 均不收拢，保留摸牌区以区分手切/摸切
-        bool shouldConsolidateHands = LastAskHandPlayerIndex >= 0 && askHandPlayerIndex != LastAskHandPlayerIndex;
+        // 仅行动者换人且允许收拢时收拢：首次 ask、同玩家连补花后的再次 ask、以及国标开局补花轮均不收拢
+        bool shouldConsolidateHands = consolidateOnActorChange
+            && LastAskHandPlayerIndex >= 0
+            && askHandPlayerIndex != LastAskHandPlayerIndex;
         if (shouldConsolidateHands) {
             // 3D：跳过当前行动者，避免刚摸牌的家被收拢进主列（2D 侧轮到自己本就不 ReSetHandCards）
             Game3DManager.Instance.CheckAndRearrangeAllPlayersHandCards(seat);
@@ -122,8 +131,11 @@ public sealed class TurnClock {
     }
 
     /// <summary>鸣牌询问（吃/碰/杠/和/过），被问者一定是本家。</summary>
-    public void BeginClaimAsk(int remainingTime, bool isTacticalRecheck = false, int stepTimeOverride = -1) {
+    public void BeginClaimAsk(int remainingTime, bool isTacticalRecheck = false, int stepTimeOverride = -1,
+                              double? retainedClaimSeconds = null) {
         int displayStepTime = stepTimeOverride >= 0 ? stepTimeOverride : Session.RoomStepTime;
+        IsRetainedClaimAsk = retainedClaimSeconds.HasValue && !isTacticalRecheck;
+        GameCanvas.Instance.StopTimeRunning();
         GameCanvas.Instance.ClearActionButton();
         AutoActionPolicy auto = AutoActionPolicy.Current;
         // 全量自动（牌张跳过 / 自动和 / 筛光后 pass）：不出按钮，避免闪按钮泄密
@@ -137,7 +149,8 @@ public sealed class TurnClock {
                 Game3DManager.Instance?.ShowClaimGlow(CurrentAskCutTileId);
             }
             // 战术鸣牌打断窗口：remaining_time 即为 grace 秒数，不再叠加步时（避免显示 5+5）
-            GameCanvas.Instance.LoadingRemianTime(remainingTime, isTacticalRecheck ? 0 : displayStepTime);
+            if (IsRetainedClaimAsk) GameCanvas.Instance.LoadingClaimWaitTime(retainedClaimSeconds.Value);
+            else GameCanvas.Instance.LoadingRemianTime(remainingTime, isTacticalRecheck ? 0 : displayStepTime);
         }
         IsSelfActionRequired = true;
         GameSceneMouseInputController.Instance.SetActionInputPhase(GameSceneMouseInputController.InputPhaseAskOther);
@@ -146,7 +159,7 @@ public sealed class TurnClock {
     // ---- 关闭 ----
 
     /// <summary>某家已执行动作：本家时关闭询问窗口并在需要时显示听牌提示。</summary>
-    public void ShowActing(string seat) {
+    public void ShowActing(string seat, bool preserveCutConstraints = false) {
         if (seat == "self") {
             AutoActionPolicy.Current.Cancel("doAction");
         }
@@ -155,13 +168,17 @@ public sealed class TurnClock {
         if (seat != "self") return;
 
         ClearQiangGangAskState();
+        IsRetainedClaimAsk = false;
         GameCanvas.Instance.StopTimeRunning();
         AllowActionList.Clear();
         GameCanvas.Instance.ClearActionButton();
-        // 切牌后清切牌约束并退出族的询问期临时状态（立直选牌……；超时被迫切牌时同样会走到这里）
-        ClearCutConstraints(AskCloseReason.Acted);
-        State?.OnAskWindowClosed(AskCloseReason.Acted);
-        // 立刻恢复手牌正常颜色，避免用户看到禁切灰色滞留到下一轮询问
+        // 补花/摸牌期间行动权未离开本家，保留既有禁切约束避免手牌移动动画瞬间闪烁变亮；
+        // 其余动作（切牌/鸣牌等）清切牌约束并退出族的询问期临时状态。
+        if (!preserveCutConstraints) {
+            ClearCutConstraints(AskCloseReason.Acted);
+            State?.OnAskWindowClosed(AskCloseReason.Acted);
+        }
+        // 立刻同步手牌可选状态与遮罩，避免禁切灰色滞留或移动期间丢失
         GameCanvas.Instance.RefreshHandTileSelectability();
         // 在自己执行操作以后计算听牌提示，如果有提示就显示右侧提示块
         if (Session.Tips) {
@@ -178,6 +195,7 @@ public sealed class TurnClock {
         GameCanvas.Instance.StopTimeRunning();
         GameCanvas.Instance.ClearActionButton();
         AllowActionList.Clear();
+        IsRetainedClaimAsk = false;
         ClearCutConstraints(AskCloseReason.Cleared);
         State?.OnAskWindowClosed(AskCloseReason.Cleared);
         IsSelfActionRequired = false;
@@ -186,6 +204,8 @@ public sealed class TurnClock {
 
     /// <summary>步时耗尽：清按钮与输入，服务端随后会代为出牌/过。</summary>
     public void Timeout() {
+        // 短等待到期仅结束独占等待；不能像普通硬超时一样移除碰/杠/和按钮。
+        if (IsRetainedClaimAsk) return;
         AutoActionPolicy.Current.Cancel("TimeOut");
         ClearQiangGangAskState();
         GameSceneMouseInputController.Instance.ClearStaleHandInput("TimeOut");
@@ -210,6 +230,8 @@ public sealed class TurnClock {
     /// <summary>退出对局/牌谱/观战。</summary>
     public void ResetForExit() {
         AutoActionPolicy.Current.Cancel("ResetForExit");
+        if (IsRetainedClaimAsk) GameCanvas.Instance?.StopTimeRunning();
+        IsRetainedClaimAsk = false;
         IsSelfActionRequired = false;
         AllowActionList.Clear();
         CurrentAskCutTileId = 0;
@@ -217,8 +239,6 @@ public sealed class TurnClock {
         LastAskHandPlayerIndex = -1;
         IsQiangGangAsk = false;
         PendingAskFromJiagang = false;
-        RiichiCandidateCuts.Clear();
-        ForbiddenCutTiles.Clear();
-        ForcedCutTiles.Clear();
+        ClearCutConstraints(AskCloseReason.Cleared);
     }
 }

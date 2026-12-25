@@ -4,26 +4,7 @@ using UnityEngine;
 public partial class GameRecordManager {
     private readonly HashSet<int> currentDangerTileIds = new HashSet<int>();
     private readonly HashSet<int> currentZimoDrawOriginalIndices = new HashSet<int>();
-    internal int ConsumedFromFrontForChongHint => consumedFromFront;
-    internal int OriginalWallTileCountForChongHint => originalTilesList?.Count ?? 0;
     internal bool IsWaitingForDrawAfterCutForChongHint => waitingForDrawAfterCut;
-    internal int LastDiscardPlayerIndexForChongHint => lastDiscardPlayerIndex;
-    internal bool IsOriginalWallIndexBackConsumed(int originalIndex) {
-        return consumedBackIndices != null && consumedBackIndices.Contains(originalIndex);
-    }
-
-    internal int GetRevealedKanDoraCount() => System.Math.Max(0, recordRiichiDoraIndicators.Count - 1);
-    internal int GetRinshanCount() => consumedBackIndices.Count;
-    internal bool IsRiichiDeadWallBlockingZimoAt(int originalIndex, string roomRule) {
-        if (IsDuplicateReplay) return false;
-        return RecordChongHintCalculator.IsRiichiDeadWallBlockingZimo(
-            roomRule,
-            originalIndex,
-            originalTilesList.Count,
-            consumedBackIndices,
-            GetRevealedKanDoraCount(),
-            GetRinshanCount());
-    }
     public static bool ShouldApplyRecordChongHint() {
         var mgr = Instance;
         if (mgr == null || !mgr.gameObject.activeSelf || mgr.gameRecord == null) return false;
@@ -58,13 +39,18 @@ public partial class GameRecordManager {
         currentDangerTileIds.Clear();
         Dictionary<string, RecordPlayer> hintPlayers = GetRecordPlayersForChongHint();
         Dictionary<string, object> detailedConfig = GetDetailedConfigSnapshot();
-        foreach (int tileId in RecordChongHintCalculator.ComputeDangerTiles(hintPlayers, roomRule, detailedConfig, subRule, BuildRecordTipsContext)) {
-            currentDangerTileIds.Add(tileId);
-        }
+        RecordChongHintCalculator.BeginStepCache();
+        try {
+            foreach (int tileId in RecordChongHintCalculator.ComputeDangerTiles(hintPlayers, roomRule, detailedConfig, subRule, BuildRecordTipsContext)) {
+                currentDangerTileIds.Add(tileId);
+            }
 
-        var hiddenHands = GetChongHintHiddenHandPositions();
-        Game3DManager.Instance.ApplyRecordChongHintToShowHands(hintPlayers, roomRule, hiddenHands, detailedConfig, subRule, BuildRecordTipsContext);
-        ApplyChongToSelf2DHand(hintPlayers, roomRule, hiddenHands, detailedConfig, subRule);
+            var hiddenHands = GetChongHintHiddenHandPositions();
+            Game3DManager.Instance.ApplyRecordChongHintToShowHands(hintPlayers, roomRule, hiddenHands, detailedConfig, subRule, BuildRecordTipsContext);
+            ApplyChongToSelf2DHand(hintPlayers, roomRule, hiddenHands, detailedConfig, subRule);
+        } finally {
+            RecordChongHintCalculator.EndStepCache();
+        }
         UpdateTileListOpacity();
     }
 
@@ -150,7 +136,7 @@ public partial class GameRecordManager {
         if (player == null) return;
         TryGetActiveRecordRuleContext(out string roomRule, out string subRule);
         // 血流弃三张没有固定定缺；换三张使用牌谱中的真实定缺，不能从弃牌猜测。
-        if (!SichuanLobby.IsXueliu(subRule) && RuleRegistry.Resolve(roomRule, subRule)?.InfersDingqueFromDiscards == true) {
+        if (!SichuanLobby.IsXueliu(subRule) && !SichuanLobby.IsDoubles(subRule) && RuleRegistry.Resolve(roomRule, subRule)?.InfersDingqueFromDiscards == true) {
             RecordChongHintCalculator.TryInferRecordDingqueSuit(player);
         }
     }

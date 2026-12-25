@@ -57,7 +57,7 @@ public partial class Game3DManager {
             GameObject tile = MahjongObjectPool.Instance.Spawn(tiles[i], position, rotation);
             if (tile == null) continue;
             tile.name = "ChangshaOpenKongTile_" + tiles[i];
-            tile.transform.SetParent(row.transform, true);
+            TableWorldObjectMount.AttachPreservingWorld(tile.transform, row.transform);
             Card3DHoverManager.Instance?.RegisterCard(tile, tiles[i]);
         }
     }
@@ -118,7 +118,7 @@ public partial class Game3DManager {
         }
         PosPanel3D panel = GetPosPanel(op.PlayerPosition);
         if (panel == null) yield break;
-        if (op.PlayCutPhysicsSound) SoundManager.Instance.PlayPhysicsSound("cut");
+        if (op.PlayCutPhysicsSound) PlayDiscardSound(op.PlayerPosition, op.IsRiichi);
         yield return Set3DTileCoroutine(op.TileId, panel.discardsPosition, "Discard", op.PlayerPosition,
             ShouldApplyMoqieDiscardGray(true), isRiichi: op.IsRiichi);
     }

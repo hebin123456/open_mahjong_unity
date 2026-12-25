@@ -6,23 +6,28 @@ import random
 import logging
 import time
 from typing import Dict, List, Optional, Tuple, Set
-from .boardcast import broadcast_result, broadcast_xueliu_continue, broadcast_dingque_done
+from .broadcast import broadcast_result, broadcast_xueliu_continue, broadcast_dingque_done
 from ..public.game_record_manager import player_action_record_hu, player_action_record_liuju, player_action_record_sichuan_liuju_step, player_action_record_gang_refund
 from ..public.round_end_timing import ROUND_END_HAND_REVEAL_SEC, sichuan_chajiao_panel_wait_seconds
 from ...game_calculation.sichuan.xueliu_rules import XUELIU_RULE_PROFILE, XUELIU_EXCHANGE_RULE_PROFILE, is_xueliu_sub_rule
 from .SichuanGameState import SichuanGameState, SichuanPlayer
 from .action_check import refresh_waiting_tiles
+from .shunhe import clear_shunhe
 from ..public.game_record_manager import init_game_round
 from ..public.hand_slot_utils import clear_draw_slot
 logger = logging.getLogger(__name__)
 
-class XueliuGameState(SichuanGameState):
+from .three_tile_opening import ThreeTileOpening
+
+
+class XueliuGameState(ThreeTileOpening, SichuanGameState):
     is_xueliu = True
+    exchange_animation_seconds = 2.75
 
     def _configure_rule(self):
         if not is_xueliu_sub_rule(self.sub_rule):
             raise ValueError('不支持的血流子规则')
-        self.xueliu_exchange = self.sub_rule == 'sichuan/xueliu_exchange'
+        self.xueliu_exchange = self.sub_rule in ('sichuan/xueliu_exchange', 'sichuan/xueliu_doubles', 'sichuan/xueliu_doubles_duplicate')
         self.xueliu_meld_count = 4 if self.xueliu_exchange else 3
         self.xueliu_opening_action = 'xueliu_exchange_three' if self.xueliu_exchange else 'xueliu_throw_three'
         self.xueliu_rule_profile = (XUELIU_EXCHANGE_RULE_PROFILE if self.xueliu_exchange else XUELIU_RULE_PROFILE).as_dict()
@@ -32,115 +37,83 @@ class XueliuGameState(SichuanGameState):
         self.game_record['game_title']['detailed_config'] = {'xueliu_exchange_scoring': self.xueliu_exchange}
 
     async def _opening_phase(self):
+        before = [list(p.hand_tiles) for p in self.player_list] if self.xueliu_exchange else None
         await self._xueliu_throw_three_phase()
+        if getattr(self, "lifecycle_state", "running") != "running":
+            return
         for player in self.player_list:
             refresh_waiting_tiles(self, player.player_index, is_first_action=player.player_index == self.dealer_index)
-        # 回放从开局选牌完成后的手牌开始；弃置牌另存，避免以 13/14 张回放。
+        # 局头用于正常行牌，换牌前的手牌另外保存。
         init_game_round(self)
-        self.game_record['game_round'][f'round_index_{self.round_index}']['xueliu_throw_tiles'] = {
+        round_data = self.game_record['game_round'][f'round_index_{self.round_index}']
+        round_data['xueliu_throw_tiles'] = {
             p.player_index: list(p.xueliu_throw_tiles) for p in self.player_list
         }
         if self.xueliu_exchange:
-            self.game_record['game_round'][f'round_index_{self.round_index}']['xueliu_exchange_direction'] = self.xueliu_exchange_direction
+            round_data['exchange_start_hands'] = before
+            round_data['xueliu_exchange_direction'] = self.xueliu_exchange_direction
+            self.game_status = "xueliu_exchange_received"
+            self.exchange_receipt_deadline = time.monotonic() + .75
         await self.broadcast_game_start()
         if self.xueliu_exchange:
             # 先同步换回的手牌，再让四家独立选定缺；弃三张只要求和牌缺门。
+            await asyncio.sleep(max(0, self.exchange_receipt_deadline - time.monotonic()))
             await self._dingque_phase()
+            self._record_dingque()
             await broadcast_dingque_done(self)
-            self.game_record['game_round'][f'round_index_{self.round_index}']['dingque_suits'] = {
-                p.player_index: p.dingque_suit for p in self.player_list
-            }
             for player in self.player_list:
                 refresh_waiting_tiles(self, player.player_index, is_first_action=player.player_index == self.dealer_index)
 
     async def _xueliu_throw_three_phase(self):
         """同时选三张同花牌；弃牌版移出对局，换牌版统一按随机方向交换。"""
-        self.game_status = 'waiting_xueliu_throw'
-        self.action_dict = {i: [self.xueliu_opening_action] for i in range(4)}
-        self.waiting_players_list = list(range(4))
-        self.server_action_tick += 1
-        for p in self.player_list:
-            p.remaining_time = self.round_time
-        for i in range(4):
-            while not self.action_queues[i].empty():
-                try:
-                    self.action_queues[i].get_nowait()
-                except Exception:
-                    break
-            self.action_events[i].clear()
-        from .boardcast import broadcast_xueliu_throw_three_ask
-        self.xueliu_throw_deadline = time.time() + max(self.step_time, 10)
-        await broadcast_xueliu_throw_three_ask(self)
-        pending = set(range(4))
-        deadline = self.xueliu_throw_deadline
-        while pending and time.time() < deadline:
-            tasks = [asyncio.create_task(self.action_events[i].wait()) for i in pending]
-            try:
-                await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-            for i in list(pending):
-                if not self.action_events[i].is_set():
-                    continue
-                chosen = None
-                while not self.action_queues[i].empty():
-                    data = self.action_queues[i].get_nowait()
-                    if data.get('_action_tick', self.server_action_tick) != self.server_action_tick or data.get('action_type') != self.xueliu_opening_action:
-                        continue
-                    chosen = self._validate_xueliu_throw_tiles(i, data.get('selected_tiles'))
-                    if chosen is not None:
-                        break
-                if chosen is None:
-                    self.action_events[i].clear()
-                    continue
-                self._consume_xueliu_throw_tiles(i, chosen)
-                self.action_dict[i] = []
-                self.action_events[i].clear()
-                pending.discard(i)
-        for i in pending:
-            chosen = self._default_xueliu_throw_tiles(i)
-            self._consume_xueliu_throw_tiles(i, chosen)
-            self.action_dict[i] = []
-            self.action_events[i].clear()
+        await self._collect_xueliu_selection(range(4))
         if self.xueliu_exchange:
-            self._exchange_selected_tiles()
+            direction = self._opening_exchange_direction()
+            self.xueliu_exchange_direction = direction
+            await self._show_exchange_animation()
+            if getattr(self, "lifecycle_state", "running") != "running":
+                return
+            self._exchange_selected_tiles(direction)
         self.waiting_players_list = []
-        logger.info('血流%s完成: %s', '换三张' if self.xueliu_exchange else '弃三张', [getattr(p, 'xueliu_throw_tiles', []) for p in self.player_list])
 
-    def _exchange_selected_tiles(self):
+    async def _show_exchange_animation(self):
+        from .broadcast import broadcast_xueliu_exchange_animation
+        self.game_status = "xueliu_exchange_animation"
+        self.server_action_tick += 1
+        self.action_dict = {i: [] for i in range(4)}
+        self.exchange_animation_deadline = time.time() + self.exchange_animation_seconds
+        await broadcast_xueliu_exchange_animation(self)
+        await asyncio.sleep(max(0, self.exchange_animation_deadline - time.time()))
+
+    def _opening_exchange_direction(self):
         # 使用本局种子独立派生，选牌全收齐后才发牌，不改牌墙或影响洗牌序列。
-        direction = random.Random(f'{self.round_random_seed}:exchange_three').choice((1, 2, 3))
+        return random.Random(f'{self.round_random_seed}:exchange_three').choice((1, 2, 3))
+
+    def _consume_xueliu_throw_tiles(self, player_index, chosen):
+        if self.xueliu_exchange:
+            self.player_list[player_index].xueliu_throw_tiles = list(chosen)
+        else:
+            super()._consume_xueliu_throw_tiles(player_index, chosen)
+
+    def _exchange_selected_tiles(self, direction=None):
+        direction = direction if direction is not None else self._opening_exchange_direction()
         self.xueliu_exchange_direction = direction
-        outgoing = [list(player.xueliu_throw_tiles) for player in self.player_list]
-        for index, tiles in enumerate(outgoing):
-            self.player_list[(index + direction) % 4].hand_tiles.extend(tiles)
+        for index, player in enumerate(self.player_list):
+            for tile in player.xueliu_throw_tiles:
+                player.hand_tiles.remove(tile)
+            player.hand_tiles.extend(self.player_list[(index - direction) % 4].xueliu_throw_tiles)
 
-    def _validate_xueliu_throw_tiles(self, player_index: int, selected_tiles) -> Optional[List[int]]:
-        if not isinstance(selected_tiles, (list, tuple)) or len(selected_tiles) != 3:
+    def exchange_view(self, index):
+        if not self.xueliu_exchange:
             return None
-        if any(type(tile) is not int or tile // 10 not in (1, 2, 3) or not 1 <= tile % 10 <= 9 for tile in selected_tiles):
+        outgoing = self.player_list[index].xueliu_throw_tiles
+        if self.game_status == "waiting_xueliu_throw" and outgoing:
+            return dict(selection_done=True, outgoing_tiles=list(outgoing), active_players=list(range(4)))
+        if self.game_status != "xueliu_exchange_animation":
             return None
-        chosen = list(selected_tiles)
-        player = self.player_list[player_index]
-        if any((player.hand_tiles.count(tile) < chosen.count(tile) for tile in set(chosen))):
-            return None
-        suits = {tile // 10 for tile in chosen}
-        if len(suits) != 1 or next(iter(suits), 0) not in (1, 2, 3):
-            return None
-        return chosen
-
-    def _default_xueliu_throw_tiles(self, player_index: int) -> List[int]:
-        from .xueliu_bot import choose_opening
-        return choose_opening(self.player_list[player_index].hand_tiles, self.xueliu_exchange)
-
-    def _consume_xueliu_throw_tiles(self, player_index: int, chosen: List[int]) -> None:
-        player = self.player_list[player_index]
-        for tile in chosen:
-            player.hand_tiles.remove(tile)
-        player.xueliu_throw_tiles = list(chosen)
+        return dict(animating=True, direction=self.xueliu_exchange_direction,
+                    active_players=list(range(4)), outgoing_tiles=list(outgoing),
+                    animation_seconds=max(0, self.exchange_animation_deadline - time.time()))
 
     def _xueliu_all_tiles(self, player: SichuanPlayer) -> List[int]:
         """Return logical tiles for missing-suit/flower-pig checks."""
@@ -212,11 +185,13 @@ class XueliuGameState(SichuanGameState):
             payer_changes = {i: 0 for i in range(4)}
             multiplier = 2 if statuses[payer_idx] == 'hua_zhu' else 1
             for target_idx in ting_players:
+                if not self._can_score_between(payer_idx, target_idx):
+                    continue
                 fan = max_fans[target_idx] + sum(
                     r.get('xueliu_fan', 0) for r in self.player_list[payer_idx].gang_score_records if not self.xueliu_exchange
                 )
                 base = self._xueliu_base_from_fan(fan)
-                amount = base * multiplier
+                amount = self._wall_end_payment(base, statuses[payer_idx] == 'hua_zhu')
                 payer_changes[payer_idx] -= amount
                 payer_changes[target_idx] += amount
             score_changes_by_payer[payer_idx] = payer_changes
@@ -231,13 +206,13 @@ class XueliuGameState(SichuanGameState):
         for index, payer_idx in enumerate(settlement_players):
             changes = score_changes_by_payer.get(payer_idx, {i: 0 for i in range(4)})
             display_status = statuses[payer_idx]
-            if not ting_players and display_status in ('hua_zhu', 'no_ting'):
+            if not any(self._can_score_between(payer_idx, t) for t in ting_players) and display_status in ('hua_zhu', 'no_ting'):
                 display_status += '_no_payee'
             for player in self.player_list:
                 player.score += changes.get(player.player_index, 0)
             player_scores = {p.player_index: p.score for p in self.player_list}
             is_final = index == len(settlement_players) - 1
-            self.next_status = ('match_end' if self.current_round >= self.max_round * 4 else 'round_end_by_ready') if is_final else 'round_continue'
+            self.next_status = ('match_end' if self._is_match_end() else 'round_end_by_ready') if is_final else 'round_continue'
             player_action_record_sichuan_liuju_step(self, 'chajiao', payer_idx, display_status, json.dumps(list(self.player_list[payer_idx].hand_tiles)), [changes.get(i, 0) for i in range(4)], 1 if is_final else 0)
             await broadcast_result(self, hu_class='liuju', liuju_step='chajiao', hepai_player_index=payer_idx, hepai_player_combination_mask=self.player_list[payer_idx].combination_mask, liuju_status={payer_idx: display_status}, liuju_hands={payer_idx: list(self.player_list[payer_idx].hand_tiles)}, score_changes=changes, player_to_score=player_scores, liuju_status_final=is_final, liuju_refund=False, round_continues=False, next_status=self.next_status)
             if not is_final:
@@ -248,10 +223,11 @@ class XueliuGameState(SichuanGameState):
         if self.xueliu_exchange:
             # 即时杠分与胡牌的根倍率相互独立；不沿用血战的杠上炮转移规则。
             if gtype == 'guafeng':
-                payers = {payer_index: 3} if payer_index is not None else {}
+                payers = {payer_index: self.xueliu_rule_profile.get("direct_kong_payment", 3)} if payer_index is not None else {}
             else:
                 amount = 2 if gtype == 'xiayu2' else 1
                 payers = {p.player_index: amount for p in self.player_list if p.player_index != gainer}
+            payers = {index: amount for index, amount in payers.items() if self._can_score_between(index, gainer)}
             changes = {p.player_index: 0 for p in self.player_list}
             for index, amount in payers.items():
                 self.player_list[index].score -= amount
@@ -266,6 +242,12 @@ class XueliuGameState(SichuanGameState):
         self.player_list[gainer].gang_score_records.append(record)
         return {p.player_index: 0 for p in self.player_list}
 
+    def _can_score_between(self, payer, receiver):
+        return payer != receiver
+
+    def _wall_end_payment(self, base, flower_pig):
+        return base * (2 if flower_pig else 1)
+
     def _apply_hu_score_changes(self, winner: int, base: int, is_zimo: bool, discarder: Optional[int]=None, fan: Optional[int]=None) -> Dict[int, int]:
         """和牌收支，返回四家分数变更（未参与者显式为 0，便于客户端展示）。"""
         changes: Dict[int, int] = {p.player_index: 0 for p in self.player_list}
@@ -273,7 +255,7 @@ class XueliuGameState(SichuanGameState):
             total = 0
             winner_order = self.player_list[winner].hu_order
             for p in self.player_list:
-                if p.player_index == winner:
+                if not self._can_score_between(p.player_index, winner):
                     continue
                 extra_fan = sum((r.get('xueliu_fan', 0) for r in getattr(p, 'gang_score_records', [])))
                 pay = fan + extra_fan if extra_fan and fan is not None else base
@@ -282,7 +264,7 @@ class XueliuGameState(SichuanGameState):
                 total += pay
             self.player_list[winner].score += total
             changes[winner] = total
-        elif discarder is not None:
+        elif discarder is not None and self._can_score_between(discarder, winner):
             extra_fan = sum((r.get('xueliu_fan', 0) for r in getattr(self.player_list[discarder], 'gang_score_records', [])))
             payer_base = fan + extra_fan if extra_fan and fan is not None else base
             self.player_list[discarder].score -= payer_base
@@ -326,16 +308,15 @@ class XueliuGameState(SichuanGameState):
             else:
                 self.player_list[w].record_counter.dianhe_times += 1
                 self.player_list[discarder].record_counter.fangchong_times += 1
-                self.player_list[discarder].record_counter.fangchong_score += -changes.get(discarder, -base)
+                self.player_list[discarder].record_counter.fangchong_score += fan
             self.hu_order_counter += 1
             self.player_list[w].hu_order = self.hu_order_counter
             self.player_list[w].has_won = True
             self.player_list[w].win_count += 1
             self.player_list[w].post_hu_lock = True
-            if not self.player_list[w].locked_waiting_tiles:
-                self.player_list[w].locked_waiting_tiles = set(self.player_list[w].waiting_tiles)
+            clear_shunhe(self.player_list[w])
             self.player_list[w].record_counter.recorded_fans.append(fan_list)
-            self.player_list[w].record_counter.win_score += base
+            self.player_list[w].record_counter.win_score += fan
             # 最后一张和牌之后仍有查叫，结束/下一局按钮只由查叫最终面板发出。
             round_continues = True
             hepai_tile = info.get('hepai_tile', 0)
@@ -348,7 +329,7 @@ class XueliuGameState(SichuanGameState):
                 hu_class = ['hu_first', 'hu_second', 'hu_third'][min(ron_idx, 2)]
                 ron_idx += 1
             hu_changes_list = [changes.get(i, 0) for i in range(4)]
-            player_action_record_hu(self, hu_class=hu_class, hu_score=base, hu_fan=fan_list, hepai_player_index=w, score_changes=hu_changes_list, hepai_tile=hepai_tile, multi_ron=multi_ron if not is_zimo else None, ron_discarder_index=discarder if not is_zimo else None, recycle_discard=recycle_discard if not is_zimo else None)
+            player_action_record_hu(self, statistics_fan=fan, hu_class=hu_class, hu_score=base, hu_fan=fan_list, hepai_player_index=w, score_changes=hu_changes_list, hepai_tile=hepai_tile, multi_ron=multi_ron if not is_zimo else None, ron_discarder_index=discarder if not is_zimo else None, recycle_discard=recycle_discard if not is_zimo else None)
             # 和牌张离开行牌用手牌，作为可累积的公开花区牌保存；不亮暗手。
             if is_zimo:
                 self.player_list[w].hand_tiles.pop()

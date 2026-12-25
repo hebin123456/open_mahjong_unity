@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from server.game_calculation.changsha.changsha_hepai_check import (
     Changsha_Hepai_Check,
@@ -11,8 +11,10 @@ from server.game_calculation.changsha.changsha_hepai_check import (
     changsha_initial_hu_reveal_tiles,
     evaluate_changsha_initial_hu,
 )
-from server.gamestate.game_changsha.ChangshaGameState import ChangshaGameState
+from server.gamestate.game_changsha.ChangshaGameState import ChangshaGameState, ChangshaPlayer
 from server.gamestate.game_changsha.action_check import (
+    DEFAULT_ACTION_PRIORITY,
+    DISCARD_BUZHANG,
     check_action_after_cut,
     check_action_after_batch_gang_forced_cut,
     check_action_after_batch_gang_meld,
@@ -23,15 +25,16 @@ from server.gamestate.game_changsha.action_check import (
     refresh_waiting_tiles,
     filter_open_kong_replacement_actions,
 )
-from server.gamestate.game_changsha.boardcast import _build_do_action_payload
+from server.gamestate.game_changsha.broadcast import _build_do_action_payload
 from server.gamestate.game_changsha.init_tiles import init_changsha_tiles
+from server.gamestate.public.ai.get_action import get_action, get_ai_action
 from server.gamestate.public.next_game_round import next_game_round_random_switchseat
 from server.room.room_validators import ChangshaRoomValidator
 
 wait_action_module = importlib.import_module("server.gamestate.game_changsha.wait_action")
 changsha_state_module = importlib.import_module("server.gamestate.game_changsha.ChangshaGameState")
 changsha_get_action_module = importlib.import_module("server.gamestate.game_changsha.get_action")
-changsha_boardcast_module = importlib.import_module("server.gamestate.game_changsha.boardcast")
+changsha_boardcast_module = importlib.import_module("server.gamestate.game_changsha.broadcast")
 
 
 class DummyPlayer:
@@ -367,6 +370,11 @@ class ChangshaRulesTest(unittest.TestCase):
     def test_open_kong_locked_player_can_win_but_not_meld(self):
         locked_player = DummyPlayer(1, [11, 12, 13, 13, 13], waiting_tiles=[13])
         locked_player.open_kong_locked = True
+        # 杠掉 13 后听牌集合变化（[13] -> [14]），经典默认锁手直杠不准改听，因此不给直杠。
+        waits_by_hand = {
+            tuple([11, 12, 13, 13, 13]): [13],
+            tuple([11, 12]): [14],
+        }
         state = SimpleNamespace(
             player_list=[
                 DummyPlayer(0, [21, 22, 23]),
@@ -378,7 +386,10 @@ class ChangshaRulesTest(unittest.TestCase):
             tiles_list=[21],
             dihe_possible=False,
             last_draw_was_gang=False,
-            calculation_service=FixedCalculationAndTingpai((1, ["小胡"]), [13]),
+            calculation_service=SimpleNamespace(
+                Changsha_hepai_check=lambda hand, melds, ways, tile: (1, ["小胡"]),
+                Changsha_tingpai_check=lambda hand, melds: list(waits_by_hand.get(tuple(hand), [])),
+            ),
             result_dict={},
             player_passed_hu_base={},
         )
@@ -393,7 +404,7 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertNotIn("peng", actions[1])
         self.assertNotIn("gang", actions[1])
 
-    def test_open_kong_locked_hand_actions_only_allow_win_angang_and_cut(self):
+    def test_open_kong_locked_hand_actions_only_allow_win_angang_jiagang_and_cut(self):
         locked_player = DummyPlayer(
             0,
             [11, 11, 11, 11, 17],
@@ -419,7 +430,7 @@ class ChangshaRulesTest(unittest.TestCase):
 
         actions = check_action_hand_action(state, 0)
 
-        self.assertEqual(actions[0], ["angang", "cut", "hu_self"])
+        self.assertEqual(actions[0], ["angang", "jiagang", "cut", "hu_self"])
 
     def test_open_kong_locked_real_and_ai_cuts_are_forced_to_draw_slot(self):
         async def exercise(use_ai):
@@ -521,6 +532,72 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertIn("peng", actions[2])
         self.assertNotIn("gang", actions[1])
         self.assertNotIn("gang", actions[2])
+        self.assertIn(DISCARD_BUZHANG, actions[1])
+        self.assertIn(DISCARD_BUZHANG, actions[2])
+
+    def test_discard_buzhang_uses_river_tile_and_draws_once_without_locking(self):
+        async def exercise(use_ai):
+            state = self._make_open_kong_locked_wait_state()
+            discarder, next_player, claimant, _ = state.player_list
+            discarder.open_kong_locked = False
+            next_player.hand_tiles = [27, 28]
+            claimant.hand_tiles = [29, 29, 29, 16, 17]
+            claimant.get_gang_tile = lambda wall, game: ChangshaPlayer.get_gang_tile(claimant, wall, game)
+            state.action_priority = {**DEFAULT_ACTION_PRIORITY, "cut": 0}
+            state.calculation_service = FixedTingpai([])
+            state.backward_tiles_list_type = "double"
+            state.prepare_gang_replacement = lambda count, forced: ChangshaGameState.prepare_gang_replacement(state, count, forced)
+            state.refresh_waiting_tiles = lambda seat: refresh_waiting_tiles(state, seat)
+            state.clear_hu_pass_on_draw = lambda seat: None
+            state.game_server.players["conn-2"] = SimpleNamespace(user_id=102)
+            socket = SimpleNamespace(send_json=AsyncMock())
+            state.game_server.user_id_to_connection[102] = SimpleNamespace(websocket=socket)
+            state.broadcast_do_action = AsyncMock()
+
+            with patch.object(wait_action_module, "broadcast_do_action", state.broadcast_do_action), \
+                patch.object(wait_action_module, "player_action_record_cut"), \
+                patch.object(wait_action_module, "player_action_record_chipenggang"), \
+                patch.object(changsha_state_module, "player_action_record_deal"):
+                cut_wait = asyncio.create_task(wait_action_module.wait_action(state))
+                await asyncio.sleep(0)
+                await get_action(state, "conn-0", "cut", True, 29, 3, 0, action_tick=7)
+                await asyncio.wait_for(cut_wait, timeout=1)
+
+                self.assertEqual(state.game_status, "waiting_action_after_cut")
+                self.assertEqual(state.action_dict[2], ["peng", DISCARD_BUZHANG, "pass"])
+                self.assertEqual(state.action_dict[1], ["chi_left", "pass"])
+                await changsha_boardcast_module.reconnected_send_pending_ask(state, 102)
+                ask = socket.send_json.await_args.args[0]["ask_other_action_info"]
+                self.assertEqual(ask["cut_tile"], 29)
+                self.assertIn(DISCARD_BUZHANG, ask["action_list"])
+
+                claim_wait = asyncio.create_task(wait_action_module.wait_action(state))
+                await asyncio.sleep(0)
+                await get_ai_action(state, 1, "chi_left", False, 0, 0, 0)
+                if use_ai:
+                    await get_ai_action(state, 2, DISCARD_BUZHANG, False, 0, 0, 16)
+                else:
+                    await get_action(state, "conn-2", DISCARD_BUZHANG, False, 0, 0, 16, action_tick=7)
+                await asyncio.wait_for(claim_wait, timeout=1)
+
+                self.assertEqual(state.game_status, "deal_card_after_gang")
+                self.assertEqual(state.current_player_index, 2)
+                self.assertEqual(discarder.discard_tiles, [])
+                self.assertEqual(claimant.combination_tiles, ["g29"])
+                self.assertEqual(claimant.hand_tiles, [16, 17])
+                self.assertFalse(getattr(claimant, "open_kong_locked", False))
+                self.assertEqual(state.broadcast_do_action.await_args.kwargs["cut_tile"], 29)
+                self.assertEqual(state.broadcast_do_action.await_args.kwargs["cut_from_player"], 0)
+
+                await ChangshaGameState.deal_gang_replacements(state)
+                self.assertEqual(state.tiles_list, [31, 33])
+                self.assertEqual(claimant.hand_tiles, [16, 17, 32])
+                self.assertEqual(state.game_status, "waiting_hand_action")
+                self.assertIn("cut", state.action_dict[2])
+
+        for use_ai in (False, True):
+            with self.subTest(use_ai=use_ai):
+                asyncio.run(exercise(use_ai))
 
     def test_discard_open_kong_checks_ready_after_declared_kong(self):
         checker = ConditionalTingpai(
@@ -699,6 +776,8 @@ class ChangshaRulesTest(unittest.TestCase):
         state = SimpleNamespace(
             initial_hu_types={0: ["四喜"]},
             player_list=players,
+            round_index=7,
+            game_record={"game_round": {"round_index_7": {"action_ticks": []}}},
         )
         state._score_initial_hu = lambda player_index, hu_types: {
             "actual_hu_score": 6,
@@ -717,6 +796,8 @@ class ChangshaRulesTest(unittest.TestCase):
             asyncio.run(ChangshaGameState._settle_initial_hu(state, 0))
 
         self.assertEqual(payloads[0]["hepai_player_hand"], [11, 11, 11, 11])
+        self.assertEqual(state.game_record['game_round']['round_index_7']['initial_hu_events'],
+                         [{'seat': 0, 'fans': ['四喜']}])
 
     def test_follow_hu_blocks_same_or_lower_after_pass(self):
         state = SimpleNamespace(
@@ -984,21 +1065,45 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertIn(INITIAL_HU_NAMES["banBanHu"], state.initial_hu_types[0])
 
     def test_initial_hu_actions_ask_only_detected_players(self):
+        players = [DummyPlayer(i) for i in range(4)]
+        for player in players:
+            player.user_id = 100 + player.player_index
+            player.username = f"p{player.player_index}"
+            player.remaining_time = 10
+        packets = []
+
+        async def capture(payload):
+            packets.append(payload)
+
         state = SimpleNamespace(
-            player_list=[DummyPlayer(i) for i in range(4)],
+            player_list=players,
             initial_hu_types={1: ["四喜"]},
             current_player_index=0,
-            action_dict={0: [], 1: [], 2: [], 3: []},
-            game_status="waiting_initial_hu",
+            tiles_list=[31],
+            step_time=3,
+            server_action_tick=7,
+            game_server=SimpleNamespace(user_id_to_connection={
+                100: SimpleNamespace(websocket=SimpleNamespace(send_json=capture)),
+                101: SimpleNamespace(websocket=SimpleNamespace(send_json=capture)),
+            }),
         )
 
-        state.current_player_index = 1
-        state.action_dict = {0: [], 1: ["initial_hu", "pass"], 2: [], 3: []}
+        async def broadcast_ask_hand_action():
+            await changsha_boardcast_module.reconnected_send_pending_ask(state, 100)
+            await changsha_boardcast_module.reconnected_send_pending_ask(state, 101)
 
-        self.assertEqual(state.action_dict[1], ["initial_hu", "pass"])
-        self.assertEqual(state.action_dict[0], [])
-        self.assertEqual(state.action_dict[2], [])
-        self.assertEqual(state.action_dict[3], [])
+        async def wait_action():
+            self.assertEqual(state.action_dict, {0: [], 1: ["initial_hu", "pass"], 2: [], 3: []})
+
+        state.broadcast_ask_hand_action = broadcast_ask_hand_action
+        state.wait_action = wait_action
+        asyncio.run(ChangshaGameState._resolve_initial_hu_choices(state))
+
+        self.assertEqual(len(packets), 1)
+        ask = packets[0]["ask_hand_action_info"]
+        self.assertEqual(ask["player_index"], 1)
+        self.assertEqual(ask["action_list"], ["initial_hu", "pass"])
+        self.assertEqual(ask["action_tick"], 7)
 
     def test_initial_hu_dice_birds_score_without_wall_draw(self):
         players = [SimpleNamespace(player_index=i, score=0) for i in range(4)]
@@ -1017,8 +1122,9 @@ class ChangshaRulesTest(unittest.TestCase):
 
         self.assertEqual(result["dice"], [1, 2])
         self.assertEqual(result["bird_seats"], [1, 2])
-        self.assertEqual(players[1].score, 10)
-        self.assertEqual([players[i].score for i in range(4)], [-4, 10, -4, -2])
+        # 两项起手胡按份数叠加底分，共用一次两颗骰子的中鸟倍数。
+        self.assertEqual(players[1].score, 20)
+        self.assertEqual([players[i].score for i in range(4)], [-8, 20, -8, -4])
         self.assertIn("四喜", result["fan_display"])
         self.assertIn("骰子:1,2", result["fan_display"])
 
@@ -1207,17 +1313,20 @@ class ChangshaRulesTest(unittest.TestCase):
         state._format_changsha_bird_tile = ChangshaGameState._format_changsha_bird_tile
         state._player_by_index = lambda index: players[index]
 
-        result = ChangshaGameState._score_changsha_win(
-            state,
-            winner=1,
-            fan_list=["海底"],
-            is_zimo=False,
-            discarder=2,
-        )
-
-        self.assertEqual(result["birds"], [11])
-        self.assertEqual(players[1].score, 12)
-        self.assertEqual(players[2].score, -12)
+        for count in (0, 1, 2, 4):
+            with self.subTest(bird_count=count):
+                state.bird_count = count
+                players[1].score = players[2].score = 0
+                result = ChangshaGameState._score_changsha_win(
+                    state,
+                    winner=1,
+                    fan_list=["海底"],
+                    is_zimo=False,
+                    discarder=2,
+                )
+                self.assertEqual(result["birds"], [11] * count)
+                self.assertEqual(players[1].score, 6 * 2 ** count)
+                self.assertEqual(players[2].score, -6 * 2 ** count)
 
     def test_sea_bottom_skips_noten_players(self):
         p1_hand = [11, 12, 13]
@@ -1318,9 +1427,12 @@ class ChangshaRulesTest(unittest.TestCase):
             action_dict={0: [], 1: [], 2: [], 3: []},
             calculation_service=FixedCalculationAndTingpai((0, []), [24]),
             player_action_tick=0,
+            round_index=1,
+            game_record={"game_round": {"round_index_1": {"action_ticks": []}}},
         )
         state._player_by_index = lambda index: ChangshaGameState._player_by_index(state, index)
         state._filter_sea_bottom_ron_actions = lambda actions: ChangshaGameState._filter_sea_bottom_ron_actions(state, actions)
+        state._offer_sea_bottom_ron = lambda: ChangshaGameState._offer_sea_bottom_ron(state)
         state.refresh_waiting_tiles = lambda index: None
         attach_hu_pass_lifecycle(state)
         payloads = []
@@ -1341,33 +1453,6 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertEqual(state.game_status, "END")
         self.assertEqual(payloads[0]["action_list"], ["cut"])
         self.assertEqual(payloads[0]["cut_tile"], 25)
-        self.assertTrue(payloads[0]["sea_bottom_discard"])
-
-    def test_sea_bottom_take_self_win_ends_as_self_draw(self):
-        player = DummyPlayer(1, [11, 12, 13], waiting_tiles=[25])
-        state = SimpleNamespace(
-            player_list=[DummyPlayer(0), player, DummyPlayer(2), DummyPlayer(3)],
-            tiles_list=[25],
-            current_player_index=0,
-            action_dict={0: [], 1: [], 2: [], 3: []},
-            calculation_service=FixedCalculationAndTingpai((6, ["海底"]), [25]),
-        )
-        state._player_by_index = lambda index: ChangshaGameState._player_by_index(state, index)
-        attach_hu_pass_lifecycle(state)
-        payloads = []
-
-        async def capture_broadcast(**kwargs):
-            payloads.append(kwargs)
-
-        state.broadcast_do_action = capture_broadcast
-        with patch.object(changsha_state_module, "player_action_record_cut", lambda *args, **kwargs: None):
-            asyncio.run(ChangshaGameState._take_sea_bottom_tile(state, 1))
-
-        self.assertEqual(state.hu_class, "hu_self")
-        self.assertEqual(state.game_status, "END")
-        self.assertEqual(state.result_dict["hu_self"], (6, ["海底"]))
-        self.assertEqual(player.hand_tiles, [11, 12, 13, 25])
-        self.assertEqual(player.discard_tiles, [25])
         self.assertTrue(payloads[0]["sea_bottom_discard"])
 
     def test_sea_bottom_discard_allows_only_other_players_to_ron(self):
@@ -1664,14 +1749,14 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertEqual(state.result_dict["hu_self"], (3, ["清一色", "杠上开花", "杠上开花"]))
 
 
-    def test_open_kong_replacement_actions_keep_hu_angang_and_cut(self):
+    def test_open_kong_replacement_actions_keep_hu_kongs_and_cut(self):
         self.assertEqual(
             filter_open_kong_replacement_actions(["cut", "buzhang", "angang", "jiagang"]),
-            ["cut", "angang"],
+            ["cut", "angang", "jiagang"],
         )
         self.assertEqual(
             filter_open_kong_replacement_actions(["hu_self", "cut", "buzhang", "angang", "jiagang"]),
-            ["hu_self", "cut", "angang"],
+            ["hu_self", "cut", "angang", "jiagang"],
         )
 
     def test_replacement_one_dot_with_three_in_hand_offers_continuation_kong(self):
@@ -2080,7 +2165,7 @@ class ChangshaRulesTest(unittest.TestCase):
 
         self.assertEqual(
             sent_payloads[0]["ask_hand_action_info"]["action_list"],
-            ["angang", "cut", "hu_self"],
+            ["angang", "jiagang", "cut", "hu_self"],
         )
         self.assertEqual(
             sent_payloads[0]["ask_hand_action_info"]["forced_cut_tiles"],
@@ -2199,6 +2284,8 @@ class ChangshaRulesTest(unittest.TestCase):
 
         state._draw_changsha_birds = draw_birds
         state._score_changsha_win = score_win
+        state._settle_changsha_ron_events = lambda *args, **kwargs: ChangshaGameState._settle_changsha_ron_events(
+            state, *args, **kwargs)
 
         with patch.object(changsha_state_module, "player_action_record_hu", lambda *args, **kwargs: None), \
             patch.object(changsha_state_module, "broadcast_result", capture_result), \
@@ -2221,16 +2308,17 @@ class ChangshaRulesTest(unittest.TestCase):
         self.assertEqual(players[0].score, -24)
         self.assertEqual(players[1].score, 16)
 
-    def test_gang_replacement_ron_next_dealer_depends_on_result_count(self):
+    def test_gang_replacement_ron_next_dealer_depends_on_distinct_winners(self):
         selected_dealers = []
         state = SimpleNamespace(
-            _make_player_next_dealer=lambda player_index: selected_dealers.append(player_index)
+            current_player_index=0,
+            _make_player_next_dealer=lambda player_index: selected_dealers.append(player_index),
         )
 
         with patch.object(changsha_state_module, "next_game_round_changsha_switchseat") as switch_round:
             ChangshaGameState._advance_after_gang_replacement_ron(
                 state,
-                {"result_count": 1, "single_winner": 2},
+                {"result_count": 2, "distinct_winners": [2], "single_winner": 2},
             )
             self.assertEqual(selected_dealers, [2])
             switch_round.assert_called_once_with(state, keep_dealer_seat=True)
@@ -2239,9 +2327,9 @@ class ChangshaRulesTest(unittest.TestCase):
             switch_round.reset_mock()
             ChangshaGameState._advance_after_gang_replacement_ron(
                 state,
-                {"result_count": 2, "single_winner": None},
+                {"result_count": 2, "distinct_winners": [1, 2], "single_winner": None},
             )
-            self.assertEqual(selected_dealers, [])
+            self.assertEqual(selected_dealers, [0])
             switch_round.assert_called_once_with(state, keep_dealer_seat=True)
 
     def test_batch_meld_priority_prefers_gang_then_nearest_seat(self):

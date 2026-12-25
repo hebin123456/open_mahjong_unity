@@ -7,6 +7,7 @@ internal static class HangzhouRuleBootstrap {
     public const string Description = "MIL《杭州麻将（推广）竞赛规则（试行2025版）》：136张、十三张手牌，白板为财神，仅自摸。爆头、财飘、七对、十风，4番封顶，老庄2/4/8倍，三吃承包，墙尾20张流局。";
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     public static void Register() {
+        RuleRecordCodecRegistry.RegisterRoundProperty("hangzhou", (round, token) => round.hangzhou = (token as Newtonsoft.Json.Linq.JObject)?.ToObject<HangzhouInfo>());
         RegisterVariant(HangzhouGameState.RuleId, HangzhouGameState.SubRule, "杭州麻将", "MIL 2025", "MIL 杭州（2025）", "杭州", 12);
         ActionWords.Register(new ActionWordSpec { Word = "hangzhou_piao", Kind = ActionWordKind.Other, Label = _ => "飘" });
         ActionWords.Register(new ActionWordSpec { Word = "hangzhou_tail_burn", Kind = ActionWordKind.Other, Label = _ => "" });
@@ -37,23 +38,24 @@ internal static class HangzhouRuleBootstrap {
         if (allowNegativeSwitch) createRoomDefaults[CreateRoomKeys.AllowNegative] = false;
         if (claimAllowedSwitch) createRoomDefaults[CreateRoomKeys.ClaimAllowed] = true;
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateHangzhouReplayModule(),
+            BuildRoom = HangzhouRoomBuilder.Build,
             RuleId = ruleId, DefaultSubRule = subRule,
             DisplayName = displayName, LobbyName = displayName, LobbyOrder = lobbyOrder,
             LobbySubRules = new[] { new RuleLobbySubRule(subRule, subRuleDisplay, description ?? Description) },
             CreateRoomDefaults = createRoomDefaults,
             GameStateFactory = () => new HangzhouGameState(), OutboundChannel = "hangzhou",
+            OpeningHandHasDrawSlot = info => info?.hangzhou_info?.self_has_draw_slot == true,
             Tingpai = query => GameRecordManager.Instance?.ShouldShowRecordTips() == true
                 ? GameRecordManager.Instance.HangzhouWaiting(query) : HangzhouGameState.Active?.Hints.Waiting(query) ?? new HashSet<int>(),
-            DescribeWaitingTile = query => WaitTileHint.TsumoOnly("仅自摸"),
+            DescribeWaitingTile = query => query.Record != null
+                ? GameRecordManager.Instance?.DescribeHangzhouWaiting(query) : HangzhouGameState.Active?.Hints.Describe(query),
+            HandJokerTiles = _ => HangzhouGameState.Active?.Info?.joker_tiles ?? new[] { HangzhouGameState.Joker },
             TileBadgeText = tile => IsJokerTile(tile) ? "财" : (IsShaoxingFlower(tile) ? "花" : null),
             FanNameText = (rule,label) => HangzhouFanText.Name(label),
             FanValueText = (rule,label) => HangzhouFanText.ValueFor(rule,label),
             SettlementTotal = query => new SettlementTotalDisplay { FanText = $"基本分 {query.HuScore}分", ScoreText = query.WinnerPointDelta.HasValue ? $"{query.WinnerPointDelta.Value:+#;-#;0}分" : "" },
             ScoreboardFanText = query => $"基本分 {query.HuScore}分",
-            SettlementFootnote = query => settlementFootnote != null
-                ? (query.HuFan != null && query.HuFan.Length > 0 ? settlementFootnote : null)
-                : query.HuFan != null && query.HuFan.Length > 0
-                    ? "4番封顶；庄家2/4/8倍\n三吃承包依责任支付。" : null,
             SettlementHasNoWinTile = HangzhouFanText.IsTenWinds,
             RecordFlowerWin = tick => tick != null && tick.Count > 3 && tick[3].Contains("十风"),
             HuPresentationAction = (kind,fans,config) => HangzhouFanText.IsTenWinds(fans) ? "hangzhou_ten_winds" : kind,
@@ -63,7 +65,7 @@ internal static class HangzhouRuleBootstrap {
             RoundSupplementText = info => roundSupplement ?? "4番封顶",
             DefaultHepaiLimit = 0, HasFlowerReplacement = hasFlowerReplacement, ReplacementFromTailEnd = true,
             ShowsRonDangerHints = false,
-            ReplayConcealedKongMask = (rule,tiles) => new[] { 2,tiles[0],2,tiles[1],2,tiles[2],2,tiles[3] },
+            ReplayConcealedKongMask = (rule,tiles) => new[] { 2,tiles[0],0,tiles[1],0,tiles[2],2,tiles[3] },
             RulebookKey = "hangzhou",
         });
     }

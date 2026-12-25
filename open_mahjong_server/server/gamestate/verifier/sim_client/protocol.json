@@ -1,17 +1,193 @@
 {
-  "sim_client_version": 2,
+  "sim_client_version": 7,
+  "replay_hand_state": {
+    "nanchang": "New jingdiao ticks contain the seat only. Earlier replays can also carry a declared shape. A win_source of rob_kong takes the tile from the added kong declarer and preserves the river.",
+    "ron_tile": "hasRonWinningTile records whether the replay state has appended the winning tile; never infer this from hand length or tile identity",
+    "changsha_multiple_ron": "replace the previously appended winning tile when the same player wins on another kong replacement tile",
+    "guobiao_opening_reset": "reset preserves draw source only for the first acting player; all visual draw slots merge into the hand",
+    "shanghai_ordinary_draw": "After a discard, d belongs to the next seat after that discarder. An intervening bh or bd retains its explicit seat.",
+    "hongque_added_kong": "jg carries the first added tile, T/F draw flag, zero-based meld index and optional full list of added tiles. A missing index requires migration.",
+    "guangdong_doubles_blood_win": "Keep the winning tile separate from the retired hand. Record multi-ron and the source seat (explicit, then added-kong owner, then last discarder); self draws have no source. After each win the next active seat follows that winner."
+  },
+  "sichuan_duplicate_claim_clock": {
+    "sub_rules": ["sichuan/doubles_duplicate", "sichuan/xueliu_doubles_duplicate"],
+    "snapshot_flag": "is_duplicate",
+    "claim_wait_mode": ["real_time", "waiting_draw"],
+    "claim_seconds_remaining": "Fractional seconds until soft expiry, independent of remaining_time and step_time. Repeating the same action_tick may only shorten the deadline.",
+    "waiting_draw": "Keep the current claim actions selectable after soft expiry. Closing the window prevents a duplicate from reopening it.",
+    "is_tactical_recheck": "Uses remaining_time with zero step time and a hard timeout."
+  },
+  "paired_match": {
+    "record_schema": "server/records/match-record-v2.schema.json",
+    "spectator_schema": "server/records/match-spectator-v2.schema.json",
+    "stream_ids": ["match", "open", "closed"],
+    "resume_cursor": ["stream_epoch", "applied_seq"],
+      "playback": "Table snapshots and deltas share a delayed clock via playback.released_at_ms. playback.round_starts_ms contains released hands only. After end, playback.round_timing may announce next_round_start_ms. A round_timing event advances the resume cursor without adding a replay node.",
+    "wall_origin": ["board_instance_id", "zone", "source_original_seat", "offset"],
+    "phases": ["before_draw", "after_draw"],
+    "ready_wait": "duplicate_match.waiting_for=comparison uses comparison_remaining_ms and disables readiness until both tables finish the board comparison.",
+    "single_table_storage": "Before opening a single-table V2 archive, om.single_round_meta.v1 restores omitted per-action defaults and identity legacy_node_map. Explicit round metadata is retained. Paired V2 archives keep their explicit table metadata."
+  },
+  "sichuan_exchange_snapshot": {
+    "sub_rules": ["sichuan/xuezhan_exchange", "sichuan/xueliu_exchange", "sichuan/xueliu_doubles", "sichuan/xueliu_doubles_duplicate"],
+    "receipt": "The viewed seat can receive three sbr_received_tiles with sbr_exchange_direction and a positive exchange_receipt_seconds (default 0.75). Completed exchange snapshots close opening asks through their action_tick.",
+    "team_phase": "xueliu_exchange carries outgoing_tiles, dice and cards_face_down for the corresponding stage. Animating or committed selections do not expose a new choice; a delayed copy of the original ask must not reopen it."
+  },
+  "local_hint_transport": {
+    "calculation": "client",
+    "regional_input": "local_request carries copied own hand, melds and scoring context; legacy precomputed replay rows remain readable",
+    "hongque_input": "local_win_context carries tile, self_draw, before_first_discard and wall_empty; no precomputed hint result fields",
+    "changsha_exchange_six_input": "private_state.local_hint_context carries copied own hand, melds, cuts and eligibility context; no private_state.hints",
+    "guobiao_input": "wildcard and sixteen-tile clients use their local hand and rule context; no server hint result field is emitted",
+    "authority": "win actions, settlement and bot decisions remain server-authoritative"
+  },
   "rule": "guobiao",
   "table_variants": {
-    "guobiao/standard": { "player_count": 4, "hands_per_wind": 4 },
+    "guobiao/standard": {
+      "player_count": 4,
+      "hands_per_wind": 4
+    },
+    "guobiao/four_jokers": {
+      "player_count": 4,
+      "hands_per_wind": 4,
+      "additional_tiles": [
+        59,
+        59,
+        59,
+        59
+      ],
+      "joker_tiles": [
+        59
+      ],
+      "replacement_flower_tiles": [
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58
+      ],
+      "client_computed_hints": true,
+      "joker_multi_wait": {
+        "default": false,
+        "false": "resolve joker identities before evaluating single-wait fans",
+        "true": "exclude single-wait fans when the completed hand contains jokers"
+      }
+    },
     "guobiao/sanma": {
       "player_count": 3,
       "hands_per_wind": 3,
-      "removed_tiles": [12, 13, 14, 15, 16, 17, 18],
-      "seat_positions": ["self", "right", "left"],
-      "ron_actions": ["hu_first", "hu_second"],
+      "removed_tiles": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "seat_positions": [
+        "self",
+        "right",
+        "top"
+      ],
+      "seat_index_modulus": 4,
+      "ron_actions": [
+        "hu_first",
+        "hu_second"
+      ],
       "score_changes_count": 3,
       "record_seats_count": 3,
       "fourth_seat_is_placeholder": true
+    },
+    "malaysia/traditional84": {
+      "player_count": 3,
+      "hands_per_wind": 3,
+      "seat_positions": [
+        "self",
+        "right",
+        "left"
+      ],
+      "score_changes_count": 3,
+      "record_seats_count": 3,
+      "tile_count": 84,
+      "fly_tile": 81
+    },
+    "guobiao/huahun": {
+      "player_count": 4,
+      "hands_per_wind": 4,
+      "wall_size": 144,
+      "joker_tiles": [
+        51,
+        52,
+        53,
+        54
+      ],
+      "replacement_flower_tiles": [
+        55,
+        56,
+        57,
+        58
+      ],
+      "minimum_by_joker_count": [
+        8,
+        8,
+        16,
+        32,
+        64
+      ],
+      "no_joker_bonus": {
+        "default": "add8",
+        "choices": [
+          "add8",
+          "double",
+          "none"
+        ],
+        "after_flower_score": true
+      },
+      "black_flower_progressive": {
+        "default": true,
+        "on": [
+          0,
+          4,
+          8,
+          16,
+          32
+        ],
+        "off": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "joker_multi_wait": {
+        "default": false,
+        "false": "resolve joker identities before evaluating single-wait fans",
+        "true": "exclude single-wait fans when the completed hand contains jokers"
+      },
+      "client_computed_hints": true,
+      "optional_forbidden_cuts": "forbidden_cut_tiles",
+      "joker_discard": "current draw only",
+      "flower_kong": {
+        "action": "angang",
+        "target": 51,
+        "code": "G51",
+        "removed": [
+          51,
+          52,
+          53,
+          54
+        ],
+        "mask_sign": 0,
+        "draw_count": 1,
+        "fan": 88,
+        "remaining_shape": "three melds and a pair",
+        "no_joker_bonus": false
+      }
     }
   },
   "hand_actions": [
@@ -43,11 +219,29 @@
   ],
   "extra_actions": [
     "ready",
-    "force_pass"
+    "force_pass",
+    "nc_draw",
+    "nc_jingdiao",
+    "lajihe_flower_end",
+    "lajihe_flower_continue",
+    "vn_claim",
+    "vn_replace",
+    "vn_bounce",
+    "hu_special"
   ],
   "unity_contract_files": [
     "open_mahjong_unity/Assets/Scripts/Network/Serialize/Response.cs",
     "open_mahjong_unity/Assets/Scripts/Network/GameStateNetworkManager.cs",
+    "open_mahjong_unity/Assets/Scripts/Network/NetworkManager.MatchSpectator.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchRecordCodec.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchRecordSession.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchReplayProjection.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.Match.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Core/TurnClock.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanClaimWaitClock.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Shanghai/ShanghaiReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Hongque/HongqueReplayKong.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Hongque/HongqueDisplayOrder.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/GameStateManager/NormalGameStateManager.Actions.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/CanvasManager/GameCanvas_ActionButton.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/GameSceneUI/Result/Panels/EndResultPanel.cs",
@@ -57,6 +251,10 @@
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/MeldStackLayout.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/RecordHuHandBuilder.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.GotoAction.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.RuleModule.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Contracts/RuleReplayModule.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Core/TableMirror.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Shanghai/ShanghaiRuleBootstrap.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanGameState.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/GameCanvas.Sichuan.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanReplay.cs",
@@ -65,7 +263,24 @@
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Zhongyong/ZhongyongGameState.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Zhongyong/NanqueGameState.cs",
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guobiao/GuobiaoBloodBattleReplay.cs",
-    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Taiwan/TaiwanReplay.cs"
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/GuangdongProtocol.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guangdong/GuangdongMilGameState.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guangdong/GuangdongMilReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Taiwan/TaiwanReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/MalaysiaProtocol.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaGameState.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaRuleBootstrap.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoGameState.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoShape.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoRuleBootstrap.cs",
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/FilipinoProtocol.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseGameState.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseReplay.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseShape.cs",
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseRuleBootstrap.cs",
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/VietnameseProtocol.cs"
   ],
   "component_profiles": {
     "sichuan/xueliu": {
@@ -86,6 +301,60 @@
     "zhongyong/nanque": {
       "blood_battle": true,
       "deferred_score_settlement": true
+    },
+    "guangdong/mil2023-doubles": {
+      "deferred_score_settlement": true,
+      "public_win_tags": ["gd_chicken", "gd_non_chicken"],
+      "referee_message": "adjudication",
+      "basic_statistics": true,
+      "fan_statistics": true
+    },
+    "malaysia/traditional84": {
+      "state_machine": [
+        "waiting",
+        "waiting_buhua_action",
+        "waiting_hand_action",
+        "onlycut_after_action",
+        "waiting_action_after_cut",
+        "waiting_action_qianggang",
+        "END",
+        "waiting_ready",
+        "finished"
+      ],
+      "action_prefixes": [
+        "malaysia_peng:",
+        "malaysia_chi:",
+        "malaysia_redeem:"
+      ],
+      "claim_display_groups": {
+        "malaysia_chi:": "malaysia_chi",
+        "malaysia_peng:": "malaysia_peng"
+      },
+      "physical_claim_choices_per_page": 4,
+      "claim_choice_submits_original_action": true,
+      "hand_actions": [
+        "malaysia_fly"
+      ],
+      "record_events": [
+        "payment",
+        "redeem",
+        "win_source",
+        "state"
+      ],
+      "basic_statistics": true,
+      "fan_statistics": false
+    },
+    "filipino/classic16": {
+      "base_hand_tiles": 16,
+      "replacement_from_tail_end": true,
+      "basic_statistics": true,
+      "fan_statistics": false
+    },
+    "vietnamese/classic160": {
+      "base_hand_tiles": 13,
+      "replacement_from_tail_end": true,
+      "basic_statistics": true,
+      "fan_statistics": false
     }
   },
   "special_phase_actions": {
@@ -98,9 +367,16 @@
     ]
   },
   "scope_notes": [
+    "0.5.87 retains the common Guobiao hand-action and other-action allowlists. Session identity checks, settlement_sync revisions, settlement_restore replay and ready settlement_id are exercised by the dedicated settlement/session transport tests; this component simulator does not emulate the network dispatcher.",
+    "The single-table simulators consume player messages and replay ticks. Match subscription, independent table streams, migration, archive alignment and progressive scores are verified by server/records and the Unity MatchRecord validations.",
+    "Beijing and Duocai private state, choices and replay metadata, Hongque W scoring, and Sichuan duplicate wall masks, deferred settle_gang and kong-reveal presentation have additional rule-specific tests.",
+    "Localized settlement labels, replay queue clearing and animation suppression on reconnect are Unity presentation behavior, outside component simulation coverage.",
+    "opening_buhua_complete and has_draw_slot describe Unity presentation boundaries; the component simulator does not verify animation queues, merged draw-slot layout or elapsed presentation time.",
+    "Shangrao integration, unlimited-round UI, Android update prompts, spectator progress and settlement layout are outside the Guobiao component simulation; use their dedicated tests and Unity validation.",
     "rule identifies the interactive lab session default; component and record regressions cover the listed additional profiles.",
     "Dedicated opening selectors do not extend the common hand-action or other-action button allowlists.",
     "Settlement label formatting is verified in Unity using the active replay rule context; component-state simulations do not render these labels.",
+    "Archive frame scheduling, paired table projection, optional record ranks and scores, the spectator list and regional settlement tile rows are covered by their storage, transport and Unity tests. The component simulator observes logical seat state and replay ticks.",
     "Hashes detect source drift; passing the lock is not a claim that every field or visual behavior has been tested."
   ],
   "meld_display_signs": {

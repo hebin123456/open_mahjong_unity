@@ -14,6 +14,7 @@ internal static class RiichiFanText {
         {"场风·东", "1番"}, {"场风·南", "1番"}, {"场风·西", "1番"}, {"场风·北", "1番"},
         {"岭上开花", "1番"}, {"枪杠", "1番"}, {"海底捞月", "1番"}, {"河底捞鱼", "1番"},
         {"一发", "1番"}, {"宝牌", "1番"}, {"赤宝牌", "1番"}, {"里宝牌", "1番"}, {"拔北宝牌", "1番"},
+        {"燕返", "1番"}, {"杠振", "1番"}, {"十二落抬", "1番"},
         {"错和", "1番"},
         {"拔北宝牌*1", "1番"}, {"拔北宝牌*2", "2番"}, {"拔北宝牌*3", "3番"}, {"拔北宝牌*4", "4番"},
         {"赤宝牌*1", "1番"}, {"赤宝牌*2", "2番"}, {"赤宝牌*3", "3番"},
@@ -29,6 +30,7 @@ internal static class RiichiFanText {
         {"双立直", "2番"}, {"三色同刻", "2番"}, {"三杠子", "2番"}, {"对对和", "2番"},
         {"三暗刻", "2番"}, {"小三元", "2番"}, {"混老头", "2番"}, {"七对子", "2番"},
         {"混全带幺九", "2番"}, {"一气通贯", "2番"}, {"三色同顺", "2番"},
+        {"三连刻", "2番"}, {"五门齐", "2番"},
 
         {"一气通贯（门清）", "2番"}, {"一气通贯（食下）", "1番"},
         {"三色同顺（门清）", "2番"}, {"三色同顺（食下）", "1番"},
@@ -38,6 +40,7 @@ internal static class RiichiFanText {
         {"清一色（门清）", "6番"}, {"清一色（食下）", "5番"},
         // 3番
         {"二杯口", "3番"}, {"纯全带幺九", "3番"}, {"混一色", "3番"},
+        {"一色三同顺", "3番"},
         // 6番
         {"清一色", "6番"},
         // 役满（13番计）
@@ -75,6 +78,12 @@ internal static class RiichiFanText {
     public static string FanName(string subRule, string fanName) => YakuName(fanName);
 
     public static string FanValue(string subRule, string fanName) {
+        if (subRule == "riichi/kansai") {
+            if (fanName == "人和") return "8番";
+            if (fanName == "大竹林" || fanName == "流局役满") return "役满";
+            int star = fanName.IndexOf('*');
+            if (star > 0 && int.TryParse(fanName.Substring(star + 1), out int count)) return count + "番";
+        }
         if (FanToDisplayRiichi.TryGetValue(fanName, out string display)) {
             if (display == "双倍役满") {
                 var record = GameRecordManager.Instance;
@@ -90,13 +99,16 @@ internal static class RiichiFanText {
         return "0番";
     }
 
-    /// <summary>总计栏：符 + 番 + 点（浪涌带倍数）。无扩展时退回通用显示。</summary>
+    /// <summary>总计栏：番 + 符 + 点（浪涌带倍数）。无扩展时退回通用显示。</summary>
     public static SettlementTotalDisplay SettlementTotal(SettlementTotalQuery q) {
         RiichiEndResultExtras extras = q.ExtrasAs<RiichiEndResultExtras>();
         if (extras == null) return q.DefaultDisplay();
         return new SettlementTotalDisplay {
-            FuText = $"{extras.Fu}符",
+            Layout = SettlementTotalDisplay.LayoutKind.FanFuScore,
             FanText = $"{extras.Han}番",
+            FuText = extras.KansaiChips != null && extras.KansaiChips.Length == 3
+                ? (extras.Fu == 0 ? "役满" : $"{extras.Fu}符") + $"  祝仪{System.Math.Max(extras.KansaiChips[0], System.Math.Max(extras.KansaiChips[1], extras.KansaiChips[2]))}枚"
+                : $"{extras.Fu}符",
             ScoreText = extras.LangyongMultiplier > 1
                 ? $"{q.HuScore}点*{extras.LangyongMultiplier}"
                 : $"{q.HuScore}点",
@@ -104,7 +116,7 @@ internal static class RiichiFanText {
     }
 
     /// <summary>含役满播放 Gong_hu。</summary>
-    public static bool PlaysGongHu(string subRule, string[] huFan, int huScore) {
+    public static bool PlaysGongHu(string subRule, string[] huFan, double huScore) {
         if (huFan == null) return false;
         foreach (string fanKey in huFan) {
             if (FanValue(subRule, fanKey).Contains("役满")) return true;

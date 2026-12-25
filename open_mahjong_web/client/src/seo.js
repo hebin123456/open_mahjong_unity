@@ -2,7 +2,8 @@
  * 站点 SEO（TDK）配置——单一数据源。
  * 被 router（运行时 head 更新）与 scripts/prerender-seo.mjs（构建期预渲染）共用。
  */
-import { MCR_PAGES, mcrPageForPath } from './seo/mcr-pages.js'
+import { STATIC_PAGES, staticPageForPath } from './seo/pages.js'
+import { siteCopy } from './seo/site-copy.js'
 
 export const SITE = {
   name: 'Salasasa',
@@ -17,8 +18,7 @@ export const SEO_PAGES = [
   {
     path: '/',
     title: 'Salasasa国标麻将对战平台-萨拉飒飒',
-    description:
-      '支持国标麻将、立直麻将、长沙麻将、四川麻将、台湾麻将等一系列规则的开源麻将平台，提供2D、3D网页对战、数据站、牌理分析等多种功能；Salasasa平台也是open_mahjong_unity项目的示例服务器。',
+    description: siteCopy('zh-CN').description,
     keywords: '国标麻将,立直麻将,长沙麻将,四川麻将,台湾麻将,在线麻将,麻将平台,麻将计算器,麻将规则,Salasasa',
   },
   {
@@ -78,13 +78,17 @@ export const SEO_PAGES = [
   {
     path: '/calc/hongque',
     title: '虹雀² 和牌计算器：番数与牌组拆解 - Salasasa',
-    description: '按虹雀² v1.6 规则在线计算和牌拆解与番数得分，支持手牌与副露输入。',
+    description: '按虹雀² v1.7 规则在线计算和牌拆解与番数得分，支持手牌与副露输入。',
     keywords: '虹雀²,虹雀²计算器,麻将和牌计算器,麻将算番',
   },
+  { path: '/calc/qingque', title: '青雀麻将计算器：精算番值与底分 - Salasasa', description: '在浏览器本地计算青雀精算番值、底分与和牌拆解，未和牌时分析向听和进张。', keywords: '青雀麻将,青雀计算器,精算番值' },
+  { path: '/calc/riichi', title: '日麻计算器：役种、番符与点数 - Salasasa', description: '在浏览器本地计算四人日麻役种、番符与点数，支持向听、进张与切牌分析。', keywords: '日麻计算器,立直麻将,番符计算,点数计算' },
+  { path: '/paili/qingque', title: '青雀牌理：向听、进张与和牌得分 - Salasasa', description: '青雀本地牌理分析，支持七对、十三幺及一般和牌形，和牌时显示精算番值与底分。', keywords: '青雀牌理,向听,进张' },
+  { path: '/paili/riichi', title: '日麻牌理：向听、进张与和牌点数 - Salasasa', description: '日麻本地牌理分析，支持七对子、国士无双及一般和牌形，和牌时显示役种、番符和点数。', keywords: '日麻牌理,日麻向听,进张' },
   {
     path: '/paili',
     title: '麻将牌理分析：听牌、进张与切牌建议 - Salasasa',
-    description: '输入 13 张手牌分析听牌与进张，14 张分析最佳切牌，支持七对、十三幺、全不靠等特殊牌型。',
+    description: '输入 13 张手牌分析听牌与进张，14 张分析最佳切牌，支持七对、十三幺、全不靠等和牌牌型。',
     keywords: '麻将牌理,听牌分析,进张,切牌建议,向听数',
   },
   {
@@ -137,8 +141,8 @@ export const SEO_PAGES = [
   },
   {
     path: '/2d',
-    title: 'Salasasa 2D 国标麻将：网页在线对战 - Salasasa',
-    description: '免下载网页直接开局：2D 国标麻将在线对战、牌谱阅览与玩家数据查询，支持繁中、英文、日文。',
+    title: 'Salasasa 2D 麻将大厅 · 网页在线对战',
+    description: '在浏览器中匹配国标、立直、青雀、虹雀和川麻对局，支持三人立直、川麻血流换三张与川双好友组队。',
     keywords: '2D麻将,在线麻将,国标麻将网页版,麻将网页游戏',
   },
   {
@@ -183,8 +187,9 @@ export const NOINDEX_PAGES = [
   { path: '/register', title: '注册 Salasasa 账号 - Salasasa', description: '注册 Salasasa 平台账号，与游戏内账户互通。' },
   { path: '/account', title: '账号面板 - Salasasa' },
   { path: '/admin/login', title: '管理后台登录 - Salasasa' },
+  { path: '/admin/sponsors', title: '赞助玩家和特殊设定 - 管理后台' },
   { path: '/event-admin/login', title: '赛事管理后台登录 - Salasasa' },
-  { path: '/2d/game', title: 'Salasasa 2D 国标对局' },
+  { path: '/2d/game', title: 'Salasasa 2D 麻将对局' },
   { path: '/admin', prefix: true, title: '管理后台 - Salasasa' },
   { path: '/event-admin', prefix: true, title: '赛事管理后台 - Salasasa' },
   { path: '/2d/record', prefix: true, title: 'Salasasa 2D 牌谱阅览' },
@@ -202,7 +207,6 @@ export const LIBRARY_RULE_PATHS = [
   'sichuan',
   'changsha',
   'taiwan',
-  'jiandan',
   'zhongyong',
   'shiyangjin',
   'guobiao-kobayashi',
@@ -212,7 +216,7 @@ export const LIBRARY_RULE_PATHS = [
 /** 构建期需要生成静态 HTML（含 TDK）的具体 URL。 */
 export const PRERENDER_PATHS = [
   '/',
-  ...MCR_PAGES.map((page) => page.path),
+  ...STATIC_PAGES.map((page) => page.path),
   '/rulebook',
   '/library',
   '/library/lineage',
@@ -220,8 +224,12 @@ export const PRERENDER_PATHS = [
   ...LIBRARY_RULE_PATHS.map((rule) => `/library/${rule}`),
   '/rule-research',
   '/calc/chinese',
+  '/calc/qingque',
+  '/calc/riichi',
   '/calc/hongque',
   '/paili',
+  '/paili/qingque',
+  '/paili/riichi',
   '/seed-verify',
   '/guess-fan',
   '/tools/record-convert',
@@ -242,6 +250,7 @@ export const PRERENDER_PATHS = [
   '/account',
   '/admin',
   '/admin/login',
+  '/admin/sponsors',
   '/event-admin',
   '/event-admin/login',
   '/2d/game',
@@ -255,7 +264,7 @@ function patternToRegex(pattern) {
 
 /** 按具体路径查找 TDK 配置：先精确匹配，再匹配动态路由模式。 */
 export function seoEntryFor(path) {
-  const landing = mcrPageForPath(path)
+  const landing = staticPageForPath(path)
   if (landing) return landing
   const exact = SEO_PAGES.find((p) => p.path === path)
   if (exact) return exact

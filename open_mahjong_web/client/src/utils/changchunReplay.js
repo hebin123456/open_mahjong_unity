@@ -1,6 +1,6 @@
 /** MIL Changchun records retain physical special melds and private bao revisions. */
 export const CHANGCHUN_EVENT_NAMES = Object.freeze({ special: '特殊杠', added_offer: '追加特殊杠', added_commit: '加杠成立', added_robbed: '加杠被抢', rob_claim: '抢碰杠牌', kong_score: '杠分', bao_reveal: '翻宝', bao_change: '换宝', bao_seen: '看宝', bao_exhausted: '无宝', tail_pass: '末四张过', round_reveal: '亮牌', settlement: '和牌结算' })
-export const CHANGCHUN_FANS = Object.freeze({ 门清: 1, '夹/单吊/单和': 1, 飘和: 2, 七对: 3, 豪华七对: 4, 冲宝: 2, 摸宝: 1 })
+export const CHANGCHUN_FANS = Object.freeze({ 门清: 1, '夹/单吊/单和': 1, 飘和: 2, 七对: 3, 豪华七对: 4, 冲宝: 2, 摸宝: 1, '庄（各家）': 1, '庄（庄家份）': 1 })
 export function isChangchunRecord(detail) { return detail?.rule === 'changchun' || detail?.record?.game_title?.rule === 'changchun' }
 export function changchunInfoAt(round, node, seat) {
   const info = { tile: null, revision: 0, seen: [-1, -1, -1, -1], exhausted: false, revealed: false, ledger: [], payments: [], bao: '', tailTiles: [] }
@@ -40,10 +40,15 @@ export function changchunWallAt(round, node) {
       if (tailRemaining === null && Math.floor(ids.length / 2) <= 9) tailRemaining = 4
       ids.shift()
       if (tailRemaining !== null) tailRemaining--
-    } else if (action === 'gd' && ids.length) ids.splice(ids.length - (ids.length % 2 ? 1 : 2), 1)
+    } else if (action === 'gd' && ids.length) {
+      const end = ids.length - 1, last = ids[end]
+      const both = end > 0 && (tiles.length - 1 - last) % 2 === 0 && ids[end - 1] === last - 1
+      ids.splice(both ? end - 1 : end, 1)
+    }
   }
   const remaining = new Set(ids)
-  return { wall: tiles.map((tile, i) => ({ tile, consumed: !remaining.has(i) })), remaining: ids.map(i => tiles[i]), playable: tailRemaining ?? Math.max(0, ids.length - 14 - ids.length % 2) }
+  const forecast = tailRemaining ?? (ids.length >= 16 ? Math.max(0, ids.length - 19) + 4 : 0)
+  return { forecast, wall: tiles.map((tile, i) => ({ tile, consumed: !remaining.has(i) })), remaining: ids.map(i => tiles[i]), playable: tailRemaining ?? Math.max(0, ids.length - 14 - ids.length % 2) }
 }
 
 /** Mutates only the explicitly recorded action. Scoring is applied by RecordReplay. */

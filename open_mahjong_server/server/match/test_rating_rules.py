@@ -21,6 +21,21 @@ def test_elo_equal_players_and_ties():
     with pytest.raises(ValueError): elo_deltas([float('nan')]*4,[1,2,3,4])
 
 
+def test_hongque_half_and_full_games_use_separate_k_in_one_pool():
+    from .rating_rules import HONGQUE_ELO_ALGORITHM_VERSION
+    half = QUEUES['hongque_elo_banzhuang']
+    full = QUEUES['hongque_elo_quanzhuang']
+    assert half.rating_rule == full.rating_rule == 'hongque'
+    assert (half.elo_k, full.elo_k) == (16, 32)
+    assert half.elo_algorithm == full.elo_algorithm == HONGQUE_ELO_ALGORITHM_VERSION
+    assert elo_deltas([1500]*4, [1,2,3,4], k=half.elo_k) == [8,2.67,-2.67,-8]
+    assert elo_deltas([1500]*4, [1,2,3,4], k=full.elo_k) == [16,5.33,-5.33,-16]
+    assert elo_deltas([1500]*4, [1,1,1,1], k=half.elo_k) == [0]*4
+    # The protection bonus scales with K before rounding, not after settlement.
+    assert elo_deltas([1000]*4, [1,2,3,4], k=half.elo_k) == [9.88,4.55,-0.79,-6.12]
+    assert all(spec.elo_k == 32 for spec in QUEUES.values() if spec.rule != 'hongque')
+
+
 @pytest.mark.parametrize('place,expected', [(1,11.52),(2,0.85),(3,-9.82),(4,-20.48)])
 def test_large_gap_uses_2400_point_expectation(place,expected):
     places=[place]+[p for p in (1,2,3,4) if p!=place]
@@ -56,13 +71,17 @@ def test_grade_defaults_and_protocol_have_no_elo(rule):
     assert ('elo' in entry.model_dump()) == (rule not in GRADE_RULES)
 
 
-@pytest.mark.parametrize('rule', ['qingque', 'sichuan', 'sichuan_xueliu_exchange'])
-def test_elo_full_game_starts_with_four_players_regardless_of_rating(rule):
+@pytest.mark.parametrize('rule', ['qingque', 'sichuan', 'sichuan_xueliu_exchange', 'hongque'])
+def test_elo_game_starts_with_configured_length_regardless_of_rating(rule):
     async def run():
         server=server_fixture();manager=server.match_manager
         manager.committed_users.clear();manager.winning_queues.clear()
         queue=next(q for q,s in QUEUES.items() if s.rating_rule==rule)
-        assert [(s.mode,s.rounds) for s in QUEUES.values() if s.rating_rule==rule]==[('quanzhuang',4)]
+        expected_mode, expected_rounds = ('banzhuang', 2) if rule in ('sichuan', 'sichuan_xueliu_exchange') else (('banzhuang', 8) if rule == 'hongque' else ('quanzhuang', 4))
+        expected_modes = [(expected_mode, expected_rounds)]
+        if rule == 'hongque': expected_modes.append(('quanzhuang', 16))
+        if rule == 'qingque': expected_modes.append(('unlimited', 4))
+        assert [(s.mode,s.rounds) for s in QUEUES.values() if s.rating_rule==rule] == expected_modes
         ratings=dict(zip(USERS,[600,2600,1100,1900]))
         server.db_manager.get_rank_data.side_effect=lambda uid: {'ratings':{rule:{**default_rating(rule),'elo':ratings[uid]}}}
         started=asyncio.Event()
@@ -78,19 +97,48 @@ def test_elo_full_game_starts_with_four_players_regardless_of_rating(rule):
             assert (await manager.join_queue(str(USERS[3]),queue)).success
             await asyncio.wait_for(started.wait(),1)
         game=next(iter(server.gamestate_manager.gamestate_id_to_game_state.values()))
-        assert game.max_round==4
+        assert game.max_round==(8 if rule=='hongque' else expected_rounds)
+        if rule == 'sichuan':
+            assert game.sub_rule == 'sichuan/standard' and game.max_round * 4 == 8
+            assert queue_type_to_match_type(queue) == '2/4_rank'
+            game.current_round = 7
+            assert not game._is_match_end()
+            game.current_round = 8
+            assert game._should_play_round() and game._is_match_end()
+            game.current_round = 9
+            assert not game._should_play_round()
         assert {p.user_id for p in game.player_list}==set(USERS)
         assert manager.committed_users==set(USERS)
         assert not manager.queues[queue]
         for uid in USERS:
             payload=server.user_id_to_connection[uid].websocket.send_json.call_args.args[0]
             assert payload['type']=='match/match_found'
-            assert '全庄战' in payload['message']
+            assert ('半庄战' if rule in ('sichuan', 'sichuan_xueliu_exchange') else ('8局战' if rule == 'hongque' else '全庄战')) in payload['message']
         await server.gamestate_manager.cleanup_game_state_complete(game.gamestate_id)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('queue',['qingque_elo_dongfeng','qingque_elo_banzhuang'])
+@pytest.mark.parametrize("position", [1, 100, 101, 1000, 1001])
+def test_leaderboard_personal_position_does_not_extend_public_list(position):
+    async def run():
+        rows = [dict(user_id=10_000_000 + rank, username=f"player{rank}", profile_image_id=1,
+                     rank_position=rank, guobiao_rank="9级", guobiao_score=0) for rank in range(1, 1001)]
+        get_rows = Mock(return_value=rows)
+        server = SimpleNamespace(players={"c": SimpleNamespace(user_id=10_000_000 + position)},
+                                 db_manager=SimpleNamespace(get_rule_leaderboard=get_rows))
+        ws = SimpleNamespace(send_json=AsyncMock())
+        await handle_get_leaderboard(server, "c", {"rule": "guobiao", "data_request_id": "rank"}, ws)
+        body = ws.send_json.call_args.args[0]
+        assert body["success"]
+        assert body["data_request_id"] == "rank"
+        assert [row["rank_position"] for row in body["leaderboard_list"]] == list(range(1, 101))
+        assert body.get("leaderboard_self_position") == (position if position <= 1000 else None)
+        get_rows.assert_called_once_with(rule="guobiao", limit=1000)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('queue',['qingque_elo_dongfeng','qingque_elo_banzhuang','hongque_elo_dongfeng'])
 def test_removed_short_elo_queues_cannot_be_joined(queue):
     async def run():
         server=server_fixture();server.match_manager.committed_users.clear()
@@ -99,7 +147,7 @@ def test_removed_short_elo_queues_cannot_be_joined(queue):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('queue',['qingque_elo_quanzhuang','sichuan_elo_xuezhan','sichuan_xueliu_exchange_elo_quanzhuang'])
+@pytest.mark.parametrize('queue',['qingque_elo_quanzhuang','sichuan_elo_xuezhan','sichuan_xueliu_exchange_elo_banzhuang','hongque_elo_banzhuang','hongque_elo_quanzhuang'])
 def test_elo_queue_uses_arrival_order_and_keeps_the_fifth_player(queue):
     async def run():
         server=server_fixture();manager=server.match_manager
@@ -135,7 +183,7 @@ def test_queue_config_and_real_game_construction(queue):
         assert game.count_tips==expected_count
         if spec.rule=='riichi':
             from ..game_calculation.riichi.rule_config import preset_room_config
-            from ..gamestate.game_riichi.boardcast import _build_base_game_info
+            from ..gamestate.game_riichi.broadcast import _build_base_game_info
             preset = preset_room_config('sanma_tenhou' if spec.player_count == 3 else 'mleague')
             assert game.detailed_config == preset['detailed_config']
             for key, value in preset.items():
@@ -153,7 +201,11 @@ def test_queue_config_and_real_game_construction(queue):
             assert info['detailed_config'] == preset['detailed_config']
             assert info['hepai_way'] == preset['hepai_way']
         assert game.match_queue_type==queue
-        assert queue_type_to_match_type(queue)==f'{spec.rounds}/4' + ('_sanma_rank' if spec.player_count == 3 else '_rank')
+        assert queue_type_to_match_type(queue)==f'{"unlimited" if spec.unlimited_rounds else spec.rounds}/{spec.player_count}_rank'
+        if spec.rule == 'qingque':
+            from .qingque_score_elo import ALGORITHM
+            assert game.match_rating_algorithm == ALGORITHM
+            assert game.unlimited_rounds == spec.unlimited_rounds
         assert len(game.player_list)==spec.player_count
         assert server.match_manager.playing_counts[queue]==spec.player_count
         await server.gamestate_manager.cleanup_game_state_complete(game.gamestate_id)
@@ -167,15 +219,14 @@ def test_ranked_stats_api_receives_rule_and_fan_data(rule):
     async def run():
         server=SimpleNamespace(players={'c':SimpleNamespace(user_id=11000001)},db_manager=object())
         ws=SimpleNamespace(send_json=AsyncMock())
-        with patch('server.database.rule_ratings.get_ranked_history',return_value=[dict(rule=rule,mode='1/4_rank',total_games=3)]) as history, \
-             patch('server.database.riichi.get_riichi_stats.get_riichi_fan_stats_total',return_value={'riichi':2}), \
-             patch('server.database.qingque.get_qingque_stats.get_qingque_fan_stats_total',return_value={'qingyise':1}):
+        fans = {'riichi': 2} if rule in ('riichi', 'riichi_sanma') else {'qingyise': 1} if rule == 'qingque' else {}
+        with patch('server.database.rule_ratings.get_ranked_history',return_value=[dict(rule=rule,mode='1/4_rank',total_games=3,fan_stats=fans)]) as history:
             await handle_get_ranked_stats(server,'c',dict(rule=rule,userid='11000002',data_request_id='stats-1'),ws)
             body=ws.send_json.call_args.args[0]
             assert body['success'] and body['data_request_id']=='stats-1'
             assert body['rule_stats']['history_stats'][0]['total_games']==3
             history.assert_called_once_with(server.db_manager,11000002,rule)
-            if rule in ('riichi','riichi_sanma','qingque'):assert body['rule_stats']['ranked_fan_stats']
+            assert body['rule_stats']['ranked_fan_stats'] == fans
             await handle_get_ranked_stats(server,'missing',dict(rule=rule),ws)
             assert not ws.send_json.call_args.args[0]['success']
     asyncio.run(run())
@@ -194,7 +245,7 @@ def test_ranked_stats_api_invalid_and_database_failure():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('rule',RULES)
+@pytest.mark.parametrize('rule',[r for r in RULES if r != 'sichuan_doubles'])
 def test_rule_specific_join_guest_cancel_and_commit(rule):
     async def run():
         server=server_fixture();manager=server.match_manager
@@ -236,13 +287,16 @@ def test_settlement_dispatch_only_for_matching_rule(queue):
     result={str(u):{'rating_rule':spec.rating_rule,'rank_after':'9级','score_after':3} for u in USERS[:spec.player_count]}
     db=SimpleNamespace(settle_rated_game=Mock(return_value=result))
     state=SimpleNamespace(room_type='match',room_rule=spec.rule,sub_rule=spec.sub_rule or ('riichi/sanma' if spec.player_count == 3 else f'{spec.rule}/standard'),match_queue_type=queue,max_round=spec.rounds,game_record={'game_title':{}},player_list=players,db_manager=db,gamestate_id='sample')
+    if spec.party_size > 1:
+        state.team_result = {'match_points': {0: 1, 1: 0}}
+        for i, player in enumerate(players): player.team_id = i % 2
     assert settle_ranked_game(state)==queue_type_to_match_type(queue)
     assert all(p.rating_rule==spec.rating_rule for p in players)
     if spec.rule == 'riichi':
         assert db.settle_rated_game.call_args.kwargs['rating_algorithm'] == ('riichi_sanma_place_pt_v1' if spec.player_count == 3 else 'grade_place_pt_v1')
         assert [p['match_points'] for p in db.settle_rated_game.call_args.args[2]] == [60,10,-20,-50][:spec.player_count]
     state.room_type='custom';db.settle_rated_game.reset_mock()
-    assert settle_ranked_game(state)==f'{spec.rounds}/4'
+    assert settle_ranked_game(state)==f'{spec.rounds}/{spec.player_count}'
     db.settle_rated_game.assert_not_called()
     state.room_type='match';state.room_rule='unsupported'
     with pytest.raises(ValueError):settle_ranked_game(state)

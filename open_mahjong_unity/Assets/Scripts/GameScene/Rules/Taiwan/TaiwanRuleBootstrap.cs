@@ -4,6 +4,8 @@ internal static class TaiwanRuleBootstrap {
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void Register() {
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateTaiwanReplayModule(),
+            BuildRoom = TaiwanRoomBuilder.Build,
             RuleId = TaiwanGameState.RuleId,
             DefaultSubRule = "taiwan/standard",
             DisplayName = "台湾麻将",
@@ -15,13 +17,13 @@ internal static class TaiwanRuleBootstrap {
             GameStateFactory = () => new TaiwanGameState(),
             Tingpai = TaiwanTips.Tingpai,
             DescribeWaitingTile = TaiwanTips.Describe,
+            DeferWaitingTileHints = true,
             FanValueText = TaiwanFanText.FanValue,
             RoundName = RoundTextDictionary.WindNumberRoundName,
             ScoreboardFanText = TaiwanFanText.ScoreboardFanText,
             SettlementTotal = TaiwanFanText.SettlementTotal,
             MidGameCuoheContinues = true,
             SupportsRobbedAddedKongSource = true,
-            ReplacementFromTailEnd = true,
             PublicReadyStateReplay = true,
             HuPresentationAction = TaiwanExternal.ResolveHuPresentationAction,
             ActionCaption = TaiwanActionCaption,
@@ -34,7 +36,6 @@ internal static class TaiwanRuleBootstrap {
             case "riichi":
             case "riichi_cut":
                 return "报听";
-            case "riichi_cut_cancel": return "取消报听";
             default: return null;
         }
     }

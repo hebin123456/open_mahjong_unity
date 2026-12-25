@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 /// <summary>
@@ -23,6 +24,7 @@ public static class ScoreHistorySettlementHelper {
             return SichuanRoundLabel.ToDisplayText(snapshot.sichuanRoundLabel);
         }
         if (ManifestOf(subRule)?.ScoreboardMainFanFromRoundLabel == true) return "—";
+        if (snapshot.IsEarlyBirdFailure) return "看鸟未开";
         if (snapshot.isLiuju) return "流局";
         if (snapshot.huFan == null || snapshot.huFan.Length == 0) return "—";
         string mainFan = PickMainFanName(subRule, snapshot.huFan);
@@ -30,10 +32,48 @@ public static class ScoreHistorySettlementHelper {
     }
 
     /// <summary>四川血战终局：根据和牌家数与是否查叫，确定计分板主番类型。</summary>
-    public static string ResolveSichuanEndgameRoundLabel(int huCount, bool hadChajiaoStep) {
+    public static string ResolveSichuanEndgameRoundLabel(int huCount, bool hadChajiaoStep, string subRule = null) {
+        bool bloodBattle = string.IsNullOrEmpty(subRule) || subRule == "sichuan" || subRule == GuangdongMilRules.Doubles
+            || (subRule.StartsWith("sichuan/", StringComparison.Ordinal) && !SichuanLobby.IsXueliu(subRule));
+        if (bloodBattle) {
+            if (huCount >= 3) return SichuanRoundLabel.ThreeHu;
+            if (huCount == 2) return !hadChajiaoStep && (SichuanLobby.IsDoubles(subRule) || subRule == GuangdongMilRules.Doubles)
+                ? SichuanRoundLabel.TeamFirstTwo : SichuanRoundLabel.TwoHu;
+            if (huCount == 1) return SichuanRoundLabel.OneHu;
+        }
         if (hadChajiaoStep) return SichuanRoundLabel.Chajiao;
         if (huCount >= 3) return SichuanRoundLabel.ThreeHu;
+        if (huCount == 2 && SichuanLobby.IsDoubles(subRule)) return SichuanRoundLabel.TeamFirstTwo;
         return SichuanRoundLabel.Liuju;
+    }
+
+    /// <summary>副末快照优先使用实际和牌者；查叫是结算步骤，不覆盖已经发生的和牌。</summary>
+    public static string ResolveSichuanBoardRoundLabel(string subRule, SichuanBoardSettlementInfo board,
+        int fallbackHuCount = 0, bool hadChajiaoStep = false) {
+        if (board == null) return ResolveSichuanEndgameRoundLabel(fallbackHuCount, hadChajiaoStep, subRule);
+        var winners = new HashSet<int>();
+        var describedSeats = new HashSet<int>();
+        if (board.players != null) {
+            foreach (var player in board.players) {
+                if (player == null || player.seat < 0 || player.seat >= 4 || string.IsNullOrEmpty(player.status)) continue;
+                describedSeats.Add(player.seat);
+                if (player.status == "hu" || player.status == "zimo") winners.Add(player.seat);
+            }
+        }
+        if (board.events != null) {
+            foreach (var entry in board.events) {
+                if (entry == null) continue;
+                if ((entry.kind == "ron" || entry.kind == "zimo") && entry.seat >= 0 && entry.seat < 4) {
+                    winners.Add(entry.seat);
+                }
+                if (entry.kind == "chajiao" || entry.kind == "huazhu" || entry.kind == "not_ready") hadChajiaoStep = true;
+            }
+        }
+        if (board.reason == "wall_exhausted") hadChajiaoStep = true;
+        // 同队先和不查叫，避免旧步骤或缺失步骤把两家和误判成同队结束。
+        if (board.reason == "team_finished" || board.reason == "team_first_two") hadChajiaoStep = false;
+        int huCount = describedSeats.Count == 4 ? winners.Count : Math.Max(winners.Count, fallbackHuCount);
+        return ResolveSichuanEndgameRoundLabel(huCount, hadChajiaoStep, subRule);
     }
 
     public static RoundSettlementSnapshot CreateSichuanScoreboardSnapshot(string subRule, string roundLabel) {
@@ -52,12 +92,15 @@ public static class ScoreHistorySettlementHelper {
         foreach (string fanKey in huFan) {
             if (fanKey == "错和") return "错和";
         }
-        // 日麻等规则服务端未必按番降序；按番数字典取最大值（排除花牌/宝牌等乘算项）。
+        // 只选主番，不排序或改写结算的原始番种列表。
+        var rankOverride = ManifestOf(subRule)?.ScoreboardMainFanRank;
+        bool comparePoints = rankOverride == null && HasOnlyPointValues(subRule, huFan);
         string bestFan = "";
-        int bestRank = int.MinValue;
+        double bestRank = double.NegativeInfinity;
         foreach (string fanKey in huFan) {
             if (ShouldExcludeFromMainFanPick(fanKey)) continue;
-            int rank = GetFanRankForMainPick(subRule, fanKey);
+            double rank = rankOverride != null ? rankOverride(subRule, fanKey)
+                : GetFanRankForMainPick(subRule, fanKey, comparePoints);
             if (rank > bestRank) {
                 bestRank = rank;
                 bestFan = StripFanMultiplier(fanKey);
@@ -67,7 +110,7 @@ public static class ScoreHistorySettlementHelper {
     }
 
     /// <summary>
-    /// 主番选取时排除花牌/鸟牌/宝牌类乘算项，不参与最大番比较。
+    /// 主番选取时排除花牌/鸟牌/宝牌及无癞子翻倍等附加项，不参与最大番比较。
     /// </summary>
     public static bool ShouldExcludeFromMainFanPick(string fanKey) {
         if (string.IsNullOrEmpty(fanKey)) return true;
@@ -76,6 +119,8 @@ public static class ScoreHistorySettlementHelper {
             || fanKey.StartsWith("里宝牌")
             || fanKey.StartsWith("赤宝牌")
             || fanKey.StartsWith("拔北宝牌")
+            || fanKey == "无癞子翻倍"
+            || fanKey.StartsWith("无癞子翻倍*")
             || fanKey.StartsWith("鸟牌:")
             || fanKey.StartsWith("中鸟:")
             || fanKey.StartsWith("中鸟x")
@@ -83,30 +128,35 @@ public static class ScoreHistorySettlementHelper {
     }
 
     /// <summary>主番比较用排序权重：双倍役满 &gt; 役满 &gt; 满贯 &gt; 普通番数。</summary>
-    private static int GetFanRankForMainPick(string subRule, string fanKey) {
+    private static double GetFanRankForMainPick(string subRule, string fanKey, bool comparePoints) {
         string display = FanTextDictionary.GetFanDisplayText(subRule, fanKey);
         if (string.IsNullOrEmpty(display)) return 0;
         if (display.Contains("双倍役满")) return 26000;
         if (display.Contains("役满")) return 13000;
-        if (display == "满贯") return 10000;
-        if (display.EndsWith("番")
-            && int.TryParse(display.Substring(0, display.Length - 1), out int fan)) {
-            return fan;
-        }
-        if (display.EndsWith("翻")
-            && int.TryParse(display.Substring(0, display.Length - 1), out int classicalFan)) {
-            return classicalFan;
-        }
-        if (display.EndsWith("台")
-            && int.TryParse(display.Substring(0, display.Length - 1), out int taiwanTai)) {
-            return taiwanTai;
-        }
-        if (display.EndsWith("Fan")
-            && int.TryParse(display.Substring(0, display.Length - 3), out int engFan)) {
-            return engFan;
-        }
-        return 0;
+        if (display == "满贯" || display == "满番") return 10000;
+        int suffixLength = display.EndsWith("Fan", StringComparison.Ordinal) ? 3
+            : display.EndsWith("番") || display.EndsWith("翻") || display.EndsWith("台")
+                || (comparePoints && IsPointValue(display)) ? 1 : 0;
+        return suffixLength > 0 && double.TryParse(display.Substring(0, display.Length - suffixLength),
+            NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingWhite
+                | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture, out double value) ? value : 0;
     }
+
+    // 分/点规则也需要择高；只有整组都是单一分值才比较，保留花、倍数、分·番等混合结算的原有处理。
+    private static bool HasOnlyPointValues(string subRule, string[] huFan) {
+        bool hasPoints = false;
+        foreach (string fanKey in huFan) {
+            if (ShouldExcludeFromMainFanPick(fanKey)) continue;
+            string display = FanTextDictionary.GetFanDisplayText(subRule, fanKey);
+            if (string.IsNullOrEmpty(display)) continue;
+            if (!IsPointValue(display) || !double.TryParse(display.Substring(0, display.Length - 1),
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _)) return false;
+            hasPoints = true;
+        }
+        return hasPoints;
+    }
+
+    private static bool IsPointValue(string display) => display.EndsWith("分") || display.EndsWith("点");
 
     /// <summary>
     /// 断线重连后若局号列表与分值行数不一致则对齐（优先保留服务端已下发的完整局号；仅一条局号且多行分值时按 1..N 重建）。
@@ -164,7 +214,7 @@ public static class ScoreHistorySettlementHelper {
         int roundIndex,
         int scoreHistoryCount,
         IReadOnlyList<RoundSettlementSnapshot> roundSettlements) {
-        if (roundSettlements == null || roundSettlements.Count == 0) {
+        if (roundSettlements == null) {
             var mgr = NormalGameStateManager.Instance;
             var live = mgr != null ? mgr.roundSettlementHistory : null;
             if (live == null || live.Count == 0) return null;
@@ -193,6 +243,7 @@ public static class ScoreHistorySettlementHelper {
     }
 
     public static string BuildAllFansText(string subRule, RoundSettlementSnapshot snapshot) {
+        if (snapshot?.IsEarlyBirdFailure == true) return string.Join("\n", snapshot.huFan);
         if (snapshot == null) return "";
         var sb = new StringBuilder();
 
@@ -200,19 +251,22 @@ public static class ScoreHistorySettlementHelper {
             for (int i = 0; i < snapshot.fuFanList.Length; i++) {
                 string fuName = snapshot.fuFanList[i];
                 if (sb.Length > 0) sb.Append(' ');
-                sb.Append(FanTextDictionary.GetFuNameDisplayText(subRule, fuName));
+                sb.Append(PlatformText.Get(FanTextDictionary.GetFuNameDisplayText(subRule, fuName)));
                 sb.Append(' ');
-                sb.Append(FanTextDictionary.GetFuDisplayText(subRule, fuName));
+                sb.Append(TableText.FuValue(FanTextDictionary.GetFuDisplayText(subRule, fuName)));
             }
         }
 
         if (snapshot.huFan != null) {
+            bool showFanValues = ManifestOf(subRule)?.ScoreboardShowsFanValues != false;
             for (int i = 0; i < snapshot.huFan.Length; i++) {
                 string fanKey = snapshot.huFan[i];
                 if (sb.Length > 0) sb.Append(' ');
-                sb.Append(GetFanNameForScoreHistory(subRule, fanKey));
-                sb.Append(' ');
-                sb.Append(FanTextDictionary.GetFanDisplayText(subRule, fanKey));
+                sb.Append(PlatformText.GetContextual(FanTextDictionary.GetFanNameDisplayText(subRule, fanKey), subRule));
+                if (showFanValues) {
+                    sb.Append(' ');
+                    sb.Append(PlatformText.GetContextual(FanTextDictionary.GetFanDisplayText(subRule, fanKey), subRule));
+                }
             }
         }
 
@@ -221,6 +275,7 @@ public static class ScoreHistorySettlementHelper {
 
     public static string BuildScoreSummaryText(string subRule, RoundSettlementSnapshot snapshot) {
         if (snapshot == null || !string.IsNullOrEmpty(snapshot.sichuanRoundLabel)) return "";
+        if (snapshot.IsEarlyBirdFailure) return $"赔付 {System.Math.Abs(snapshot.huScore)} 分";
         if (snapshot.isLiuju) return "";
 
         var query = new SettlementTotalQuery {
@@ -237,7 +292,7 @@ public static class ScoreHistorySettlementHelper {
 
         int delta = snapshot.winnerScoreDelta;
         string scorePart = delta > 0 ? $"+{delta}分" : delta < 0 ? $"{delta}分" : "0分";
-        return $"{fanPart} {scorePart}";
+        return $"{PlatformText.GetContextual(fanPart, subRule)} {PlatformText.Get(scorePart)}";
     }
 
     public static RoundSettlementSnapshot CreateFromShowResult(
@@ -245,7 +300,7 @@ public static class ScoreHistorySettlementHelper {
         string huClass,
         int hepaiPlayerIndex,
         string winnerUsername,
-        int huScore,
+        double huScore,
         string[] huFan,
         int[] hepaiPlayerHand,
         int[][] combinationMask,
@@ -269,7 +324,7 @@ public static class ScoreHistorySettlementHelper {
         bool isLiuju = huClass == "liuju" || huClass == "ryuukyoku"
             || SpecialLiujuCaptions.IsRiichiAbort(huClass)
             || huClass == "jiuzhongjiupai";
-        bool hasWin = !isLiuju && huFan != null && huFan.Length > 0;
+        bool hasWin = !isLiuju && huClass != "lajihe_eight_flowers" && huFan != null && huFan.Length > 0;
 
         return new RoundSettlementSnapshot {
             hasWin = hasWin,
@@ -285,6 +340,7 @@ public static class ScoreHistorySettlementHelper {
             han = riichiExtras?.Han,
             fu = riichiExtras?.Fu,
             hepaiPlayerHand = hepaiPlayerHand != null ? (int[])hepaiPlayerHand.Clone() : null,
+            handJokerTiles = TileIdOrder.CurrentHandJokers(),
             combinationMask = CloneCombinationMask(combinationMask),
             subRule = subRule,
         };

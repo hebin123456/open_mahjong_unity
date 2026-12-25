@@ -6,7 +6,8 @@ import pytest
 
 from .SichuanGameState import SichuanGameState
 from .XueliuGameState import XueliuGameState
-from . import boardcast
+from .XueliuDoublesGameState import XueliuDoublesGameState
+from . import broadcast
 from .wait_action import wait_action
 from ..gamestate_router import handle_gamestate_message
 from ..public.claim_protection import begin_claim_protection_interval, mark_post_meld_gap
@@ -25,8 +26,13 @@ def make_state(mode, **options):
     server = build_game_server(db, messages=messages)
     room = build_room_data(seed=20261004, room_id="action-window", hepai_limit=0)
     room.update(room_rule="sichuan", sub_rule=f"sichuan/{mode}", step_timer=1, round_timer=2, **options)
-    cls = SichuanGameState if mode == "standard" else XueliuGameState
+    if mode in ("doubles", "xueliu_doubles"):
+        room["team_by_seat"] = [0, 1, 0, 1]
+    cls = (SichuanGameState if mode in ("standard", "doubles") else
+           XueliuDoublesGameState if mode == "xueliu_doubles" else XueliuGameState)
     state = cls(server, room, server.calculation_service, db, "action-window")
+    if mode in ("doubles", "xueliu_doubles"):
+        state._reset_round_state()
     for i, player in enumerate(state.player_list):
         player.player_index = player.original_player_index = i
         player.hand_tiles = [15, 15, 11, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28]
@@ -87,6 +93,7 @@ def test_first_peng_click_during_ask_is_executed_once(mode, repeats, claim_prote
             await state.broadcast_do_action(action_list=["cut"], action_player=0, cut_tile=15)
             reply_on_ask(state, seat, "peng", repeats=repeats)
             await state.broadcast_ask_other_action()
+            await drain_viewer(state, seat)
             assert state.action_queues[seat].qsize() == repeats, "the advertised action must already be receivable"
             await asyncio.wait_for(wait_action(state), 1)
             assert state.current_player_index == seat
@@ -230,7 +237,7 @@ def test_ready_click_during_first_status_broadcast_is_not_lost(mode):
                         await submit(state, seat, "ready")
 
                 socket.send_json = send
-            await boardcast.broadcast_ready_status(state)
+            await broadcast.broadcast_ready_status(state)
             assert all(q.qsize() == 1 for q in state.action_queues.values())
             assert await asyncio.wait_for(wait_action(state), 1) is True
             while any(state.action_dict.values()):
@@ -388,7 +395,7 @@ def test_reconnect_can_submit_before_wait_starts(mode):
             await state.broadcast_ask_other_action()
             tick = state.server_action_tick
             reply_on_ask(state, 1, "peng")
-            await boardcast.reconnected_send_pending_ask(state, state.player_list[1].user_id)
+            await broadcast.reconnected_send_pending_ask(state, state.player_list[1].user_id)
             assert state.server_action_tick == tick
             await asyncio.wait_for(wait_action(state), 1)
             assert state.player_list[1].combination_tiles == ["k15"]
@@ -402,6 +409,7 @@ def test_reconnect_can_submit_before_wait_starts(mode):
 def test_timeout_advances_without_consuming_stale_packets(mode, status):
     async def run():
         state, _ = make_state(mode)
+        state.room_type = "match"
         try:
             state.step_time = 0
             for player in state.player_list:
@@ -413,11 +421,14 @@ def test_timeout_advances_without_consuming_stale_packets(mode, status):
                 await state.broadcast_ask_hand_action()
             elif status == "waiting_ready":
                 state.action_dict = {i: ["ready"] for i in range(4)}
-                await boardcast.broadcast_ready_status(state)
+                await broadcast.broadcast_ready_status(state)
             else:
                 await state.broadcast_ask_other_action()
             await asyncio.wait_for(wait_action(state), 1)
             assert not state.player_list[1].combination_tiles
+            assert [getattr(p, "involuntary_discards", 0) for p in state.player_list] == [
+                int(status == "waiting_hand_action"), 0, 0, 0,
+            ]
             if status == "waiting_hand_action":
                 assert len(state.player_list[0].discard_tiles) == 2
             elif status == "waiting_ready":
@@ -448,6 +459,7 @@ def test_dingque_fast_response_remains_valid(mode):
 def test_opening_fast_response_preserves_tile_counts(mode):
     async def run():
         state, _ = make_state(mode)
+        state.exchange_animation_seconds = 0
         try:
             before = Counter(t for p in state.player_list for t in p.hand_tiles)
             for seat in range(4):

@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/database');
-const { requirePlayer } = require('../middleware/requirePlayer');
+const { requirePlayer, requireSpeaking } = require('../middleware/requirePlayer');
 const { createWindowLimiter, getClientIp } = require('../middleware/rateLimit');
 
 const router = express.Router();
@@ -11,9 +11,21 @@ const ALLOWED_RULE_KEYS = new Set([
   // LIBRARY_RULES
   'guobiao',
   'yixing',
+  'shenyang',
+  'wuhan',
+  'nanjing',
+  'fuzhou',
   'wenzhou',
+  'nanchang',
+  'shangrao',
+  'new_chinese',
+  'sanhua',
+  'beijing',
+  'duocai',
   'hangzhou',
   'hongzhong',
+  'singapore',
+  'jiujiang',
   'riichi',
   'qingque',
   'mil-collection',
@@ -22,7 +34,6 @@ const ALLOWED_RULE_KEYS = new Set([
   'sichuan',
   'changsha',
   'taiwan',
-  'jiandan',
   'shiyangjin',
   'guobiao-kobayashi',
   'guobiao-kshen',
@@ -35,10 +46,12 @@ const ALLOWED_RULE_KEYS = new Set([
   'mil-tuidao',
   'mil-hangzhou',
   'mil-wenzhou',
+  'mil-nanchang',
   'mil-riichi',
   'mil-riichi-supplement',
   'mil-red-center',
   'mil-guizhou',
+  'mil-shenyang',
   'mil-changchun',
   // 图书馆板块讨论区（非规则条目）
   'materials',
@@ -211,7 +224,7 @@ router.get('/posts/:postId', async (req, res) => {
   }
 });
 
-router.post('/rules/:ruleKey/posts', postWriteLimiter, requirePlayer, async (req, res) => {
+router.post('/rules/:ruleKey/posts', postWriteLimiter, requirePlayer, requireSpeaking, async (req, res) => {
   try {
     const keyParsed = normalizeRuleKey(req.params.ruleKey);
     if (keyParsed.error) {
@@ -250,7 +263,7 @@ router.post('/rules/:ruleKey/posts', postWriteLimiter, requirePlayer, async (req
   }
 });
 
-router.post('/posts/:postId/replies', postWriteLimiter, requirePlayer, async (req, res) => {
+router.post('/posts/:postId/replies', postWriteLimiter, requirePlayer, requireSpeaking, async (req, res) => {
   const client = await pool.connect();
   try {
     const postId = Number(req.params.postId);

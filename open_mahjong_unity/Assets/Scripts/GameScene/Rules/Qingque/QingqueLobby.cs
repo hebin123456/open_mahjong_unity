@@ -18,7 +18,7 @@ internal static class QingqueLobby {
             { CreateRoomKeys.Password, false },
             { CreateRoomKeys.RandomSeed, false },
             { CreateRoomKeys.AllowSpectator, true },
-            { CreateRoomKeys.TacticalCall, false },
+            { CreateRoomKeys.TacticalCall, true },
         };
     }
 }

@@ -8,9 +8,41 @@ public partial class Game3DManager : MonoBehaviour {
     }
 
     // 移除3D手牌显示；skipRearrange 为 true 时仅删牌，收拢由调用方在出牌等操作完成后再执行
-    private IEnumerator RemoveHandCardsCoroutine(Transform cardPosition, int removeCount, bool cut_class, int discardTileId, int[] combinationMaskForSelf, bool skipRearrange, string playerPosition) {
+    private IEnumerator RemoveHandCardsCoroutine(Transform cardPosition, int removeCount, bool cut_class, int discardTileId, int[] combinationMaskForSelf, bool skipRearrange, string playerPosition, int[] duocaiPostBacks = null) {
+        if(TryRemoveDuocaiDeclaredHand(cardPosition,removeCount,discardTileId,playerPosition)) {
+            if(!skipRearrange)yield return Rearrange3DCardsWithAnimation(cardPosition);
+            yield break;
+        }
         if (IsSelfCardsPosition(cardPosition)) {
             yield return RemoveSelfHandCardsCoroutine(cardPosition, removeCount, cut_class, discardTileId, combinationMaskForSelf, skipRearrange, playerPosition);
+            yield break;
+        }
+
+        if (TryRemoveDuocaiHandCards(cardPosition, removeCount, cut_class, discardTileId, combinationMaskForSelf, playerPosition, duocaiPostBacks)) {
+            if (!skipRearrange) yield return Rearrange3DCardsWithAnimation(cardPosition);
+            yield break;
+        }
+
+        if (washizuPublicHands.ContainsKey(playerPosition)) {
+            var requested = new List<int>();
+            if (removeCount > 1 && combinationMaskForSelf != null) {
+                for (int i=0;i+1<combinationMaskForSelf.Length;i+=2)
+                    if (combinationMaskForSelf[i]!=1 && !MeldStackLayout.IsStack(combinationMaskForSelf[i]))
+                        requested.Add(combinationMaskForSelf[i+1]);
+            } else requested.Add(discardTileId);
+            for (int i=0;i<removeCount && cardPosition.childCount>0;i++) {
+                int target=i<requested.Count && WashizuTile.IsTransparent(requested[i]) ? requested[i] : 0;
+                Transform chosen=FindRemovedWashizuTile(playerPosition, cardPosition, target);
+                for (int j=0;chosen==null && j<cardPosition.childCount;j++) {
+                    Transform child=cardPosition.GetChild(j);
+                    if (MahjongObjectPool.GetTile3D(child.gameObject)?.GetTileId()==target) { chosen=child;break; }
+                }
+                // Rapid replay may remove a draw before its public snapshot paints it.
+                if (chosen==null) chosen=cardPosition.GetChild(cardPosition.childCount-1);
+                SetLastRemovePos(playerPosition,chosen.position);
+                MahjongObjectPool.Instance.Return(-1,chosen.gameObject);
+            }
+            if (!skipRearrange) { yield return null; yield return Rearrange3DCardsWithAnimation(cardPosition); }
             yield break;
         }
 
@@ -94,6 +126,10 @@ public partial class Game3DManager : MonoBehaviour {
     }
 
     private IEnumerator RemoveSelfHandCardsCoroutine(Transform cardPosition, int removeCount, bool cut_class, int discardTileId, int[] combinationMaskForSelf, bool skipRearrange, string playerPosition) {
+        if(TryRemoveDuocaiDeclaredHand(cardPosition,removeCount,discardTileId,playerPosition)) {
+            if(!skipRearrange)yield return Rearrange3DCardsWithAnimation(cardPosition);
+            yield break;
+        }
         // 正常行牌自家由 2D 手牌展示，3D 容器为空是预期状态。
         if (cardPosition == null || cardPosition.childCount == 0) yield break;
         if (removeCount > 1 && combinationMaskForSelf != null) {
@@ -191,7 +227,7 @@ public partial class Game3DManager : MonoBehaviour {
         Debug.LogWarning($"自家3D手牌未找到要删除的牌 id={tileId}");
     }
 
-    private IEnumerator Rearrange3DCardsWithAnimation(Transform cardPosition) {
+    private IEnumerator Rearrange3DCardsWithAnimation(Transform cardPosition, bool fastForward = false) {
         Debug.Log($"3D手牌重新排列");
 
         // 确定方向向量
@@ -216,6 +252,10 @@ public partial class Game3DManager : MonoBehaviour {
         int cardCount = cardPosition.childCount;
         for (int i = 0; i < cardCount; i++) {
             Transform child = cardPosition.GetChild(i);
+            if (DuocaiTableIndicators.DisplayedInfo != null) {
+                var tile = MahjongObjectPool.GetTile3D(child.gameObject);
+                if (tile != null) tile.isRecordDrawSlotPinned = false;
+            }
             cards.Add(child);
             currentPositions[child] = child.position;
         }
@@ -254,6 +294,12 @@ public partial class Game3DManager : MonoBehaviour {
 
         if (!needsAnimation) {
             Debug.Log($"3D手牌位置无需调整，跳过动画");
+            yield break;
+        }
+        if (fastForward) {
+            foreach (var kvp in targetPositions) {
+                if (kvp.Key != null) kvp.Key.position = kvp.Value;
+            }
             yield break;
         }
         else {

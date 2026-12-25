@@ -9,7 +9,8 @@ from .clock import RoomActionClock, TimedActionQueue
 from ...game_calculation.shanxi import rules as sx
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan.action_check import hu_action_for_player
-from ..game_taiwan.boardcast import broadcast_game_start, broadcast_result, broadcast_game_end
+from ..game_taiwan.broadcast import broadcast_game_start, broadcast_game_end
+from .result import broadcast_result, restore_terminal_result
 from ..game_guobiao.combination_mask_view import build_revealed_angang_masks
 from ..public.game_record_manager import (
     capture_player_entry_order, init_game_record, init_game_round, player_action_record_hu,
@@ -54,6 +55,7 @@ class ShanxiGameState(TaiwanGameState):
 
     def _reset_taiwan_players(self):
         super()._reset_taiwan_players()
+        self._terminal_result = None
         self.kong_ledger = []
         self.tail_single = False
         self.concealed_discard_actor = None
@@ -61,6 +63,10 @@ class ShanxiGameState(TaiwanGameState):
             player.passed_pungs = set()
             player.concealed_discards = {}
             player.discard_origin_tiles = []
+
+    async def player_reconnect(self, user_id):
+        await super().player_reconnect(user_id)
+        await restore_terminal_result(self, user_id)
 
     def action_clock(self, player, reconnecting=False):
         if not self.room_action_clock.active():
@@ -114,8 +120,8 @@ class ShanxiGameState(TaiwanGameState):
         for index, player in enumerate(self.player_list):
             player.hand_tiles.append(last[index])
         self.player_list[0].hand_tiles.append(last[4])
-        for player in self.player_list:
-            player.hand_tiles.sort()
+        # 保留实际发牌顺序。开局理牌由客户端同一动画队列执行，并尊重自动理牌开关；
+        # 服务端先排序会让山西跳过这段演出，也会覆盖关闭自动理牌时的原始手牌顺序。
 
     def public_tiles(self):
         result = []
@@ -207,7 +213,8 @@ class ShanxiGameState(TaiwanGameState):
         result = {i: [] for i in range(4)}
         player = self.player_list[player_index]
         detail = self.score_candidate(player_index, "self_draw")
-        if detail:
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
+        if detail and not is_auto_cut_bot(player):
             self.result_dict["hu_self"] = detail
             result[player_index] = ["hu_self"]
             return result
@@ -222,6 +229,7 @@ class ShanxiGameState(TaiwanGameState):
         return result
 
     def check_discard_actions(self, tile):
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
         result = {i: [] for i in range(4)}
         discarder = self.player_list[self.current_player_index]
         if not discarder.discard_tiles or discarder.discard_tiles[-1] == 0:
@@ -234,7 +242,7 @@ class ShanxiGameState(TaiwanGameState):
             detail = self.score_candidate(index, "discard", tile)
             if detail:
                 action = hu_action_for_player(self.current_player_index, index)
-                result[index] = [action]
+                result[index] = [action, "pass"] if is_auto_cut_bot(player) else [action]
                 self.result_dict[action] = detail
                 continue
             if self.can_take_normal_tile():
@@ -297,9 +305,10 @@ class ShanxiGameState(TaiwanGameState):
         return payload
 
     async def execute_cut(self, index, data, *, declare_ready=False, is_timeout_action=False):
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
         if index != self.current_player_index:
             return
-        if self.score_candidate(index, "self_draw"):
+        if not is_auto_cut_bot(self.player_list[index]) and self.score_candidate(index, "self_draw"):
             self.accept_self_draw(index)
             return
         self.concealed_discard_actor = index if declare_ready else None

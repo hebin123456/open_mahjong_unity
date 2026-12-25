@@ -18,6 +18,7 @@ public class LoginPanel : MonoBehaviour {
     [SerializeField] private Button ShowTestPanelButton;
     [SerializeField] private TMP_Text TestPanelStateText;
     [SerializeField] private GameObject TestPanel;
+    [SerializeField] private Button serverSwitchButton;
     [Header("Debug")]
     [SerializeField] private GameObject debugObject;
     [Header("Authentication Tabs")]
@@ -53,6 +54,7 @@ public class LoginPanel : MonoBehaviour {
     private const string RegisterConfirmPasswordTips = "确认密码应当与上方密码一致";
 
     private Coroutine serverConnectCoroutine;
+    private Coroutine focusPasswordCoroutine;
 
     // 折叠屏适配：左侧说明/提示文字、右侧登录浮窗与顶部连接状态都是中心锚 +
     // 固定偏移，展开态画布变窄（逻辑 ~1499 宽，场景摆位按 1920 调）后会横推出屏。
@@ -88,9 +90,7 @@ public class LoginPanel : MonoBehaviour {
         }
 
         if (debugObject != null) {
-            debugObject.SetActive(ConfigManager.Debug);
-            // The full-panel debug label is decorative and must not intercept
-            // clicks intended for the login form underneath it.
+            debugObject.SetActive(ConfigManager.UseLocalServices);
             if (debugObject.TryGetComponent<Graphic>(out var debugGraphic)) {
                 debugGraphic.raycastTarget = false;
             }
@@ -103,9 +103,17 @@ public class LoginPanel : MonoBehaviour {
         InitializeAccountRegulations();
         InitializeTabs();
         ShowTestPanelButton.onClick.AddListener(ShowTestPanel);
+        if (serverSwitchButton != null) {
+            serverSwitchButton.onClick.AddListener(SwitchServer);
+            RefreshServerSwitchLabel();
+        }
         // 设置输入框选中事件
         inputUser.onSelect.AddListener((text) => ShowTip(userNameTips));
         inputPassword.onSelect.AddListener((text) => ShowTip(passwordTips));
+        inputUser.lineType = TMP_InputField.LineType.SingleLine;
+        inputPassword.lineType = TMP_InputField.LineType.SingleLine;
+        inputUser.onSubmit.AddListener(SubmitUsername);
+        inputPassword.onSubmit.AddListener(SubmitPassword);
         BindRegisterField(registerEmail, RegisterEmailTips, 255);
         // 校验 NFC 后的 Unicode 字符数，避免输入框按 UTF-16 截断代理对或组合字符。
         BindRegisterField(registerUsername, RegisterUsernameTips, 0);
@@ -118,6 +126,43 @@ public class LoginPanel : MonoBehaviour {
             if (forgotPasswordButton != null) forgotPasswordButton.gameObject.SetActive(false);
         }
 
+    }
+
+    private void SwitchServer() {
+        var network = NetworkManager.Instance;
+        if (network == null || WindowsManager.Instance?.GetCurrentWindow() != "login") return;
+        ConfigManager.SetLocalServices(!ConfigManager.UseLocalServices);
+        RefreshServerSwitchLabel();
+        ShowConnectingState();
+        network.RestartLoginConnection();
+    }
+
+    private void RefreshServerSwitchLabel() {
+        string label = ConfigManager.UseLocalServices ? "连接远程服务器" : "连接本地测试服务";
+        serverSwitchButton.GetComponent<LocalizedPlatformLabel>().SetSource(label);
+        if (debugObject != null) debugObject.SetActive(ConfigManager.UseLocalServices);
+    }
+
+    private void SubmitUsername(string value) {
+        if (!InputFieldFeedback.IsDesktopKeyboardSubmit()) return;
+        if (!isActiveAndEnabled || !inputUser.gameObject.activeInHierarchy || inputUser.wasCanceled) return;
+        if (focusPasswordCoroutine != null) StopCoroutine(focusPasswordCoroutine);
+        focusPasswordCoroutine = StartCoroutine(FocusPassword());
+    }
+
+    private IEnumerator FocusPassword() {
+        // TMP finishes processing Return before focus moves, so one key cannot submit both fields.
+        yield return null;
+        focusPasswordCoroutine = null;
+        if (!inputPassword.isActiveAndEnabled || !inputPassword.IsInteractable()) yield break;
+        inputPassword.Select();
+        inputPassword.ActivateInputField();
+    }
+
+    private void SubmitPassword(string value) {
+        if (!InputFieldFeedback.IsDesktopKeyboardSubmit()) return;
+        if (!isActiveAndEnabled || !inputPassword.gameObject.activeInHierarchy || inputPassword.wasCanceled) return;
+        if (loginButton.isActiveAndEnabled && loginButton.IsInteractable()) loginButton.onClick.Invoke();
     }
 
     private void BindRegisterField(TMP_InputField field, string comment, int characterLimit) {
@@ -151,6 +196,7 @@ public class LoginPanel : MonoBehaviour {
     }
 
     private void LoginClick(){
+        if (!authButtonsEnabled) return;
         // 获取用户名和密码
         string userName = inputUser.text.Trim();
         string password = inputPassword.text;
@@ -332,10 +378,14 @@ public class LoginPanel : MonoBehaviour {
     }
 
     private void OnDisable() {
+        if (focusPasswordCoroutine != null) StopCoroutine(focusPasswordCoroutine);
+        focusPasswordCoroutine = null;
         if (regulationsMessage != null) regulationsMessage.CloseMessage();
     }
 
     private void OnDestroy() {
+        if (inputUser != null) inputUser.onSubmit.RemoveListener(SubmitUsername);
+        if (inputPassword != null) inputPassword.onSubmit.RemoveListener(SubmitPassword);
         if (accountRegulationsToggle != null) accountRegulationsToggle.onValueChanged.RemoveListener(OnAccountRegulationsChanged);
         if (accountRegulationsButton != null) accountRegulationsButton.onClick.RemoveListener(OpenAccountRegulations);
         if (Instance == this) Instance = null;
@@ -362,7 +412,7 @@ public class LoginPanel : MonoBehaviour {
 
     // 连接成功时调用
     public void ShowConnectedState() {
-        if (!NetworkManager.Instance.IsWebSocketOpen) return;
+        if (!NetworkManager.Instance.IsReadyForLogin) return;
         // 终止协程
         if (serverConnectCoroutine != null) {
             StopCoroutine(serverConnectCoroutine);
@@ -370,6 +420,16 @@ public class LoginPanel : MonoBehaviour {
         }
         connectStatusText.text = "连接成功";
         SetAuthButtons(true);
+    }
+
+    // 连接失败时调用
+    public void ShowVersionMismatch() {
+        SetAuthButtons(false);
+        if (serverConnectCoroutine != null) {
+            StopCoroutine(serverConnectCoroutine);
+            serverConnectCoroutine = null;
+        }
+        connectStatusText.text = "客户端版本与服务器不匹配";
     }
 
     // 连接失败时调用
@@ -385,7 +445,7 @@ public class LoginPanel : MonoBehaviour {
 
     // 重置登录按钮状态（登录失败时调用；不修改连接状态文案，避免未连上时误显示「连接成功」）
     public void ResetLoginButton() {
-        SetAuthButtons(NetworkManager.Instance.IsWebSocketOpen);
+        SetAuthButtons(NetworkManager.Instance.IsReadyForLogin);
     }
 
     /// <summary>

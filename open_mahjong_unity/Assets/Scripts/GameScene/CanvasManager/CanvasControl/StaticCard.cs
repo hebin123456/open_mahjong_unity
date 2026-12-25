@@ -17,6 +17,12 @@ public class StaticCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandl
     private static readonly Color ZimoTintColor = new Color(0.65f, 0.8f, 1f, 1f);
 
     public int TileId => tileId;
+    public Image BadgeBody => faceBackground != null && faceBackground.enabled ? faceBackground : tileImage;
+    public Image FaceArtwork => tileImage;
+    public Image FaceTexture => tableBackground;
+
+    private void Awake() => TileInstances<StaticCard>.Register(this);
+    private void OnDestroy() => TileInstances<StaticCard>.Unregister(this);
 
     private void OnEnable() {
         if (tileId >= 0) RefreshVisual();
@@ -54,13 +60,15 @@ public class StaticCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandl
         ApplyDisplayColor();
         GuangdongMilTileVisual.Refresh(transform, tileId);
         RuleTileBadge.Apply(transform, tileId);
+        TileCornerLabel.Apply(transform, tileId);
+        DoraTileSheen.Apply(transform, tileId);
     }
 
     private void OnRectTransformDimensionsChange() {
         if (!useTableFace || tileImage == null || faceBackground == null) return;
         faceBackground.rectTransform.sizeDelta = ((RectTransform)transform).rect.size;
         TileFaceFit.FitTableArtwork(faceBackground.rectTransform, tileImage, tableBackground,
-            TileFaceResolver.TableImageScaleFor(tileId));
+            TileFaceResolver.TableImageScaleFor(tileId), tileId);
     }
 
     public void SetTileImageColor(Color color) {
@@ -117,6 +125,8 @@ public class StaticCard : MonoBehaviour, IPointerEnterHandler, IPointerExitHandl
             faceBackground.color = bodyColor * c;
         }
         if (tableBackground != null && tableBackground.enabled) tableBackground.color = c;
+        WashizuTile.ApplyHandVisual(transform, tileId, faceBackground, tileImage, tableBackground);
+        if (!useTableFace) DuocaiTileVisual.ApplyHandBack(tileId, faceBackground);
     }
 
     public void OnPointerEnter(PointerEventData eventData) {

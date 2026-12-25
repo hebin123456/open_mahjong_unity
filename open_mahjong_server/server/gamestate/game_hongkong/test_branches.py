@@ -13,6 +13,13 @@ from ...game_calculation.hongkong.models import PROFILES,TILES,FLOWERS,ORPHANS
 from ...game_calculation.hongkong.solver import parse_meld
 
 
+def stack_replacements(wall, draws, upper_first=True):
+    """Place scripted replacement draws in physical wall order."""
+    for index in reversed(range(len(draws))):
+        upper = (index % 2 == 0) == upper_first
+        wall.insert(len(wall) - int(upper and bool(wall)), draws[index])
+
+
 def table(profile=PROFILES[0], *, hands=None, melds=None, flowers=None, actor=0, tail=None, opening=False,detailed_config=None):
     """A legal partial table; unspecified seats/wall are filled from remaining copies."""
     hands,melds,flowers = hands or {},melds or {},flowers or {}
@@ -43,7 +50,8 @@ def table(profile=PROFILES[0], *, hands=None, melds=None, flowers=None, actor=0,
                     p.hand_tiles.append(t)
                     available[t]-=1
         assert len(p.hand_tiles)==expected,(i,p.hand_tiles,expected)
-    state.tiles_list = sorted(available.elements())+reserved
+    state.tiles_list = sorted(available.elements())
+    stack_replacements(state.tiles_list, reserved)
     state.opening_flow_interrupted = not opening
     state.opening_flower_stage = False
     state.current_player_index = actor
@@ -93,13 +101,23 @@ def test_each_claim_consumes_correct_tiles_priority_and_forbids_swap(action,own,
         assert not {'angang','jiagang'} & set(window['actions'][1])
 
 
-def test_pung_beats_chow_and_river_marker_is_carried_to_next_discard():
+@pytest.mark.parametrize(("submit_chow", "chow_bank"), [(True, 30), (False, 30), (False, 0)])
+def test_pung_beats_chow_and_river_marker_is_carried_to_next_discard(submit_chow, chow_bank):
     state,window=table(hands={0:[11,12,14,16,18,21,22,24,26,28,31,32,34,13],
                               1:[14,15,21,23,25,27,29,31,33,35,37,39,41],
                               2:[13,13,21,23,25,27,29,31,33,35,37,39,41]})
     state.player_list[0].pending_ready_marker=True
     window=act(state,window,**{'0':dict(action_type='cut',TileId=13)})
-    window=act(state,window,**{'1':'chi_right','2':'peng'})
+    async def claim():
+        state.player_list[1].remaining_time = chow_bank
+        if submit_chow:
+            await state.submit_action(1, "chi_right")
+        await state.submit_action(2, "peng")
+        return await asyncio.wait_for(state.wait_action(), 1)
+
+    state.apply_action_results(window, asyncio.run(claim()))
+    assert 13 not in state.player_list[1].passed_claim_tiles
+    assert_conservation(state)
     assert state.current_player_index==2
     assert not state.player_list[0].discard_tiles
     assert state.player_list[0].pending_ready_marker
@@ -247,7 +265,8 @@ def opening_flow(profile,initial_hands,*,tail=(),detailed_config=None):
         for i in range(4): wall.extend(hands[i][packet*4:packet*4+4])
     if count==13:
         wall.extend([hands[0][12],hands[1][12],hands[2][12],hands[3][12],hands[0][13]])
-    wall.extend(sorted(available.elements()));wall.extend(tail)
+    wall.extend(sorted(available.elements()))
+    stack_replacements(wall, list(reversed(tail)))
     state.start_game_recording();state.initialize_round(wall=wall);state.start_round_recording()
     window=state.open_action_window(state.opening_window())
     assert_conservation(state)

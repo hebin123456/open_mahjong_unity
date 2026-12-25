@@ -28,7 +28,7 @@ public partial class Game3DManager {
             left = Mathf.Min(left, -firstWidth * 0.5f);
             right = Mathf.Max(right, rowWidth - firstWidth * 0.5f);
         }
-        Vector3 origin = flower ? target.position : DiscardRowOrigin(target, RightDirection);
+        Vector3 origin = flower ? FlowerRowOrigin(target) : DiscardRowOrigin(target, RightDirection);
         Vector3 center = origin + RightDirection.normalized * ((left + right) * 0.5f)
             + BackDirection.normalized * ((rows - 1) * heightSpacing * 0.5f);
         GetTileSurface(out Vector3 planePoint, out Vector3 normal);
@@ -37,7 +37,7 @@ public partial class Game3DManager {
             out position, out rotation, out size);
     }
 
-    /// <summary>转移区沿整个中心盘的外沿描边；没有中心盘时预留两张牌宽、高的区域。</summary>
+    /// <summary>转移区沿整个中心盘的外沿描边；没有中心盘时预留三张牌及编号的区域。</summary>
     public bool TryGetTransferPlacementPreview(out Vector3 position, out Quaternion rotation, out Vector2 size) {
         position = Vector3.zero;
         rotation = Quaternion.identity;
@@ -51,7 +51,7 @@ public partial class Game3DManager {
                 centerPanel.TransformVector(Vector3.up * centerPanel.rect.height), point, normal,
                 out position, out rotation, out size);
         }
-        return TryGetPlacementRegion(point, RightDirection.normalized * (widthSpacing * 2f),
+        return TryGetPlacementRegion(point, RightDirection.normalized * (widthSpacing * 3.4f),
             BackDirection.normalized * (heightSpacing * 2f), point, normal,
             out position, out rotation, out size);
     }
@@ -72,9 +72,10 @@ public partial class Game3DManager {
         Vector3 centerOffset = TileBodyAt(Vector3.zero, rotation).MultiplyPoint3x4(tileBodyBounds.center);
         Vector3 candidate = point - Vector3.ProjectOnPlane(centerOffset, normal);
         position = TileSurfacePlacement.PlaceOnPlane(candidate, tileBodyBounds, TileBodyAt(candidate, rotation),
-            point, normal, tileSurfaceClearance);
+            point, normal, ScaledTileSurfaceClearance);
         float top = TileSurfacePlacement.MaximumProjection(tileBodyBounds, TileBodyAt(position, rotation), normal);
-        clickPosition = point + normal * (top - Vector3.Dot(point, normal) + 0.04f);
+        clickPosition = point + normal * (top - Vector3.Dot(point, normal)
+            + TableWorldScaleProfile.Length(0.04f));
         clickRotation = tabletop * Quaternion.Euler(90f, 0f, 0f);
         clickSize = new Vector2(widthSpacing, heightSpacing);
         return true;
@@ -107,7 +108,8 @@ public partial class Game3DManager {
         size = Vector2.zero;
         normal.Normalize();
         // 描边贴合场景平面，不能使用牌中心的高度；略微抬起避免与桌布闪烁。
-        position = center + normal * (Vector3.Dot(planePoint - center, normal) + Mathf.Max(0.04f, tileSurfaceClearance));
+        position = center + normal * (Vector3.Dot(planePoint - center, normal)
+            + Mathf.Max(TableWorldScaleProfile.Length(0.04f), ScaledTileSurfaceClearance));
         Vector3 right = Vector3.ProjectOnPlane(RightDirection, normal).normalized;
         if (right.sqrMagnitude < 0.001f) return false;
         Vector3 back = Vector3.Cross(normal, right);

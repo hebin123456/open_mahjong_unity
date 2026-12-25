@@ -3,6 +3,8 @@
 from collections import Counter
 from functools import lru_cache
 
+from ..standard_solver import standard_decompositions, standard_waiting_tiles
+
 NUMBERS = tuple(suit * 10 + rank for suit in (1, 2, 3) for rank in range(1, 10))
 WINDS = (41, 42, 43, 44)
 DRAGONS = (45, 46, 47)
@@ -60,12 +62,9 @@ def decompositions(hand, melds=()):
     if valid_tiles(hand, melds) is None:
         return ()
     result = []
-    for pair, count in Counter(hand).items():
-        if count >= 2:
-            rest = sorted(hand)
-            rest.remove(pair)
-            rest.remove(pair)
-            result.extend((pair, sets) for sets in _sets(tuple(rest)))
+    for pair, melds_part in standard_decompositions(hand):
+        sets = tuple(f"{'s' if kind else 'k'}{tile}" for kind, tile in melds_part)
+        result.append((pair, sets))
     return tuple(result)
 
 
@@ -82,11 +81,34 @@ def starting_pattern(tiles, sets, *, unstructured=False):
     return ("碰碰和", 1) if all_pungs else (None, 0)
 
 
+@lru_cache(maxsize=16384)
+def _waits_cached(hand, melds):
+    if len(hand) + 3 * len(melds) != 13 or len(melds) > 4:
+        return frozenset()
+    if any(type(tile) is not int or tile not in TILES for tile in hand):
+        return frozenset()
+    try:
+        exposed = [tile for code in melds for tile in meld_tiles(code)]
+    except (ValueError, TypeError):
+        return frozenset()
+    counts = Counter(hand)
+    counts.update(exposed)
+    if any(c > 4 for c in counts.values()):
+        return frozenset()
+    candidates = standard_waiting_tiles(hand, allow_fifth_copy=False)
+    if all(tile in HONORS for tile in counts):
+        candidates.update(HONORS)
+    return frozenset(
+        tile for tile in candidates
+        if counts[tile] < 4 and score(list(hand) + [tile], melds, self_draw=True)
+    )
+
+
 def waits(hand, melds=()):
     """只返回具备起和番的听牌；1花牌保留为仅自摸候选。"""
     if len(hand) + 3 * len(melds) != 13:
         return set()
-    return {tile for tile in TILES if score(list(hand) + [tile], melds, self_draw=True)}
+    return set(_waits_cached(tuple(sorted(hand)), tuple(melds)))
 
 
 def melds_allow_starting_pattern(melds):
@@ -119,7 +141,7 @@ def score(hand, melds=(), flowers=(), *, self_draw=False, replacement=False,
         # 乱风向不要求四面子一将；即使全为对子也按乱风向，不开放七对番。
         decomposed.append((None, None))
     extras = []
-    if len(melds) == 4 and all(code[0] != "G" for code in melds):
+    if len(melds) == 4:
         extras.append("大吊车")
     if self_draw and replacement:
         extras.append("杠头开花")
@@ -153,9 +175,9 @@ def payments(winner, points, *, discarder=None, partners=(), rob_kong=False):
     charges = {index: points for index in range(4) if index != winner} if discarder is None else {
         discarder: points * (3 if rob_kong else 1)
     }
-    # 抢杠时每个承包家另付三份；杠者兼承包家则共付六份。
-    contract_shares = 3 if rob_kong else (2 if discarder is None else 1)
     for partner in partners:
+        # 杠者兼包牌者追加三份；其他包牌者只追加一份。
+        contract_shares = 3 if rob_kong and partner == discarder else (2 if discarder is None else 1)
         charges[partner] = charges.get(partner, 0) + points * contract_shares
     result = {index: 0 for index in range(4)}
     for payer, charge in charges.items():

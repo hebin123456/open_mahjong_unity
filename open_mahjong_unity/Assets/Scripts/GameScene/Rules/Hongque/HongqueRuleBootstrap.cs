@@ -8,18 +8,33 @@ using UnityEngine;
 internal static class HongqueRuleBootstrap {
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void Register() {
+        RuleNameDictionary.WholeName[HongqueWScoring.SubRule] = "虹雀 W";
+        RuleNameDictionary.ShortName[HongqueWScoring.SubRule] = "虹雀 W";
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateHongqueReplayModule(),
+            CreateSettlementCodec = () => new HongqueRecordSettlementCodec(),
+            BuildRoom = HongqueRoomBuilder.Build,
             RuleId = HongqueGameState.RuleId,
             DefaultSubRule = "hongque/v1.6",
             DisplayName = "虹雀",
             LobbyOrder = 8,
             LobbySubRules = HongqueLobby.SubRules,
+            LobbyHasDetailedConfig = true,
+            RulebookPath = (sub, config) => sub == HongqueWScoring.SubRule ? "/rulebook/hongque?sub_rule=hongque%2Fw-v1.0" : "/rulebook/hongque",
             CreateRoomDefaults = HongqueLobby.Defaults(),
             HepaiWayOptions = new[] { "允许多家和牌", "头跳" },
-            JiagangExtendsLastMeld = true,
+            RecordKongHasMeldIndex = true,
             GameStateFactory = () => new HongqueGameState(),
             VerticalMelds = true,
+            RonWinTileTravelsFromRiver = true,
+            MeldSpacingEnabled = true,
             TipsProvidedByGameState = true,
+            Tingpai = HongqueRecordTips.Waiting,
+            DescribeWaitingTile = HongqueRecordTips.Describe,
+            RecordTipsHand = HongqueRecordTips.HandBeforeDraw,
+            RecordVisibleMeldTiles = HongqueRecordTips.VisibleMeldTiles,
+            TileCopies = _ => HongqueWTips.IsActive ? 2 : 1,
+            RecordDangerUsesWaitHint = true,
             FanNameText = HongqueFanText.FanName,
             FanValueText = HongqueFanText.FanValue,
             RoundName = HongqueFanText.RoundName,

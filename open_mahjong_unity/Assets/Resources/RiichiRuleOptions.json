@@ -2,6 +2,50 @@
   "version": 1,
   "options": [
     {
+      "section": "和牌门槛",
+      "key": "minimum_win_score",
+      "label": "起和线",
+      "default": 0,
+      "values": [
+        0,
+        2000,
+        4000,
+        6000,
+        8000,
+        12000,
+        16000,
+        24000,
+        32000
+      ],
+      "choices": [
+        "不限",
+        "2000（闲家标准）",
+        "4000（闲家标准）",
+        "6000（闲家标准）",
+        "满贯",
+        "跳满",
+        "倍满",
+        "三倍满",
+        "役满"
+      ],
+      "help": "先满足起和番（只计实际役，不含宝牌），再检查包含表宝牌、赤宝牌及拔北宝牌的牌值。里宝牌和杠里宝牌仅在和牌结算时计入。统一按闲家荣和等值计算，不含本场、立直棒及浪涌倍率；庄闲、荣和、自摸和三麻使用同一门槛。满贯及以上按实际计分档位判断，遵循切上满贯与累计役满设置。"
+    },
+    {
+      "section": "和牌门槛",
+      "key": "show_teammate_hand",
+      "label": "可视队友暗牌",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "仅适用于鹫巢双打。开启后，在桌面显示队友不透明手牌的牌面；3D牌体保持不透明，敌方暗牌仍隐藏。"
+    },
+    {
       "section": "役种与宝牌",
       "key": "open_tanyao",
       "label": "食断",
@@ -183,7 +227,7 @@
         "打牌后",
         "立即"
       ],
-      "help": "后翻时，在本次打牌或下一次成功开杠前翻开；暗杠始终立即翻。"
+      "help": "后翻时，在本次弃牌后，或再次宣告杠牌、拔北前翻开上一杠的指示牌。暗杠补牌后立即翻开本次的指示牌。"
     },
     {
       "section": "立直与流局",
@@ -224,13 +268,15 @@
       "default": 4,
       "values": [
         1,
+        3,
         4
       ],
       "choices": [
         "至少1张",
-        "至少4张"
+        "至少3张（三麻一巡）",
+        "至少4张（四麻一巡）"
       ],
-      "help": "声明立直后是否必须还有自己的摸牌机会；摸到海底牌后均不可立直。"
+      "help": "声明立直后是否必须还有自己的摸牌机会；三人预设至少3张，四人网麻预设至少4张。摸到海底牌后均不可立直。"
     },
     {
       "section": "立直与流局",
@@ -243,9 +289,9 @@
       ],
       "choices": [
         "下次摸牌",
-        "下次打牌"
+        "下次摸牌后打牌"
       ],
-      "help": "放过和牌后的临时振听解除时机；立直振听不解除。"
+      "help": "放过和牌后的临时振听解除时机。吃碰后未摸牌就打牌不解除；立直振听本局内不解除。"
     },
     {
       "section": "立直与流局",
@@ -339,18 +385,52 @@
     },
     {
       "section": "立直与流局",
+      "key": "tenpai_owned_tiles",
+      "label": "形式听牌耗尽判定",
+      "default": "concealed",
+      "values": [
+        "concealed",
+        "all"
+      ],
+      "choices": [
+        "仅暗手四张不听",
+        "自家手牌与副露合计四张不听"
+      ],
+      "help": "仅暗手：暗手已有四张的牌不能作为听张，副露不计入耗尽判定（天凤、雀魂）。全部自家牌：手牌与副露合计已有四张也不能作为听张（M联赛）。他家手牌、牌河和宝牌指示牌不影响形式听牌。"
+    },
+    {
+      "section": "立直与流局",
       "key": "noten_penalty",
       "label": "不听罚符",
       "default": 3000,
       "values": [
         0,
-        3000
+        2000,
+        3000,
+        "fixed_gap_2000"
       ],
       "choices": [
         "无",
-        "场上3000点"
+        "场上2000点（三麻默认）",
+        "场上3000点（四麻默认）",
+        "固定分差2000点（MIL四麻）"
       ],
-      "help": "一至三家听牌时，不听者均摊支付给听牌者。"
+      "help": "场上总额模式：听牌者均分总额，不听者均摊支付。三麻默认2000点，四麻默认3000点。MIL四麻固定分差2000点：一听+1500／三家各-500，二听各+1000／二家各-1000，三听各+500／一家-1500。全听或全不听不支付。"
+    },
+    {
+      "section": "终局与顺位",
+      "key": "honba_enabled",
+      "label": "本场",
+      "default": true,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "无本场",
+        "有本场"
+      ],
+      "help": "开启时，连庄或荒牌流局累计本场；每本场自摸各家多付100点，荣和四麻多付300点、三麻多付200点。关闭时不累计本场，也不增加和牌或包牌支付；立直供托仍正常结算。"
     },
     {
       "section": "终局与顺位",
@@ -380,7 +460,7 @@
         "关",
         "开"
       ],
-      "help": "预定末局或延长局庄家第一且达到终局目标分时，庄家和牌自动结束。"
+      "help": "普通日麻：预定末局或延长局庄家第一且达到终局目标分时，庄家和牌自动结束。鹫巢双打：末局庄家和牌后全场单独第一时，由庄家选择结束或继续连庄，不要求目标分。"
     },
     {
       "section": "终局与顺位",
@@ -644,6 +724,160 @@
         "开启"
       ],
       "help": "仅三人日麻生效。开启时拔北补牌自摸计岭上开花；关闭时只按普通自摸计役。拔北始终中断一发、地和、双立直和九种九牌。"
+    },
+    {
+      "section": "古役",
+      "key": "local_riichi_discard_ron",
+      "label": "燕返",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "荣和另一家宣告立直时的宣言弃牌，计1番。"
+    },
+    {
+      "section": "古役",
+      "key": "local_post_kan_discard_ron",
+      "label": "杠振",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "荣和开杠后杠家打出的第一张弃牌，计1番。暗杠、加杠只触发古役，不触发大明杠岭上包付。"
+    },
+    {
+      "section": "古役",
+      "key": "local_four_open_melds",
+      "label": "十二落抬",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "四组副露后以单骑听牌和牌，计1番。"
+    },
+    {
+      "section": "古役",
+      "key": "local_three_consecutive_triplets",
+      "label": "三连刻",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "同一门的三个连续数牌刻子或杠子，计2番。"
+    },
+    {
+      "section": "古役",
+      "key": "local_five_tile_groups",
+      "label": "五门齐",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "牌型同时包含万子、筒子、索子、风牌和三元牌，计2番。"
+    },
+    {
+      "section": "古役",
+      "key": "local_three_identical_sequences",
+      "label": "一色三同顺",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "同一门同一数字的三组顺子，门清3番、食下2番；不与由同组三顺产生的一杯口重复计番。"
+    },
+    {
+      "section": "古役",
+      "key": "local_daisharin",
+      "label": "大车轮",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "门清筒子二至八各两张的七对子，计单倍役满。"
+    },
+    {
+      "section": "责任支付与错和",
+      "key": "pao_daiminkan_rinshan",
+      "label": "大明杠岭上包付",
+      "default": false,
+      "values": [
+        false,
+        true
+      ],
+      "choices": [
+        "关",
+        "开"
+      ],
+      "help": "大明杠后，杠家立即岭上自摸时，由提供大明杠牌的玩家承担本次自摸分担；本场只支付一次。"
+    },
+    {
+      "section": "青天井设置",
+      "key": "aotenjou_yakuman_mode",
+      "label": "青天井役满处理",
+      "default": "compound",
+      "values": [
+        "compound",
+        "yakuman_only",
+        "fixed_limit"
+      ],
+      "choices": [
+        "复合普通役与宝牌",
+        "仅役满按公式计分",
+        "役满固定点数"
+      ],
+      "help": "仅适用于青天井立直。复合普通役与宝牌（KONAMI/东方幻想麻雀标准）：役满按13番（双倍26番）计并可与非下位普通役及宝牌复合；仅役满按公式计分：不叠加普通役与宝牌；役满固定点数：闲家1000万/庄家1500万点乘以倍数。"
+    },
+    {
+      "section": "青天井设置",
+      "key": "aotenjou_kokushi_fu",
+      "label": "国士无双符数",
+      "default": "standard",
+      "values": [
+        "standard",
+        "fixed_30",
+        "fixed_25"
+      ],
+      "choices": [
+        "自摸30符/荣和40符",
+        "固定30符",
+        "固定25符"
+      ],
+      "help": "仅适用于青天井立直。决定国士无双在青天井公式中使用的符数。"
     }
   ],
   "presets": [
@@ -702,7 +936,21 @@
         "chombo_penalty": "fixed_9000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       }
     },
     {
@@ -760,7 +1008,21 @@
         "chombo_penalty": "fixed_9000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       }
     },
     {
@@ -818,7 +1080,21 @@
         "chombo_penalty": "penalty_20000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       }
     },
     {
@@ -876,7 +1152,21 @@
         "chombo_penalty": "penalty_20000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "all",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       }
     },
     {
@@ -909,7 +1199,7 @@
         "kan_dora_timing": "after_discard",
         "kokushi_ankan_ron": false,
         "riichi_kan_rule": "wait",
-        "riichi_min_live_tiles": 4,
+        "riichi_min_live_tiles": 3,
         "furiten_clear": "discard",
         "kyuushu_abort": true,
         "four_winds_abort": false,
@@ -917,7 +1207,7 @@
         "four_kan_abort": true,
         "nagashi_mangan": true,
         "nagashi_allow_calls": true,
-        "noten_penalty": 3000,
+        "noten_penalty": 2000,
         "tenpai_renchan": true,
         "agari_yame": true,
         "tenpai_yame": true,
@@ -934,7 +1224,21 @@
         "chombo_penalty": "fixed_9000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       },
       "sub_rule": "riichi/sanma"
     },
@@ -968,7 +1272,7 @@
         "kan_dora_timing": "after_discard",
         "kokushi_ankan_ron": true,
         "riichi_kan_rule": "wait",
-        "riichi_min_live_tiles": 4,
+        "riichi_min_live_tiles": 3,
         "furiten_clear": "draw",
         "kyuushu_abort": true,
         "four_winds_abort": false,
@@ -976,7 +1280,7 @@
         "four_kan_abort": true,
         "nagashi_mangan": true,
         "nagashi_allow_calls": true,
-        "noten_penalty": 3000,
+        "noten_penalty": 2000,
         "tenpai_renchan": true,
         "agari_yame": true,
         "tenpai_yame": true,
@@ -993,9 +1297,313 @@
         "chombo_penalty": "fixed_9000",
         "sanma_tsumo": "loss",
         "nuki_ron": "all",
-        "nuki_rinshan": true
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
       },
       "sub_rule": "riichi/sanma"
+    },
+    {
+      "id": "formula",
+      "label": "雀庄公式战",
+      "source": "https://github.com/lietxia/mj.000.mk/blob/main/rate.md",
+      "room": {
+        "game_round": 2,
+        "starting_score": 25000,
+        "red_dora": true,
+        "allow_kuikae": false,
+        "open_xiru": true,
+        "open_tobi": true,
+        "hepai_way": "multi_ron",
+        "hepai_limit": 1,
+        "open_cuohe": false
+      },
+      "values": {
+        "minimum_win_score": 0,
+        "open_tanyao": true,
+        "ippatsu": true,
+        "ura_dora": true,
+        "kan_dora": true,
+        "kan_ura_dora": true,
+        "double_yakuman": false,
+        "multiple_yakuman": true,
+        "kiriage_mangan": false,
+        "kazoe_limit": "yakuman",
+        "yakuman_limit": 6,
+        "double_wind_pair_fu": 4,
+        "kan_dora_timing": "after_discard",
+        "kokushi_ankan_ron": false,
+        "riichi_kan_rule": "wait",
+        "riichi_min_live_tiles": 4,
+        "furiten_clear": "discard",
+        "kyuushu_abort": true,
+        "four_winds_abort": true,
+        "four_riichi_abort": true,
+        "four_kan_abort": true,
+        "nagashi_mangan": true,
+        "nagashi_allow_calls": true,
+        "tenpai_owned_tiles": "concealed",
+        "noten_penalty": 3000,
+        "tenpai_renchan": true,
+        "agari_yame": true,
+        "tenpai_yame": true,
+        "target_score": 0,
+        "extension_rounds": 4,
+        "return_score": 0,
+        "rank_points": "none",
+        "tie_break": "initial",
+        "end_deposits": "winner",
+        "pao": true,
+        "pao_suukantsu": false,
+        "pao_scope": "liable",
+        "pao_honba": "liable",
+        "chombo_penalty": "fixed_9000",
+        "sanma_tsumo": "loss",
+        "nuki_ron": "all",
+        "nuki_rinshan": true,
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
+      }
+    },
+    {
+      "id": "mil",
+      "label": "MIL规",
+      "source": "国际麻将联盟（MIL）《立直麻将（RCR）竞赛规则》，正文2023年试行，第一章；用户提供PDF",
+      "room": {
+        "game_round": 2,
+        "starting_score": 30000,
+        "red_dora": false,
+        "allow_kuikae": false,
+        "open_xiru": false,
+        "open_tobi": false,
+        "hepai_way": "head_bump",
+        "hepai_limit": 1,
+        "open_cuohe": false
+      },
+      "values": {
+        "open_tanyao": true,
+        "ippatsu": true,
+        "ura_dora": true,
+        "kan_dora": true,
+        "kan_ura_dora": true,
+        "double_yakuman": false,
+        "multiple_yakuman": false,
+        "kiriage_mangan": false,
+        "kazoe_limit": "sanbaiman",
+        "yakuman_limit": 1,
+        "double_wind_pair_fu": 4,
+        "kan_dora_timing": "immediate",
+        "kokushi_ankan_ron": false,
+        "riichi_kan_rule": "wait",
+        "riichi_min_live_tiles": 1,
+        "furiten_clear": "discard",
+        "kyuushu_abort": false,
+        "four_winds_abort": false,
+        "four_riichi_abort": false,
+        "four_kan_abort": false,
+        "nagashi_mangan": false,
+        "nagashi_allow_calls": true,
+        "noten_penalty": "fixed_gap_2000",
+        "tenpai_renchan": true,
+        "agari_yame": false,
+        "tenpai_yame": false,
+        "target_score": 0,
+        "extension_rounds": 4,
+        "return_score": 30000,
+        "rank_points": "5_15",
+        "tie_break": "shared",
+        "end_deposits": "discard",
+        "pao": true,
+        "pao_suukantsu": false,
+        "pao_scope": "liable",
+        "pao_honba": "liable",
+        "chombo_penalty": "penalty_20000",
+        "sanma_tsumo": "loss",
+        "nuki_ron": "all",
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": false,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
+      }
+    },
+    {
+      "id": "aotenjou_konami",
+      "label": "KONAMI规",
+      "sub_rule": "riichi/aotenjou",
+      "source": "KONAMI《麻雀格斗俱乐部》青天井标准：12万点起步、开启击飞、役满13番可复合",
+      "room": {
+        "game_round": 2,
+        "starting_score": 120000,
+        "red_dora": true,
+        "allow_kuikae": false,
+        "open_xiru": true,
+        "open_tobi": true,
+        "hepai_way": "multi_ron",
+        "hepai_limit": 1,
+        "open_cuohe": false
+      },
+      "values": {
+        "open_tanyao": true,
+        "ippatsu": true,
+        "ura_dora": true,
+        "kan_dora": true,
+        "kan_ura_dora": true,
+        "double_yakuman": false,
+        "multiple_yakuman": true,
+        "kiriage_mangan": false,
+        "kazoe_limit": "yakuman",
+        "yakuman_limit": 6,
+        "double_wind_pair_fu": 4,
+        "kan_dora_timing": "after_discard",
+        "kokushi_ankan_ron": false,
+        "riichi_kan_rule": "wait",
+        "riichi_min_live_tiles": 4,
+        "furiten_clear": "discard",
+        "kyuushu_abort": true,
+        "four_winds_abort": true,
+        "four_riichi_abort": true,
+        "four_kan_abort": true,
+        "nagashi_mangan": true,
+        "nagashi_allow_calls": true,
+        "noten_penalty": 3000,
+        "tenpai_renchan": true,
+        "agari_yame": true,
+        "tenpai_yame": true,
+        "target_score": 0,
+        "extension_rounds": 4,
+        "return_score": 0,
+        "rank_points": "none",
+        "tie_break": "initial",
+        "end_deposits": "winner",
+        "pao": true,
+        "pao_suukantsu": false,
+        "pao_scope": "all",
+        "pao_honba": "liable",
+        "chombo_penalty": "fixed_9000",
+        "sanma_tsumo": "loss",
+        "nuki_ron": "all",
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
+      }
+    },
+    {
+      "id": "aotenjou_touhou",
+      "label": "东方幻想麻雀规",
+      "sub_rule": "riichi/aotenjou",
+      "source": "《东方幻想麻雀》天界青天井标准：500万点起步、关闭击飞、役满13番可复合且支持双倍役满",
+      "room": {
+        "game_round": 2,
+        "starting_score": 5000000,
+        "red_dora": true,
+        "allow_kuikae": false,
+        "open_xiru": false,
+        "open_tobi": false,
+        "hepai_way": "multi_ron",
+        "hepai_limit": 1,
+        "open_cuohe": false
+      },
+      "values": {
+        "open_tanyao": true,
+        "ippatsu": true,
+        "ura_dora": true,
+        "kan_dora": true,
+        "kan_ura_dora": true,
+        "double_yakuman": true,
+        "multiple_yakuman": true,
+        "kiriage_mangan": false,
+        "kazoe_limit": "yakuman",
+        "yakuman_limit": 6,
+        "double_wind_pair_fu": 4,
+        "kan_dora_timing": "after_discard",
+        "kokushi_ankan_ron": false,
+        "riichi_kan_rule": "wait",
+        "riichi_min_live_tiles": 4,
+        "furiten_clear": "discard",
+        "kyuushu_abort": true,
+        "four_winds_abort": true,
+        "four_riichi_abort": true,
+        "four_kan_abort": true,
+        "nagashi_mangan": true,
+        "nagashi_allow_calls": true,
+        "noten_penalty": 3000,
+        "tenpai_renchan": true,
+        "agari_yame": true,
+        "tenpai_yame": true,
+        "target_score": 0,
+        "extension_rounds": 4,
+        "return_score": 0,
+        "rank_points": "none",
+        "tie_break": "initial",
+        "end_deposits": "winner",
+        "pao": true,
+        "pao_suukantsu": false,
+        "pao_scope": "all",
+        "pao_honba": "liable",
+        "chombo_penalty": "fixed_9000",
+        "sanma_tsumo": "loss",
+        "nuki_ron": "all",
+        "nuki_rinshan": true,
+        "minimum_win_score": 0,
+        "tenpai_owned_tiles": "concealed",
+        "show_teammate_hand": false,
+        "honba_enabled": true,
+        "local_riichi_discard_ron": false,
+        "local_post_kan_discard_ron": false,
+        "local_four_open_melds": false,
+        "local_three_consecutive_triplets": false,
+        "local_five_tile_groups": false,
+        "local_three_identical_sequences": false,
+        "local_daisharin": false,
+        "pao_daiminkan_rinshan": false,
+        "aotenjou_yakuman_mode": "compound",
+        "aotenjou_kokushi_fu": "standard"
+      }
     }
   ]
 }

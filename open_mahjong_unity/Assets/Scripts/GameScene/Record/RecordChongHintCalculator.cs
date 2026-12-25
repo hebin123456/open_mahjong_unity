@@ -6,6 +6,17 @@ using UnityEngine;
 /// 牌谱铳牌/自摸提示：听牌计算、放铳危险牌、下一摸预测。
 /// </summary>
 public static class RecordChongHintCalculator {
+  private static Dictionary<GameRecordManager.RecordPlayer, HashSet<int>> _stepRonWaitsCache;
+
+  /// <summary>开启单步牌谱铳牌提示缓存，避免同一回放步内对每名玩家重复计算 4 次。</summary>
+  public static void BeginStepCache() {
+    _stepRonWaitsCache = new Dictionary<GameRecordManager.RecordPlayer, HashSet<int>>(4);
+  }
+
+  public static void EndStepCache() {
+    _stepRonWaitsCache = null;
+  }
+
   /// <summary>合并所有未退场玩家的普通点和待牌（用于牌山铳牌标红）。</summary>
   public static HashSet<int> ComputeDangerTiles(
     Dictionary<string, GameRecordManager.RecordPlayer> players,
@@ -17,7 +28,7 @@ public static class RecordChongHintCalculator {
     if (players == null || string.IsNullOrEmpty(roomRule)) return danger;
 
     foreach (var kv in players) {
-      if (kv.Value == null || kv.Value.isHu) continue;
+      if (kv.Value == null || kv.Value.isHu || kv.Value.IsPeida) continue;
       foreach (int tileId in ComputeRonWaitingTilesForPlayer(kv.Value, roomRule, detailedConfig, subRule, tipsContext)) {
         danger.Add(tileId);
       }
@@ -42,7 +53,7 @@ public static class RecordChongHintCalculator {
 
     foreach (var kv in players) {
       if (kv.Key == handOwnerPosition) continue;
-      if (kv.Value == null || kv.Value.isHu) continue;
+      if (kv.Value == null || kv.Value.isHu || kv.Value.IsPeida) continue;
       foreach (int tileId in ComputeRonWaitingTilesForPlayer(kv.Value, roomRule, detailedConfig, subRule, tipsContext)) {
         danger.Add(tileId);
       }
@@ -54,9 +65,15 @@ public static class RecordChongHintCalculator {
     GameRecordManager.RecordPlayer player, string roomRule,
     IDictionary<string, object> detailedConfig, string subRule,
     Func<GameRecordManager.RecordPlayer, RecordTipsContext> tipsContext) {
+    if (_stepRonWaitsCache != null && player != null && _stepRonWaitsCache.TryGetValue(player, out var cached)) {
+      return cached;
+    }
     var waiting = ComputeWaitingTilesForPlayer(player, roomRule, detailedConfig, subRule);
     RuleManifest manifest = RuleRegistry.Resolve(roomRule, subRule);
-    if (waiting.Count == 0 || manifest?.RecordDangerUsesWaitHint != true) return waiting;
+    if (waiting.Count == 0 || manifest?.RecordDangerUsesWaitHint != true) {
+      if (_stepRonWaitsCache != null && player != null) _stepRonWaitsCache[player] = waiting;
+      return waiting;
+    }
 
     RecordTipsContext ctx = tipsContext?.Invoke(player) ?? new RecordTipsContext {
       RoomRule = roomRule, SubRule = subRule ?? manifest.DefaultSubRule,
@@ -72,12 +89,13 @@ public static class RecordChongHintCalculator {
     };
     var result = new HashSet<int>();
     foreach (WaitHintQuery query in RecordWaitHintCalculator.BuildQueries(
-      ctx, NormalizeHandForTingpai(player.tileList), new List<int>(waiting))) {
+      ctx, NormalizeHandForTingpai(player, roomRule, subRule), new List<int>(waiting))) {
       if ((manifest.RecordDangerQualification?.Invoke(query) ?? true)
-          && RuleTips.DescribeWaitingTile(manifest, query)?.Kind == WaitTileHint.KindRon) {
+          && RuleTips.DescribeWaitingTile(manifest, query)?.CanRon == true) {
         result.Add(TileIdOrder.Normalize(query.HepaiTile));
       }
     }
+    if (_stepRonWaitsCache != null && player != null) _stepRonWaitsCache[player] = result;
     return result;
   }
 
@@ -87,7 +105,7 @@ public static class RecordChongHintCalculator {
     IDictionary<string, object> detailedConfig = null, string subRule = null) {
     if (player == null) return new HashSet<int>();
 
-    List<int> handForCheck = NormalizeHandForTingpai(player.tileList);
+    List<int> handForCheck = NormalizeHandForTingpai(player, roomRule, subRule);
     if (handForCheck == null) return new HashSet<int>();
 
     List<string> combinations = player.combinationTiles ?? new List<string>();
@@ -95,17 +113,27 @@ public static class RecordChongHintCalculator {
       Hand = handForCheck,
       PlayerIndex = player.playerIndex,
       Melds = combinations,
+      MeldMasks = player.combinationMasks,
       DetailedConfig = detailedConfig as Dictionary<string, object>
         ?? (detailedConfig != null ? new Dictionary<string, object>(detailedConfig) : null),
       ExcludedSuit = player.dingqueSuit,
       RecordPlayerIndex = player.playerIndex,
     });
 
+    if (roomRule == "duocai" || subRule?.StartsWith("duocai/") == true) return waitingTiles;
     var normalized = new HashSet<int>();
     foreach (int tileId in waitingTiles) {
       normalized.Add(TileIdOrder.Normalize(tileId));
     }
     return normalized;
+  }
+
+  public static List<int> NormalizeHandForTingpai(
+    GameRecordManager.RecordPlayer player, string roomRule, string subRule = null) {
+    if (player == null) return null;
+    var manifest = RuleRegistry.Resolve(roomRule, subRule);
+    return manifest?.RecordTipsHand != null ? manifest.RecordTipsHand(player)
+      : NormalizeHandForTingpai(player.tileList);
   }
 
   /// <summary>
@@ -126,87 +154,11 @@ public static class RecordChongHintCalculator {
     return null;
   }
 
-  private const int MoqieZimoDrawInterval = 4;
-  private const int MoqieZimoDrawPredictionCount = 6;
-
-  /// <summary>
-  /// 摸切假设下的自摸预测：从牌山头部下一张起算，间隔 4 张标蓝（不模拟补花/鸣牌）。
-  /// 锚点为当前操作玩家；出牌后 current 已切到下家，此时仍按出牌者计（lastDiscard）。
-  /// 例：下家摸牌/出牌时 offset=3，标 2、6、10、14、18、22（相对 front 的下一张）。
-  /// </summary>
-  public static void ComputeMoqieZimoDrawOriginalIndices(
-    GameRecordManager mgr,
-    ICollection<int> outIndices) {
+  /// <summary>摸切预测使用当前规则的有效座位、实际剩余牌序及保留牌尾；不预演未来鸣牌或补花。</summary>
+  public static void ComputeMoqieZimoDrawOriginalIndices(GameRecordManager mgr, ICollection<int> outIndices) {
     outIndices?.Clear();
     if (mgr == null || outIndices == null) return;
-    if (mgr.TryGetDuplicateDrawIndices(outIndices, MoqieZimoDrawPredictionCount)) return;
-
-    int wallCount = mgr.OriginalWallTileCountForChongHint;
-    if (wallCount <= 0) return;
-
-    int selfIndex = mgr.selectedPlayerIndex;
-    int anchorIndex = mgr.currentPlayerIndex;
-    if (mgr.IsWaitingForDrawAfterCutForChongHint && mgr.LastDiscardPlayerIndexForChongHint >= 0) {
-      anchorIndex = mgr.LastDiscardPlayerIndexForChongHint;
-    }
-    int offset = (selfIndex - anchorIndex + MoqieZimoDrawInterval) % MoqieZimoDrawInterval;
-
-    int front = mgr.ConsumedFromFrontForChongHint;
-    for (int n = 0; n < MoqieZimoDrawPredictionCount; n++) {
-      int originalIndex = front + offset + n * MoqieZimoDrawInterval - 1;
-      if (originalIndex < 0) continue;
-      if (originalIndex >= wallCount) break;
-      if (originalIndex < front) continue;
-      if (mgr.IsOriginalWallIndexBackConsumed(originalIndex)) continue;
-      if (!mgr.IsOriginalWallIndexNormalDrawable(originalIndex)) break;
-      outIndices.Add(originalIndex);
-    }
-  }
-
-  public static bool IsRiichiDeadWallBlockingZimo(
-    string roomRule,
-    int originalIndex,
-    int wallTileCount,
-    IReadOnlyCollection<int> consumedBackIndices,
-    int revealedKanDoraCount,
-    int rinshanCount) {
-    if (RuleRegistry.Resolve(roomRule, roomRule)?.RecordTracksRiichiField != true || wallTileCount <= 0) return false;
-    return BuildRiichiDeadWallBlockingIndices(
-      wallTileCount, consumedBackIndices, revealedKanDoraCount, rinshanCount).Contains(originalIndex);
-  }
-
-  /// <summary>
-  /// 日麻王牌区：从牌山末尾向前取 14 张，跳过已翻开的杠宝牌指示牌位（与服务端 _reveal_kan_dora 布局一致）。
-  /// </summary>
-  public static HashSet<int> BuildRiichiDeadWallBlockingIndices(
-    int wallTileCount,
-    IReadOnlyCollection<int> consumedBackIndices,
-    int revealedKanDoraCount,
-    int rinshanCount) {
-    var blocking = new HashSet<int>();
-    if (wallTileCount <= 0) return blocking;
-
-    int need = 14;
-    for (int i = wallTileCount - 1; i >= 0 && need > 0; i--) {
-      if (IsRevealedKanDoraIndicatorIndex(i, wallTileCount, revealedKanDoraCount, rinshanCount)) {
-        continue;
-      }
-      blocking.Add(i);
-      need--;
-    }
-    return blocking;
-  }
-
-  private static bool IsRevealedKanDoraIndicatorIndex(
-    int originalIndex,
-    int wallTileCount,
-    int revealedKanDoraCount,
-    int rinshanCount) {
-    for (int k = 1; k <= revealedKanDoraCount; k++) {
-      int kanIdx = wallTileCount - (6 + 2 * k) + rinshanCount;
-      if (kanIdx == originalIndex) return true;
-    }
-    return false;
+    mgr.ComputeRecordDrawForecast(outIndices, 6);
   }
 
   public static void TryInferRecordDingqueSuit(GameRecordManager.RecordPlayer player) {

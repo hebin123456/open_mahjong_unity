@@ -26,7 +26,7 @@ public sealed class SettlementEnvelope {
     /// <summary>本次分变 {player_index: delta}；服务端未给时由呈现层按 ScoresAfter 与镜像推算。</summary>
     public Dictionary<int, int> ScoreChanges;
     /// <summary>和牌分值（番 / 点 / 台，按族解释）。</summary>
-    public int HuScore;
+    public double HuScore;
     /// <summary>番种 key 列表（文案表按族翻译）。</summary>
     public string[] FanLabels;
     /// <summary>底 / 副（古典、虹雀）。</summary>
@@ -40,6 +40,7 @@ public sealed class SettlementEnvelope {
     public int[][] WinnerMelds;
     /// <summary>长沙扎鸟指示牌（翻开牌山头，不进手牌）。其它规则为 null。</summary>
     public int[] BirdTiles;
+    public int PublicBaoTile;
     public int WinTile;
     public bool MultiRon;
     /// <summary>多家同时和：{player_index: hand}，逐家亮牌。</summary>
@@ -52,6 +53,7 @@ public sealed class SettlementEnvelope {
     public bool SkipHandReveal;
     /// <summary>Optional family presentation after the winning tile is moved, before the result panel.</summary>
     public System.Action AfterHandReveal;
+    public bool HoldAfterHandReveal;
     /// <summary>荣和张是否回收进河（服务端未给时由呈现层按 defer/multi_ron 推断）。</summary>
     public bool? RecycleDiscard;
     public int? RonDiscarderIndex;
@@ -65,6 +67,8 @@ public sealed class SettlementEnvelope {
     public bool FinalPanel => NextStatus != "round_continue";
 
     // ---- 流局子步骤（川麻 reveal_hu / settle_hu / chajiao / cha_refund / final）----
+    public bool SichuanGroupedEndgame;
+    public SichuanBoardSettlementInfo SichuanSettlement;
     public string LiujuStep;
     public Dictionary<int, string> LiujuStatus;
     public Dictionary<int, int[]> LiujuHands;
@@ -85,7 +89,7 @@ public sealed class SettlementEnvelope {
 public sealed class SettlementTotalQuery {
     /// <summary>room_rule 或 sub_rule。</summary>
     public string Rule;
-    public int HuScore;
+    public double HuScore;
     public string[] HuFan;
     public int? BaseFu;
     /// <summary>族专有扩展（RiichiEndResultExtras …），与 <see cref="SettlementEnvelope.Extras"/> 同物。</summary>
@@ -108,6 +112,10 @@ public sealed class SettlementTotalQuery {
 /// 结算面板"总计"一栏的最终文案。由族（或过渡期的默认构造器）从信封算好，面板只负责摆字。
 /// </summary>
 public sealed class SettlementTotalDisplay {
+    public enum LayoutKind { FanFuScore, FuFanScore, Breakdown }
+
+    /// <summary>统一布局的列序/明细样式；日麻默认番、符、点，古典/红雀保留副/底在番之前。</summary>
+    public LayoutKind Layout;
     /// <summary>番/翻/台一栏；null 表示隐藏该栏（台湾）。</summary>
     public string FanText;
     /// <summary>副/符/底一栏；null 表示隐藏。</summary>

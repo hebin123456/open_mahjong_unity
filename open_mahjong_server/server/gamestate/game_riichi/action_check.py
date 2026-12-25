@@ -3,10 +3,12 @@
 动作优先级与 Classical 基本一致，仅新增 riichi 声明。
 """
 from typing import Dict, List
+from ...game_calculation.riichi import kansai
 import logging
 
 from ..public.logic_common import get_index_relative_position, next_current_num
 from .rule_logic import option, ankan_allowed, is_first_draw
+from ...game_calculation.riichi.win_requirements import meets_win_requirements
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +46,8 @@ def check_jiuzhongjiupai(hand_tiles: List[int]) -> bool:
 
 
 def _normalize(tile: int) -> int:
-    if tile == 105:
-        return 15
-    if tile == 205:
-        return 25
-    if tile == 305:
-        return 35
-    return tile
+    from ...game_calculation.riichi.washizu_tiles import normalize
+    return normalize(tile)
 
 
 def _enumerate_chi_pairs(hand_tiles: List[int], req_a: int, req_b: int) -> List[List[int]]:
@@ -119,14 +116,24 @@ def _maybe_add_chi_action(
     player.chi_candidates[chi_type] = valid_pairs
 
 
-def check_action_after_cut(self, cut_tile: int):
+def check_action_after_cut(
+    self,
+    cut_tile: int,
+    *,
+    is_riichi_declaration: bool = False,
+    is_post_kan_discard: bool = False,
+    is_nuki: bool = False,
+):
     temp_action_dict: Dict[int, list] = {i: [] for i in range(len(self.player_list))}
     self._ron_shape_waiters = []
     normal_cut = _normalize(cut_tile)
 
     # 四杠已达上限后，任何玩家不得再开杠（含大明杠）。
     kan_allowed = (getattr(self, "total_kans", 0) < 4
-                   and getattr(self, 'rinshan_count', 0) < (8 if self.sub_rule == 'riichi/sanma' else 4))
+                   and getattr(self, 'rinshan_count', 0) < (8 if self.sub_rule in ('riichi/sanma', kansai.RULE) else 4))
+
+    if self.sub_rule == kansai.RULE and len(self.tiles_list) - self.dead_wall_count < 2:
+        kan_allowed = False
 
     # 每次计算前清空所有玩家吃牌候选，避免跨巡残留
     for p in self.player_list:
@@ -139,7 +146,7 @@ def check_action_after_cut(self, cut_tile: int):
     if len(self.tiles_list) > self.dead_wall_count:
         next_player_index = (self.current_player_index + 1) % len(self.player_list)
         np = self.player_list[next_player_index]
-        if self.sub_rule != 'riichi/sanma' and normal_cut < 40 and "riichi" not in np.tag_list:
+        if self.sub_rule not in ('riichi/sanma', kansai.RULE) and normal_cut < 40 and "riichi" not in np.tag_list:
             hand_norm = [_normalize(t) for t in np.hand_tiles]
             if (normal_cut - 2) in hand_norm and (normal_cut - 1) in hand_norm:
                 _maybe_add_chi_action(np, cut_tile, "chi_left", normal_cut - 1, normal_cut - 2, temp_action_dict, enforce_kuikae)
@@ -156,6 +163,16 @@ def check_action_after_cut(self, cut_tile: int):
             hand_norm = [_normalize(t) for t in item.hand_tiles]
             if hand_norm.count(normal_cut) >= 2:
                 temp_action_dict[item.player_index].append("peng")
+                from .washizu import enabled, call_candidates
+                if self.sub_rule == kansai.RULE:
+                    from .kansai_actions import peng_choices
+                    choices = peng_choices(item, cut_tile)
+                    if not choices:
+                        temp_action_dict[item.player_index].remove('peng')
+                    else:
+                        item.chi_candidates['peng'] = choices
+                elif enabled(self):
+                    item.chi_candidates['peng'] = call_candidates(item.hand_tiles, cut_tile)
             if kan_allowed and hand_norm.count(normal_cut) >= 3 and len(self.tiles_list) > self.dead_wall_count:
                 temp_action_dict[item.player_index].append("gang")
 
@@ -168,7 +185,15 @@ def check_action_after_cut(self, cut_tile: int):
         refresh_waiting_tiles(self, item.player_index)
         if normal_cut in item.waiting_tiles:
             self._ron_shape_waiters.append(item.player_index)
-            check_hepai(self, temp_action_dict, cut_tile, item.player_index, "ron")
+            check_hepai(
+                self,
+                temp_action_dict,
+                cut_tile,
+                item.player_index,
+                "nuki_ron" if is_nuki else "ron",
+                is_riichi_declaration_ron=is_riichi_declaration,
+                is_post_kan_discard_ron=is_post_kan_discard,
+            )
 
     for i in temp_action_dict:
         if temp_action_dict[i]:
@@ -218,6 +243,24 @@ def check_action_ankan(self, tile):
     return actions
 
 
+def hand_kong_candidates(self, player_index: int):
+    """Shared authoritative targets for asks, bots and submitted hand actions."""
+    candidates = {'angang': [], 'jiagang': []}
+    if (getattr(self, 'total_kans', 0) >= 4
+            or getattr(self, 'rinshan_count', 0) >= (8 if self.sub_rule in ('riichi/sanma', kansai.RULE) else 4)
+            or len(self.tiles_list) <= self.dead_wall_count + int(self.sub_rule == kansai.RULE)):
+        return candidates
+    player = self.player_list[player_index]
+    normals = list(dict.fromkeys(_normalize(t) for t in player.hand_tiles))
+    candidates['angang'] = [tile for tile in normals if ankan_allowed(self, player, tile)]
+    if 'riichi' not in player.tag_list:
+        candidates['jiagang'] = list(dict.fromkeys(
+            int(meld[1:]) for meld in player.combination_tiles
+            if meld[0] == 'k' and int(meld[1:]) in normals
+        ))
+    return candidates
+
+
 def check_action_hand_action(self, player_index: int, is_get_gang_tile: bool = False, is_first_action: bool = False, is_nuki_tile: bool = False):
     """摸牌后的手牌动作检查：和牌/暗杠/加杠/立直/切牌。
     立直已宣告者：不允许加杠，仅允许「不改变听牌张集合且不改变听牌结构」的暗杠；其余仅可切牌（强制摸切由主循环处理）。
@@ -226,39 +269,19 @@ def check_action_hand_action(self, player_index: int, is_get_gang_tile: bool = F
     player_item = self.player_list[player_index]
     is_riichi = "riichi" in player_item.tag_list
 
-    # 四杠已达上限后禁止任何开杠
-    kan_allowed = (getattr(self, "total_kans", 0) < 4
-                   and getattr(self, 'rinshan_count', 0) < (8 if self.sub_rule == 'riichi/sanma' else 4))
-    if kan_allowed and len(self.tiles_list) > self.dead_wall_count:
-        processed = set()
-        for carditem in player_item.hand_tiles:
-            normal = _normalize(carditem)
-            if normal in processed:
-                continue
-            if sum(1 for t in player_item.hand_tiles if _normalize(t) == normal) != 4:
-                continue
-            if is_riichi:
-                if ankan_allowed(self, player_item, normal):
-                    temp_action_dict[player_index].append("angang")
-                processed.add(normal)
-            else:
-                temp_action_dict[player_index].append("angang")
-                processed.add(normal)
-
-        # 加杠仅非立直家可用
-        if not is_riichi:
-            for combination_tile in player_item.combination_tiles:
-                if combination_tile[0] == "k":
-                    jiagang_tile = int(combination_tile[1:])
-                    if jiagang_tile in [_normalize(t) for t in player_item.hand_tiles]:
-                        temp_action_dict[player_index].append("jiagang")
+    for action, targets in hand_kong_candidates(self, player_index).items():
+        temp_action_dict[player_index].extend([action] * len(targets))
 
     from .nuki_actions import can_nuki
     if can_nuki(self, player_index):
         temp_action_dict[player_index].append('nuki')
-    temp_action_dict[player_index].append("cut")
+    if self.sub_rule == kansai.RULE:
+        from .kansai_actions import restrict_cuts
+        restrict_cuts(player_item, temp_action_dict[player_index])
+    else:
+        temp_action_dict[player_index].append("cut")
 
-    # 立直宣告：门前清 + 听牌 + 击飞时点数须≥1000 + 未立直；并要求剩余可摸牌 ≥4（即剩余 ≤3 时禁止立直），
+    # 立直宣告：门前清 + 听牌 + 击飞时点数须≥1000 + 未立直；按配置检查剩余可摸牌（三麻预设3、四麻网麻预设4），
     # 与广播给客户端的 remain_tiles = max(0, len(tiles_list) - dead_wall_count) 同一口径。
     can_declare_riichi = (
         _is_menqianqing(player_item.combination_tiles)
@@ -282,16 +305,56 @@ def check_action_hand_action(self, player_index: int, is_get_gang_tile: bool = F
 
 def refresh_waiting_tiles(self, player_index: int, is_first_action: bool = False):
     """刷新听牌表。与国标相同：在摸牌前调用（13 张手牌）；归一化后写入 waiting_tiles。"""
+    from ..public.async_tingpai import sync_refresh_waiting_tiles_cached
+    from .rule_logic import filter_waits
+
     player_item = self.player_list[player_index]
     current_hand = [_normalize(t) for t in player_item.hand_tiles]
     # 听牌算法输入应为 13 张（或 3n+1）；若误在摸牌后 14 张时调用则去掉刚摸入的一张
     if len(current_hand) % 3 == 2:
         current_hand = current_hand[:-1]
-    waiting = self.calculation_service.Riichi_tingpai_check(current_hand, player_item.combination_tiles)
-    if self.sub_rule == 'riichi/sanma':
-        waiting = set(waiting) - set(range(12, 19))
-    if waiting != player_item.waiting_tiles:
-        player_item.waiting_tiles = waiting
+    if self.sub_rule == kansai.RULE:
+        player_item.waiting_tiles = kansai.waits(current_hand)
+        return
+    prev = player_item.waiting_tiles
+    waiting = sync_refresh_waiting_tiles_cached(
+        player_item,
+        "riichi",
+        current_hand,
+        player_item.combination_tiles,
+        lambda: filter_waits(
+            self,
+            current_hand,
+            player_item.combination_tiles,
+            self.calculation_service.Riichi_tingpai_check(current_hand, player_item.combination_tiles),
+        ),
+    )
+    if waiting != prev:
+        logger.info(f"玩家{player_index}的等待牌更新为{sorted(player_item.waiting_tiles)}")
+
+
+async def async_refresh_waiting_tiles(self, player_index: int, is_first_action: bool = False):
+    """通过统一 CalcExecutor + L1 手牌缓存异步刷新立直听牌表。"""
+    from ..public.async_tingpai import async_refresh_waiting_tiles as _async_refresh
+    from .rule_logic import filter_waits
+
+    player_item = self.player_list[player_index]
+    current_hand = [_normalize(t) for t in player_item.hand_tiles]
+    if len(current_hand) % 3 == 2:
+        current_hand = current_hand[:-1]
+    if self.sub_rule == kansai.RULE:
+        player_item.waiting_tiles = kansai.waits(current_hand)
+        return
+    prev = player_item.waiting_tiles
+    waiting = await _async_refresh(
+        self,
+        player_index,
+        "riichi",
+        current_hand,
+        player_item.combination_tiles,
+        tile_filter=lambda w: filter_waits(self, current_hand, player_item.combination_tiles, w),
+    )
+    if waiting != prev:
         logger.info(f"玩家{player_index}的等待牌更新为{sorted(player_item.waiting_tiles)}")
 
 
@@ -305,12 +368,18 @@ def refresh_waiting_tiles_after_cut(self, player_index: int):
     checked_norm: Dict[int, list] = {}
     for i, tile in enumerate(hand):
         key = _normalize(tile)
+        if self.sub_rule == kansai.RULE:
+            if key != 44:
+                found = kansai.waits(hand[:i] + hand[i + 1:])
+                if found:
+                    candidates[tile] = sorted(found)
+            continue
         if key not in checked_norm:
             temp = hand[:i] + hand[i + 1:]
             temp_norm = [_normalize(t) for t in temp]
             waits = self.calculation_service.Riichi_tingpai_check(temp_norm, player_item.combination_tiles)
-            if self.sub_rule == 'riichi/sanma':
-                waits = set(waits) - set(range(12, 19))
+            from .rule_logic import filter_waits
+            waits = filter_waits(self, temp_norm, player_item.combination_tiles, waits)
             checked_norm[key] = sorted(list(waits)) if waits else []
         waits = checked_norm[key]
         if waits:
@@ -394,7 +463,19 @@ def compute_kuikae_forbidden(player) -> List[int]:
     return sorted(forbidden)
 
 
-def check_hepai(self, temp_action_dict, hepai_tile: int, player_index: int, hepai_type: str, is_first_action: bool = False, is_get_gang_tile: bool = False, is_nuki_tile: bool = False):
+def check_hepai(
+    self,
+    temp_action_dict,
+    hepai_tile: int,
+    player_index: int,
+    hepai_type: str,
+    is_first_action: bool = False,
+    is_get_gang_tile: bool = False,
+    is_nuki_tile: bool = False,
+    *,
+    is_riichi_declaration_ron: bool = False,
+    is_post_kan_discard_ron: bool = False,
+):
     """调用服务端 mahjong 库进行和牌判定；成功则记入 temp_action_dict。"""
     player = self.player_list[player_index]
 
@@ -418,6 +499,9 @@ def check_hepai(self, temp_action_dict, hepai_tile: int, player_index: int, hepa
     is_houtei = hepai_type == "ron" and len(self.tiles_list) <= self.dead_wall_count
 
     is_first_action = is_first_draw(self, player)
+    from .washizu import enabled, prepare_ura
+    if enabled(self) and "riichi" in player.tag_list:
+        prepare_ura(self)
     ura_dora = self.ura_dora_indicators if "riichi" in player.tag_list else []
 
     ctx = {
@@ -426,6 +510,12 @@ def check_hepai(self, temp_action_dict, hepai_tile: int, player_index: int, hepa
         "is_daburu_riichi": "daburu_riichi" in player.tag_list,
         "is_ippatsu": "ippatsu" in player.tag_list,
         "is_rinshan": is_get_gang_tile and hepai_type == "tsumo",
+        "is_rinshan_from_daiminkan": (
+            is_get_gang_tile and hepai_type == "tsumo"
+            and getattr(self, "_rinshan_daiminkan_liable", None) is not None
+        ),
+        "is_riichi_declaration_ron": bool(is_riichi_declaration_ron and hepai_type == "ron"),
+        "is_post_kan_discard_ron": bool(is_post_kan_discard_ron and hepai_type == "ron"),
         "is_chankan": hepai_type == "chankan",
         "is_haitei": is_haitei,
         "is_houtei": is_houtei,
@@ -441,10 +531,18 @@ def check_hepai(self, temp_action_dict, hepai_tile: int, player_index: int, hepa
         "aka_count": None,
         "kyoutaku_number": self.riichi_sticks,
         "tsumi_number": self.honba,
-        "is_sanma": self.sub_rule == 'riichi/sanma',
+        "is_sanma": self.sub_rule in ('riichi/sanma', kansai.RULE),
         "nuki_count": len(player.huapai_list),
+        "hepai_limit": getattr(self, "hepai_limit", 1),
+        "sub_rule": self.sub_rule,
     }
     ctx.update(getattr(self, 'detailed_config', {}))
+    if self.sub_rule == kansai.RULE:
+        ctx.update(sub_rule=self.sub_rule, nuki_tiles=list(player.huapai_list),
+                   is_renhou=is_first_action and hepai_type == 'ron' and player_index != 0,
+                   is_houtei=is_houtei or (hepai_type == 'nuki_ron' and len(self.tiles_list) <= self.dead_wall_count))
+    if ctx.get("is_rinshan_from_daiminkan"):
+        ctx["daiminkan_pao_liable"] = self._rinshan_daiminkan_liable
 
     result = self.calculation_service.Riichi_hepai_check(
         tiles_list, player.combination_tiles, [], hepai_tile, ctx,
@@ -458,12 +556,14 @@ def check_hepai(self, temp_action_dict, hepai_tile: int, player_index: int, hepa
         )
         return
 
-    # 起和番数限制：低于 hepai_limit 的和牌需开启 open_cuohe 才允许宣告，并在结算时走错和流程
-    if int(result.get("han", 0)) < int(getattr(self, "hepai_limit", 1)):
+    # 起和番只计役；起和线按含宝牌的闲家荣和等值。未达门槛仅可走错和。
+    if not meets_win_requirements(result, getattr(self, "hepai_limit", 1), option(self, 'minimum_win_score')):
         if not getattr(self, "open_cuohe", False):
             logger.info(
                 f"[riichi hepai blocked by hepai_limit] player={player_index} type={hepai_type} "
-                f"han={result.get('han')} limit={self.hepai_limit} yaku={result.get('yaku')}"
+                f"yaku_han={result.get('yaku_han')} limit={self.hepai_limit} "
+                f"standard_score={result.get('standard_ron_score')} score_limit={option(self, 'minimum_win_score')} "
+                f"yaku={result.get('yaku')}"
             )
             return
 

@@ -23,6 +23,8 @@
 
       <el-table :data="items" v-loading="loading" size="small">
         <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+        <el-table-column label="队徽" width="108"><template #default="{ row }"><img v-if="row.team_icon_url" :src="row.team_icon_url" alt="队徽" style="width:64px;height:64px;object-fit:contain" /></template></el-table-column>
+        <el-table-column prop="description" label="介绍" min-width="180" show-overflow-tooltip />
         <el-table-column prop="event_id" :label="isBase ? '基地 ID' : '赛事 ID'" min-width="140" />
         <el-table-column label="状态" width="140">
           <template #default="{ row }">
@@ -48,15 +50,22 @@
         <el-table-column label="创建时间" min-width="160">
           <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="$router.push(detailPath(row.event_id))">
               详情
             </el-button>
+            <el-button link type="warning" @click="openProfileEditor(row)">修改</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <el-card id="applications" class="applications-card">
+      <EventApplications ref="applicationsPanel" :key="venueKind" :kind="venueKind" @updated="load" />
+    </el-card>
+
+    <VenueProfileDialog v-model="profileDialogVisible" :venue="profileEditingEvent" admin @updated="onProfileUpdated" />
 
     <el-dialog
       v-model="createDialogVisible"
@@ -77,6 +86,7 @@
             :placeholder="isBase ? '如 周末活动室' : '如 2026春季赛'"
           />
         </el-form-item>
+        <el-form-item label="队徽（可选）"><TeamIconPicker @busy="iconBusy = $event" v-model="createForm.team_icon_url" :disabled="creating" /></el-form-item>
         <el-form-item label="主管理员 ID">
           <el-input
             v-model="createForm.owner_user_id"
@@ -90,17 +100,21 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="createEvent">创建</el-button>
+        <el-button type="primary" :loading="creating" :disabled="iconBusy" @click="createEvent">创建</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useAdminListState } from '@/composables/useAdminListState'
+import TeamIconPicker from '@/components/TeamIconPicker.vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import adminApi from '@/api/adminClient'
+import EventApplications from '@/views/admin/EventApplications.vue'
+import VenueProfileDialog from '@/components/VenueProfileDialog.vue'
 import { eventStatusLabel, eventStatusTagType, parseVenueKind, venueAdminDetailPath } from '@/utils/eventMeta'
 
 const route = useRoute()
@@ -108,9 +122,15 @@ const router = useRouter()
 const items = ref([])
 const loading = ref(false)
 const creating = ref(false)
+const iconBusy = ref(false)
 const createDialogVisible = ref(false)
-const statusFilter = ref('')
+const { saved, remember } = useAdminListState()
+const statusFilter = ref(saved.status ?? '')
+const profileDialogVisible = ref(false)
+const profileEditingEvent = ref(null)
+const applicationsPanel = ref(null)
 const createForm = reactive({
+  team_icon_url: '',
   name: '',
   owner_user_id: '',
   reason: '',
@@ -122,11 +142,22 @@ function detailPath(eventId) {
   return venueAdminDetailPath(venueKind.value, eventId)
 }
 
+function openProfileEditor(row) {
+  profileEditingEvent.value = row
+  profileDialogVisible.value = true
+}
+
+function onProfileUpdated() {
+  load()
+  applicationsPanel.value?.refreshProfileChanges()
+}
+
 function formatDate(v) {
   return v ? new Date(v).toLocaleString('zh-CN') : '-'
 }
 
 async function load() {
+  remember({ status: statusFilter.value })
   loading.value = true
   try {
     const params = { kind: venueKind.value }
@@ -146,6 +177,7 @@ async function load() {
 }
 
 async function createEvent() {
+  if (iconBusy.value || creating.value) return
   const noun = isBase.value ? '基地' : '赛事'
   if (!createForm.name.trim()) {
     ElMessage.warning(`请填写${noun}名称`)
@@ -159,6 +191,7 @@ async function createEvent() {
   try {
     const body = {
       name: createForm.name.trim(),
+      team_icon_url: createForm.team_icon_url,
       reason: createForm.reason.trim(),
       kind: venueKind.value,
     }
@@ -167,6 +200,7 @@ async function createEvent() {
     }
     const res = await adminApi.post('/events', body)
     ElMessage.success(`${noun}已创建（已注册，待开启）`)
+    createForm.team_icon_url = ''
     createForm.name = ''
     createForm.owner_user_id = ''
     createForm.reason = ''
@@ -184,13 +218,17 @@ async function createEvent() {
   }
 }
 
-watch(() => route.meta.venueKind, () => {
-  statusFilter.value = ''
-  createDialogVisible.value = false
-  load()
-})
+async function scrollToSection() {
+  await nextTick()
+  if (route.hash === '#applications' && saved.status === undefined) {
+    document.getElementById('applications')?.scrollIntoView({ block: 'start' })
+  }
+}
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  await scrollToSection()
+})
 </script>
 
 <style scoped>
@@ -198,6 +236,10 @@ onMounted(load)
   margin: 0 0 16px;
   font-size: 18px;
   font-weight: 600;
+}
+.applications-card {
+  margin-top: 20px;
+  scroll-margin-top: 20px;
 }
 .list-header {
   display: flex;

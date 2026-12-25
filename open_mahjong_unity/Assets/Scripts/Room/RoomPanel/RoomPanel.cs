@@ -28,9 +28,11 @@ public partial class RoomPanel : MonoBehaviour {
 
     bool selfReady = false; // 当前玩家（非房主）的准备状态
     private RoomInfo lastRoomInfo;
+    public string PlayerProfileRule => RankedRules.ProfileRule(lastRoomInfo?.room_rule, lastRoomInfo?.sub_rule);
 
     // Start is called before the first frame update
     void Start() {
+        InitializeInvitation();
         backButton.onClick.AddListener(BackButtonClicked);
         startButton.onClick.AddListener(StartButtonClicked);
         if (readyButton != null) {
@@ -59,12 +61,15 @@ public partial class RoomPanel : MonoBehaviour {
 
     public static bool SupportsClaimProtection(string rule) {
         return rule == "guobiao" || rule == "qingque" || rule == "sichuan" || rule == "changsha"
-            || rule == "zhongyong" || rule == "nanque" || rule == "jiandan" || rule == "riichi";
+            || rule == "zhongyong" || rule == "riichi";
     }
 
     private static bool SupportsHighPerformanceBot(RoomInfo roomInfo) {
         if (roomInfo == null) return false;
-        if (roomInfo.room_rule == "hongque") return true;
+        if (roomInfo.room_rule == "changsha") return string.IsNullOrEmpty(roomInfo.sub_rule)
+            || roomInfo.sub_rule == "changsha/classic_double_bird" || roomInfo.sub_rule == ChangshaGameState.ExchangeSixSubRule;
+        if (roomInfo.room_rule == "qingque" || roomInfo.room_rule == "sichuan" || roomInfo.room_rule == "riichi") return true;
+        if (roomInfo.room_rule == "hongque") return roomInfo.sub_rule != "hongque/w-v1.0";
         if (roomInfo.room_rule != "guobiao") return false;
         string sub = string.IsNullOrEmpty(roomInfo.sub_rule) ? GuobiaoStandardSubRule : roomInfo.sub_rule;
         return sub == GuobiaoStandardSubRule || sub == GuobiaoGameState.BloodBattleSubRule;
@@ -83,9 +88,12 @@ public partial class RoomPanel : MonoBehaviour {
 
     public void GetRoomInfoResponse(bool success, string message, RoomInfo roomInfo) {
         lastRoomInfo = roomInfo;
+        RefreshInvitation();
         // 设置房间号
         roomIdText.text = $"房间号: {roomInfo.room_id}";
         roomnameText.text = StreamerModeHelper.FormatRoomLabel("房间名: ", roomInfo.room_name);
+
+        if (RefreshDuplicateLobby(roomInfo)) return;
 
         var panels = new[] { playerPanel1, playerPanel2, playerPanel3, playerPanel4 };
         int maxPlayers = roomInfo.max_player > 0
@@ -182,6 +190,7 @@ public partial class RoomPanel : MonoBehaviour {
         }
 
         this.roomConfigContainer.SetRoomConfig(roomInfo);
+        RefreshDoublesTeams(roomInfo, panels, seats, isHost);
     }
 
     /// <summary>
@@ -236,7 +245,9 @@ public partial class RoomPanel : MonoBehaviour {
     }
 
     public void ClearRoomState() {
+        HideDoublesTeams();
         lastRoomInfo = null;
+        RefreshInvitation();
         roomIdText.text = "";
         roomnameText.text = "";
         if (hostNameText) hostNameText.gameObject.SetActive(false);
@@ -305,12 +316,12 @@ public partial class RoomPanel : MonoBehaviour {
         // 单机诊断：确认点击确实到达了按钮回调，并带上房主判定与可点击状态
         Debug.Log($"[Solo] 点击开始游戏 roomId={UserDataManager.Instance.RoomId} " +
                   $"userId={UserDataManager.Instance.UserId} interactable={startButton.interactable}");
-        RoomNetworkManager.Instance.StartGame(UserDataManager.Instance.RoomId);
+        RoomNetworkManager.Instance.StartGame(UserDataManager.Instance.RoomId, DoublesRevision);
     }
 
     private void ReadyButtonClicked() {
         // 切换准备状态：发送当前状态的取反
-        RoomNetworkManager.Instance.SetReady(UserDataManager.Instance.RoomId, !selfReady);
+        RoomNetworkManager.Instance.SetReady(UserDataManager.Instance.RoomId, !selfReady, DoublesRevision);
     }
 
     public void AddBotFromSeat(int kind, int seatIndex) {

@@ -10,6 +10,9 @@ public class Changsha_Create_RoomConfig {
     public string SubRule { get; set; }
     public int RoundTimer { get; set; }
     public int StepTimer { get; set; }
+    public int ExchangeSelectionSeconds { get; set; } = 30;
+    public int FirstExchangeWaitSeconds { get; set; } = 2;
+    public int? ExchangeRoundCount { get; set; }
     public bool Tips { get; set; }
     public bool CountTips { get; set; }
     public string RandomSeed { get; set; }
@@ -33,6 +36,39 @@ public class Changsha_Create_RoomConfig {
     public string EventId { get; set; }
 
     public bool Validate(out string error, bool passwordToggle, bool setRandomSeedToggle) {
+        if (SubRule == "changsha/exchange_six") {
+            if (FirstExchangeWaitSeconds < 0 || FirstExchangeWaitSeconds > 2) {
+                error = "首轮不换等待时间必须在0到2秒之间";
+                return false;
+            }
+            if (ExchangeSelectionSeconds < 10 || ExchangeSelectionSeconds > 60) {
+                error = "选六张时间必须在10到60秒之间";
+                return false;
+            }
+            if (ExchangeRoundCount.HasValue) {
+                if (ExchangeRoundCount.Value < 1 || ExchangeRoundCount.Value > 99) {
+                    error = "换六张局数必须在1到99之间";
+                    return false;
+                }
+                GameRound = ExchangeRoundCount.Value == 4 ? 1 : ExchangeRoundCount.Value == 8 ? 2 : 4;
+            }
+            // 固定子规则忽略隐藏的普通设置，控件原值保留供切回经典双鸟时恢复。
+            TacticalCall = true;
+            OpenKongReplacementCount = 4;
+            BirdCount = 2;
+            DealerBird = false;
+            BaseScoreNoDealer = true;
+            SmallHuScore = 2;
+            BigHuScore = 8;
+            SmallHuSelfDrawOnly = false;
+            ScoreCapType = "none";
+            ScoreCapValue = 0;
+            InitialHuSiXi = true;
+            InitialHuBanBanHu = InitialHuQueYiSe = InitialHuLiuLiuShun = InitialHuSanTong = false;
+        }
+        else {
+            ExchangeRoundCount = null;
+        }
         if (string.IsNullOrEmpty(RoomName)) {
             error = "房间名不能为空";
             return false;

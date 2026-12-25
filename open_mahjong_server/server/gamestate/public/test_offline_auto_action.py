@@ -1,4 +1,4 @@
-"""掉线托管：移交给该玩法现成的机器人（不使用摸切，也不使用高性能启发式）。"""
+"""掉线托管首个出牌询问保护测试。"""
 
 import asyncio
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from .offline.offline_auto_action import (
     _OFFLINE_FIRST_CUT_READY,
     _OFFLINE_FIRST_CUT_TICK,
     offline_auto_action,
+    schedule_offline_auto_on_disconnect,
 )
 
 
@@ -23,9 +24,70 @@ def _make_player(user_id=11, username="u"):
     )
 
 
+def _make_state(player, tick=1):
+    return SimpleNamespace(
+        player_list=[player],
+        server_action_tick=tick,
+        room_rule="taiwan",
+    )
+
+
 def _set_protection_pending(player):
     setattr(player, _OFFLINE_FIRST_CUT_READY, True)
     setattr(player, _OFFLINE_FIRST_CUT_TICK, None)
+
+
+def test_disconnect_marks_first_cut_protection():
+    player = _make_player()
+    state = SimpleNamespace(player_list=[player])
+    schedule_offline_auto_on_disconnect(state, 11)
+    assert getattr(player, _OFFLINE_FIRST_CUT_READY) is True
+    assert getattr(player, _OFFLINE_FIRST_CUT_TICK) is None
+
+
+def test_first_ask_after_disconnect_skips_cut_then_next_ask_cuts():
+    async def run():
+        player = _make_player()
+        _set_protection_pending(player)
+        state = _make_state(player, tick=10)
+        with patch(
+            "server.gamestate.public.ai.smart_bot_ai.smart_bot_action",
+            new_callable=AsyncMock,
+        ) as act:
+            await offline_auto_action(state, 0, ["cut"], "waiting_hand_action")
+            act.assert_not_awaited()
+            assert getattr(player, _OFFLINE_FIRST_CUT_READY) is False
+            assert getattr(player, _OFFLINE_FIRST_CUT_TICK) == 10
+
+            # 同一次询问的重复派发同样跳过，避免与断开瞬间的任务竞态
+            await offline_auto_action(state, 0, ["cut"], "waiting_hand_action")
+            act.assert_not_awaited()
+
+            # 下一次询问恢复自动切牌
+            state.server_action_tick = 11
+            await offline_auto_action(state, 0, ["cut"], "waiting_hand_action")
+            act.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_onlycut_after_action_first_ask_is_protected():
+    async def run():
+        player = _make_player()
+        _set_protection_pending(player)
+        state = _make_state(player, tick=3)
+        state.claim_protection = False
+        with patch(
+            "server.gamestate.public.ai.smart_bot_ai.smart_bot_action",
+            new_callable=AsyncMock,
+        ) as act:
+            await offline_auto_action(state, 0, ["cut"], "onlycut_after_action")
+            act.assert_not_awaited()
+            state.server_action_tick = 4
+            await offline_auto_action(state, 0, ["cut"], "onlycut_after_action")
+            act.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 def test_offline_action_delegates_to_smart_bot():

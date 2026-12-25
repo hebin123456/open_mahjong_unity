@@ -7,7 +7,16 @@ public class RecordTipsContext {
     public string RoomRule;
     public string SubRule;
     public int HepaiLimit;
+    public bool JinluoMode;
+    public GuobiaoHintTiming GuobiaoTiming;
+    public SbrExchangeWindow SbrWindow;
+    public int SbrPassedFan = -1;
+    public string JinluoWeather = JinluoRules.DefaultWeather;
+    public bool JokerMultiWait;
+    public string NoJokerBonus = "add8";
+    public bool BlackFlowerProgressive = true;
     public int CurrentRound;
+    public int DealerIndex;
     public int SelfPlayerIndex;
     public int RemainTiles;
     public List<int> SelfHuapaiList;
@@ -22,11 +31,17 @@ public class RecordTipsContext {
     public string ReadyQualification;
     public List<int> DoraIndicators;
     public int SelfDingqueSuit;
+    public int? GuangdongTeamGhosts;
+    public bool? GuangdongChickenAvailable;
     public Dictionary<string, object> DetailedConfig;
     public Dictionary<string, RecordTipsPlayerVisible> PlayersByPosition;
+    public RegionalTurnInfo RegionalTurn;
+    public int RegionalLastDrawTile;
 }
 
 public class RecordTipsPlayerVisible {
+    public List<int> HuapaiTiles;
+    public List<int> PublicHandTiles;
     public List<int> DiscardTiles;
     public List<string> CombinationTiles;
     public List<int[]> CombinationMasks;

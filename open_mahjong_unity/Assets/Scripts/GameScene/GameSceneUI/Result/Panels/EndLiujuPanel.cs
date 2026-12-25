@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 using TMPro;
 
 /// <summary>
@@ -26,6 +27,9 @@ public class EndLiujuPanel : MonoBehaviour {
     [SerializeField] private StaticCard staticCardPrefab;
 
     private Coroutine autoHideCoroutine;
+    private RectTransform publicBaoRow;
+    private StaticCard publicBaoCard;
+    public bool IsShowingTableCaption { get; private set; }
 
     private void Awake() {
         if (Instance != null && Instance != this) {
@@ -39,6 +43,41 @@ public class EndLiujuPanel : MonoBehaviour {
         ShowLiujuPanel(displayText, null, 2f);
     }
 
+    public void ShowTableCaption(string text, float remainingSeconds = 1f) {
+        if (liujuText == null || remainingSeconds <= 0f) return;
+        PrepareLiujuPanel(text);
+        if (!isActiveAndEnabled) return;
+        IsShowingTableCaption = true;
+        autoHideCoroutine = StartCoroutine(PlayTableCaption(remainingSeconds));
+    }
+
+    private IEnumerator PlayTableCaption(float remainingSeconds) {
+        const float duration = 1f, fade = .15f;
+        double end = Time.realtimeSinceStartupAsDouble + Mathf.Min(duration, remainingSeconds);
+        while (Time.realtimeSinceStartupAsDouble < end) {
+            float remaining = (float)(end - Time.realtimeSinceStartupAsDouble);
+            liujuText.canvasRenderer.SetAlpha(Mathf.Clamp01(Mathf.Min(duration - remaining, remaining) / fade));
+            yield return null;
+        }
+        autoHideCoroutine = null;
+        gameObject.SetActive(false);
+    }
+
+    private void OnDisable() {
+        StopPanelAnimation();
+    }
+
+    private void StopPanelAnimation() {
+        if (autoHideCoroutine != null) {
+            StopCoroutine(autoHideCoroutine);
+            autoHideCoroutine = null;
+        }
+        if (IsShowingTableCaption) {
+            IsShowingTableCaption = false;
+            liujuText.canvasRenderer.SetAlpha(1f);
+        }
+    }
+
     /// <param name="tenpaiTilesByPlayerIndex">键为 player_index，值为听张 ID 列表；未听家不出现或为 null。</param>
     public void ShowLiujuPanel(string displayText, Dictionary<int, int[]> tenpaiTilesByPlayerIndex, float visibleSeconds) {
         PrepareLiujuPanel(displayText, tenpaiTilesByPlayerIndex);
@@ -46,34 +85,65 @@ public class EndLiujuPanel : MonoBehaviour {
     }
 
     public void PrepareLiujuPanel(string displayText, Dictionary<int, int[]> tenpaiTilesByPlayerIndex = null,
-        IDictionary<int, string> indexToPosition = null) {
-        if (autoHideCoroutine != null) {
-            StopCoroutine(autoHideCoroutine);
-            autoHideCoroutine = null;
-        }
+        IDictionary<int, string> indexToPosition = null, int publicBaoTile = 0) {
+        StopPanelAnimation();
         if (liujuText != null) liujuText.text = displayText;
-        EndResultPanel.ApplyRuleFootnote(guobiaoAngangCheckText, GameSession.Current.SubRule, null);
+        EndResultPanel.ApplyGuobiaoConcealedKongs(guobiaoAngangCheckText, GameSession.Current.SubRule, null);
         ClearTenpaiMarkers();
         ApplyTenpaiMarkers(tenpaiTilesByPlayerIndex, indexToPosition);
+        ShowPublicBao(publicBaoTile);
         gameObject.SetActive(true);
     }
 
     public void PlayPreparedLiujuPanel(float visibleSeconds) {
-        if (autoHideCoroutine != null) {
-            StopCoroutine(autoHideCoroutine);
-            autoHideCoroutine = null;
-        }
+        StopPanelAnimation();
         autoHideCoroutine = StartCoroutine(AutoHideAfterDelay(visibleSeconds));
     }
 
     public void ClearEndLiujuPanel() {
-        if (autoHideCoroutine != null) {
-            StopCoroutine(autoHideCoroutine);
-            autoHideCoroutine = null;
-        }
+        StopPanelAnimation();
         ClearTenpaiMarkers();
-        EndResultPanel.HideRuleFootnote(guobiaoAngangCheckText);
+        EndResultPanel.HideGuobiaoConcealedKongs(guobiaoAngangCheckText);
+        ShowPublicBao(0);
         gameObject.SetActive(false);
+    }
+
+    private void ShowPublicBao(int tile) {
+        if (tile <= 0) {
+            if (publicBaoRow) publicBaoRow.gameObject.SetActive(false);
+            return;
+        }
+        if (!publicBaoRow) {
+            if (!liujuText || !staticCardPrefab) return;
+            publicBaoRow = (RectTransform)new GameObject("PublicBao", typeof(RectTransform), typeof(Image)).transform;
+            publicBaoRow.gameObject.layer = gameObject.layer;
+            publicBaoRow.SetParent(liujuText.rectTransform, false);
+            publicBaoRow.anchorMin = publicBaoRow.anchorMax = new Vector2(.5f, 0);
+            publicBaoRow.anchoredPosition = new Vector2(0, -30);
+            publicBaoRow.sizeDelta = new Vector2(160, 76);
+            var background = publicBaoRow.GetComponent<Image>();
+            background.color = new Color(0.06f, 0.09f, 0.12f, 0.94f);
+            background.raycastTarget = false;
+
+            var label = new GameObject("Label", typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
+            label.gameObject.layer = gameObject.layer;
+            label.rectTransform.SetParent(publicBaoRow, false);
+            label.rectTransform.anchoredPosition = new Vector2(-47, 0);
+            label.rectTransform.sizeDelta = new Vector2(110, 68);
+            label.font = liujuText.font;
+            label.fontSize = 32;
+            label.alignment = TextAlignmentOptions.MidlineRight;
+            label.raycastTarget = false;
+            TableText.Set(label, "宝牌", NewChineseGameState.RuleId);
+
+            publicBaoCard = Instantiate(staticCardPrefab, publicBaoRow, false);
+            var cardRect = (RectTransform)publicBaoCard.transform;
+            cardRect.anchorMin = cardRect.anchorMax = cardRect.pivot = new Vector2(.5f, .5f);
+            cardRect.anchoredPosition = new Vector2(39, 0);
+            cardRect.sizeDelta = new Vector2(44, 62);
+        }
+        publicBaoRow.gameObject.SetActive(true);
+        publicBaoCard.SetTileOnlyImage(tile);
     }
 
     private void ClearTenpaiMarkers() {

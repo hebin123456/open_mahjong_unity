@@ -92,7 +92,7 @@ Bot 应按 `system` 选择显示字段，不能要求每项都有 Elo。四人�
 ### info 中的基础统计与南雀
 
 - 原有 `guobiao_stats`、`riichi_stats`、`qingque_stats`、`classical_stats`、`changsha_stats` 保留。
-- 新增 `nanque_stats`：南雀基础统计和番种统计。统计存储沿用内部 `jiandan_*` 表，对外规则标识为 `rule=zhongyong`、`sub_rule=zhongyong/nanque`，不新增“简单麻将”规则。
+- 新增 `nanque_stats`：南雀基础统计和番种统计。统计读取通用逐局指标，对外规则标识为 `rule=zhongyong`、`sub_rule=zhongyong/nanque`，不新增“简单麻将”规则。
 - `fan_dict` 新增 `riichi` 和 `nanque` 中文番种字典。
 - 基础统计行新增 `mode_fan_stats`，只统计该行 `mode` 的番种。原 `fan_stats` 仍为全历史番种合计，放在第一行；按匹配/自定义或局制筛选时请使用 `mode_fan_stats`。
 - `ranked_stats` 以六种评级规则 ID 为键，各项为按 `mode` 分组的匹配统计数组。四人立直与三人立直、川麻血战与血流换三张分别统计，不混入自定义房。立直统计来自已保存的日麻统计，其他规则来自每玩家指标；缺少统计数据的历史对局可能无法补齐，与记录列表的对局数可能不同。
@@ -229,5 +229,5 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 Bot API 与 `/api/player` 等同走现有 `location /api/` 反代，部署 Node 新版本并配置 `BOT_API_JWT_SECRET` 即可，**无需修改 Nginx**。
 
 评级和南雀统计使用游戏服务已有的数据库表，请先部署包含六种独立评级及南雀统计的 Python 版本，再更新 Node。
-当前 Python 版本首次启动会按新 Elo 算法执行一次历史重算，并清除段位规则的旧 Elo；各评级池独立处理，段位与 PT 保留。重算在事务中保存备份及完成标记，失败时回滚并中止启动，成功后再次启动会跳过。更新前应备份数据库并检查启动日志。
+新 Elo 算法及段位规则旧 Elo 清理属于发行版26的历史升级步骤，一次性工具已退役。当前 Python 启动只初始化正常运行需要的结构，不重算评级；数据库中的升级备份和完成标记保留。尚未完成旧数据升级的实例须先另行备份、修复和验证，不能仅靠重启服务完成历史升级。
 Bot 查询只读取当前评级和已保存的结算片段，不触发重算；无法补齐的历史结算字段仍为 `null`。

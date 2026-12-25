@@ -11,6 +11,7 @@
       <el-radio-group v-model="kindFilter" size="small" @change="onFilterChange">
         <el-radio-button label="">全部类型</el-radio-button>
         <el-radio-button label="tile_face">牌面</el-radio-button>
+        <el-radio-button label="hongque_tile_face">虹雀牌面</el-radio-button>
         <el-radio-button label="tile_background">牌面背景</el-radio-button>
       </el-radio-group>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
@@ -56,6 +57,7 @@
 
     <div class="pager">
       <el-pagination
+        v-if="total > 0"
         background
         layout="total, prev, pager, next"
         :total="total"
@@ -105,6 +107,7 @@
 </template>
 
 <script setup>
+import { useAdminListState } from '@/composables/useAdminListState'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import adminApi from '@/api/adminClient'
@@ -112,9 +115,10 @@ import adminApi from '@/api/adminClient'
 const items = ref([])
 const loading = ref(false)
 const acting = ref(false)
-const statusFilter = ref('pending')
-const kindFilter = ref('')
-const page = ref(1)
+const { saved, remember } = useAdminListState()
+const statusFilter = ref(saved.status ?? 'pending')
+const kindFilter = ref(saved.kind ?? '')
+const page = ref(saved.page ?? 1)
 const pageSize = 20
 const total = ref(0)
 const currentRow = ref(null)
@@ -133,7 +137,9 @@ const previewTitle = computed(() => {
 })
 
 function kindLabel(kind) {
-  return kind === 'tile_background' ? '牌面背景' : '牌面'
+  if (kind === 'tile_background') return '牌面背景'
+  if (kind === 'hongque_tile_face') return '虹雀牌面'
+  return '牌面'
 }
 
 function statusLabel(s) {
@@ -156,9 +162,7 @@ function summaryText(row) {
   if (row.kind === 'tile_background') {
     return (meta.files || []).join('、') || '—'
   }
-  const hand = meta.hand_count != null ? `手牌 ${meta.hand_count}` : ''
-  const table = meta.table_count != null ? `3D ${meta.table_count}` : ''
-  return [hand, table].filter(Boolean).join(' / ') || '—'
+  return [`共用牌面 ${meta.shared_count || 0}`, meta.config_file || ''].filter(Boolean).join(' / ')
 }
 
 function onFilterChange() {
@@ -167,6 +171,7 @@ function onFilterChange() {
 }
 
 async function load() {
+  remember({ status: statusFilter.value, kind: kindFilter.value, page: page.value })
   loading.value = true
   try {
     const res = await adminApi.get('/tile-content', {

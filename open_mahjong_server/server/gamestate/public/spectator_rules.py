@@ -1,3 +1,4 @@
+from .settlement_sync import send_game_packet
 from copy import deepcopy
 
 AI_RESERVED_MAX_USER_ID = 10
@@ -7,6 +8,14 @@ def ai_player_count(player_list) -> int:
 
 def too_many_ai_for_spectator(player_list) -> bool:
     return ai_player_count(player_list) >= 3
+
+
+def duplicate_spectator_blocked(game_state) -> bool:
+    if getattr(game_state, "duplicate_key", None):
+        return True
+    pair = getattr(game_state, "duplicate_match", None)
+    return pair is not None and (pair.data.get("wall_source") != "training"
+                                 or not getattr(game_state, "spectator_enabled", False))
 
 
 def find_player_index_by_user_id(game_state, user_id: int):
@@ -27,12 +36,12 @@ def realtime_spectator_watches_broadcast_seat(spectator, game_state, broadcast_p
 
 async def deliver_realtime_spectator_message(game_state, broadcast_player_index: int, response, *, prepare_payload=None) -> None:
     """向挂在被观战玩家当前座位视角上的实时观战者推送消息。"""
-    if getattr(game_state, "duplicate_key", None):
+    if duplicate_spectator_blocked(game_state):
         return
     spectators = getattr(game_state, "realtime_spectators", None)
     if not spectators:
         return
-    base_payload = response.dict(exclude_none=True) if hasattr(response, "dict") else response
+    base_payload = response.model_dump(exclude_none=True) if hasattr(response, "dict") else response
     if not isinstance(base_payload, dict):
         base_payload = dict(base_payload)
     for sp in list(spectators):
@@ -55,6 +64,6 @@ async def deliver_realtime_spectator_message(game_state, broadcast_player_index:
             payload = deepcopy(payload)
             prepare_payload(payload)
         try:
-            await conn.websocket.send_json(payload)
+            await send_game_packet(game_state, conn.websocket, payload, broadcast_player_index)
         except Exception:
             pass

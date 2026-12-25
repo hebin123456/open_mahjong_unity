@@ -10,6 +10,8 @@ import asyncio
 import importlib
 import logging
 
+from ..hand_slot_utils import bot_ask_hand_game_status
+
 logger = logging.getLogger(__name__)
 
 # room_rule -> 该玩法自带的机器人模块（暴露 play_bot(state, index, tick)）
@@ -59,15 +61,20 @@ async def _wait_until_waiting(game_state, player_index: int) -> bool:
 async def offline_auto_action(game_state, player_index: int, action_list: list, game_status: str):
     """掉线玩家由现成机器人接管：出牌、吃碰杠胡都按机器人策略决策。"""
     try:
-        module_path = _PLAY_BOT_MODULES.get(getattr(game_state, "room_rule", ""))
+        if "cut" in action_list and _skip_offline_first_cut(game_state, game_state.player_list[player_index]):
+            return
+        rule = getattr(game_state, "room_rule", "")
+        module_path = _PLAY_BOT_MODULES.get(rule)
         if module_path is not None:
             if not await _wait_until_waiting(game_state, player_index):
                 logger.warning(f"掉线托管 {player_index} 未进入操作窗口，跳过本次派发")
                 return
             module = importlib.import_module(module_path, __package__)
-            await module.play_bot(
-                game_state, player_index, getattr(game_state, "server_action_tick", 0)
-            )
+            tick = getattr(game_state, "server_action_tick", 0)
+            if rule == "hongkong":
+                await module.play_bot(game_state, player_index, action_list, game_status, tick)
+            else:
+                await module.play_bot(game_state, player_index, tick)
             return
 
         from ..ai.smart_bot_ai import smart_bot_action
@@ -76,13 +83,32 @@ async def offline_auto_action(game_state, player_index: int, action_list: list, 
         logger.error(f"掉线托管 {player_index} 执行失败: {e}", exc_info=True)
 
 
+async def _auto_dingque_on_disconnect(game_state, player_index: int) -> None:
+    """四川定缺阶段掉线：自动选数量最少的花色。"""
+    try:
+        player = game_state.player_list[player_index]
+        counts = {1: 0, 2: 0, 3: 0}
+        for t in player.hand_tiles:
+            counts[t // 10] = counts.get(t // 10, 0) + 1
+        suit = min(counts, key=lambda s: counts[s])
+        await game_state.action_queues[player_index].put({"action_type": "dingque", "target_tile": suit})
+        game_state.action_events[player_index].set()
+        logger.info(f"掉线托管 {player_index} ({player.username}) 自动定缺 suit={suit}")
+    except Exception as e:
+        logger.error(f"掉线托管 {player_index} 自动定缺失败: {e}", exc_info=True)
+
+
 def schedule_offline_auto_on_disconnect(game_state, user_id: int) -> None:
-    """玩家刚掉线时：若当前巡仍有待操作，立即派发托管，不必等下次 broadcast / 超时。"""
+    """
+    玩家刚掉线时：若当前巡仍有待操作，立即派发托管，不必等下次 broadcast / 超时。
+    全员掉线即将销毁对局时不派发。
+    """
     player = next((p for p in game_state.player_list if p.user_id == user_id), None)
     if player is None:
         return
 
-    from ..hand_slot_utils import bot_ask_hand_game_status
+    _mark_offline_first_cut_protection(player)
+
     from ..lifecycle import all_humans_offline, start_owned_task
     if all_humans_offline(game_state):
         return
@@ -92,11 +118,21 @@ def schedule_offline_auto_on_disconnect(game_state, user_id: int) -> None:
     if not action_list:
         return
 
+    if getattr(game_state, "game_status", None) == "waiting_dingque" and "dingque" in action_list:
+        start_owned_task(game_state, _auto_dingque_on_disconnect(game_state, player_index))
+        return
+
     status = bot_ask_hand_game_status(game_state, player_index)
     logger.info(
         f"掉线即时托管：user_id={user_id}, player_index={player_index}, "
         f"status={status}, actions={action_list}"
     )
-    start_owned_task(
-        game_state, offline_auto_action(game_state, player_index, action_list, status)
-    )
+
+    # 长沙沿用摸切机器人逻辑（含起手胡/海底等状态）
+    if getattr(game_state, "room_rule", None) == "changsha":
+        from ..ai.auto_cut_ai import auto_cut_action
+
+        start_owned_task(game_state, auto_cut_action(game_state, player_index, action_list, status))
+        return
+
+    start_owned_task(game_state, offline_auto_action(game_state, player_index, action_list, status))

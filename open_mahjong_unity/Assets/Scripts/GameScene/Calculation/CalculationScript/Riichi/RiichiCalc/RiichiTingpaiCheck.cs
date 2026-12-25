@@ -12,7 +12,7 @@ namespace Riichi {
             11, 19, 21, 29, 31, 39, 41, 42, 43, 44, 45, 46, 47
         };
 
-        public HashSet<int> TingpaiCheck(List<int> handTileList, List<string> combinationList) {
+        public HashSet<int> TingpaiCheck(List<int> handTileList, List<string> combinationList, bool countMelds = false) {
             var normalized = NormalizeHand(handTileList);
 
             _waitingTiles.Clear();
@@ -26,22 +26,36 @@ namespace Riichi {
             var pt = new RiichiPlayerTiles(normalized, combinationList, completeStep);
             NormalCheck(pt);
 
-            _waitingTiles.RemoveWhere(t => InvalidTiles.Contains(t));
+            var owned = new Dictionary<int, int>();
+            void CountTile(int tile) {
+                tile = RiichiTileUtil.Normalize(tile);
+                owned[tile] = owned.TryGetValue(tile, out int count) ? count + 1 : 1;
+            }
+            foreach (int tile in normalized) CountTile(tile);
+            if (countMelds) {
+                foreach (string meld in combinationList) {
+                    if (string.IsNullOrEmpty(meld) || !int.TryParse(meld.Substring(1), out int tile)) continue;
+                    if (meld[0] == 's') {
+                        CountTile(tile - 1); CountTile(tile); CountTile(tile + 1);
+                    } else {
+                        int count = meld[0] == 'g' || meld[0] == 'G' ? 4 : 3;
+                        for (int i = 0; i < count; i++) CountTile(tile);
+                    }
+                }
+            }
+            _waitingTiles.RemoveWhere(t => InvalidTiles.Contains(t) || (owned.TryGetValue(t, out int count) && count >= 4));
             return new HashSet<int>(_waitingTiles);
         }
 
-        public static HashSet<int> TingpaiCheckStatic(List<int> handTileList, List<string> combinationList, bool debug = false) {
+        public static HashSet<int> TingpaiCheckStatic(List<int> handTileList, List<string> combinationList, bool debug = false, bool countMelds = false) {
             var checker = new RiichiTingpaiCheck();
-            return checker.TingpaiCheck(handTileList, combinationList);
+            return checker.TingpaiCheck(handTileList, combinationList, countMelds);
         }
 
         private static List<int> NormalizeHand(List<int> handTileList) {
             var res = new List<int>(handTileList.Count);
             foreach (int t in handTileList) {
-                if (t == 105) res.Add(15);
-                else if (t == 205) res.Add(25);
-                else if (t == 305) res.Add(35);
-                else res.Add(t);
+                res.Add(RiichiTileUtil.Normalize(t));
             }
             res.Sort();
             return res;
@@ -92,32 +106,7 @@ namespace Riichi {
         }
 
         private void NormalCheck(RiichiPlayerTiles pt) {
-            if (!BlockCheck(pt)) return;
-            var allList = TraverseQuetou(pt);
-            var endList = new List<RiichiPlayerTiles>();
-            while (allList.Count > 0) {
-                var cur = allList[allList.Count - 1];
-                allList.RemoveAt(allList.Count - 1);
-                TraverseKezi(cur, allList);
-                TraverseDazi(cur, allList);
-                if (cur.CompleteStep >= 11) endList.Add(cur);
-            }
-
-            foreach (var item in endList) {
-                if (item.HandTiles.Count == 1) {
-                    _waitingTiles.Add(item.HandTiles[0]);
-                } else if (item.HandTiles.Count == 2) {
-                    int a = item.HandTiles[0], b = item.HandTiles[1];
-                    if (a == b) {
-                        _waitingTiles.Add(a);
-                    } else if (a == b - 1) {
-                        if (a - 1 > 0 && a - 1 < 40) _waitingTiles.Add(a - 1);
-                        if (a + 2 > 0 && a + 2 < 40) _waitingTiles.Add(a + 2);
-                    } else if (a == b - 2) {
-                        if (a + 1 > 0 && a + 1 < 40) _waitingTiles.Add(a + 1);
-                    }
-                }
-            }
+            StandardMahjongSolver.CollectStandardWaitingTiles(pt.HandTiles, _waitingTiles, allowHonors: true, allowFifthCopy: false);
         }
 
         private static bool BlockCheck(RiichiPlayerTiles pt) {

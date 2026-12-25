@@ -2,6 +2,21 @@ using System;
 using System.Collections.Generic;
 
 public partial class GameRecordManager {
+    internal RuleReplayModule CreateShanxiReplayModule() => new RuleReplayModule {
+        ReservedWallTiles = 14,
+        Reset = () => recordShanxiTailSingle = false,
+        Clear = () => recordShanxiTailSingle = false,
+        ApplyBeforeMutation = tick => { RestoreShanxiRonDiscard(tick); return false; },
+        ConsumeWallTile = action => { ConsumeShanxiRecordWallTile(action); return true; },
+        OnAfterCutMutation = (tick, cutTile, player, position) => {
+            if (tick.Count > 3 && tick[3] == "C") {
+                GameCanvas.Instance.ShowActionDisplay(position, "riichi", "shanxi");
+                SoundManager.Instance.PlayActionSound(position, "riichi", player.voice_used);
+                player.knownConcealedDiscards.Add(cutTile);
+            }
+        },
+    };
+
     private bool recordShanxiTailSingle;
     private bool IsShanxiRecord() => ReadGameTitleString(gameRecord?.gameTitle, "rule", "") == "shanxi";
     private void RestoreShanxiRonDiscard(IReadOnlyList<string> tick) {

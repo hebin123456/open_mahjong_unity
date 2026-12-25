@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from itertools import combinations
 from typing import Iterable, Sequence
 
-from .rules import MeldShape, classify_meld, kong_win_candidates
+from .rules import MeldShape, classify_meld, kong_candidates
 from .tile import HongqueTile
 from .win_check import winning_decompositions
 
@@ -35,13 +35,6 @@ def _fits_arithmetic_slots(values: Sequence[int], slot_count: int) -> bool:
             if present <= frame:
                 return True
     return False
-
-
-def _ordered_tiles(shape: MeldShape) -> list[HongqueTile]:
-    tiles = [HongqueTile.parse(code) for code in shape.tiles]
-    if shape.base_kind == "sequence":
-        return sorted(tiles, key=lambda tile: tile.number, reverse=shape.number_step < 0)
-    return sorted(tiles, key=lambda tile: tile.colour)
 
 
 def _merge_entries(entries: Sequence[dict]) -> list[dict]:
@@ -82,11 +75,14 @@ def _same_shape_fans(shapes: Sequence[MeldShape], base_kind: str, names: dict[in
 
 
 def _same_colour_layout_fans(shapes: Sequence[MeldShape]) -> list[dict]:
-    """同花系列：按（长度，花色对应）分组，组内取最高档，不同分组可复计。"""
+    """同花系列按花色及重数对应，组内取最高档，不同分组可复计。"""
     buckets: dict[tuple[int, tuple[int, ...]], int] = defaultdict(int)
     for shape in shapes:
-        ordered = _ordered_tiles(shape)
-        buckets[(len(ordered), tuple(tile.colour for tile in ordered))] += 1
+        # 规则书第 5 页不限制牌组类型或数字方向。统一按花色排序，
+        # 避免跨红紫边界的顺子与刻子、不同起点的完整颜色环漏算。
+        # 保留重复花色，不能用 set，否则长顺子的不同花色重数会误配。
+        colours = tuple(sorted(HongqueTile.parse(code).colour for code in shape.tiles))
+        buckets[(len(colours), colours)] += 1
     entries: list[dict] = []
     for count in buckets.values():
         if count >= 4:
@@ -130,6 +126,15 @@ def _dragon_fan(shapes: Sequence[MeldShape]) -> dict | None:
             if len(numbers) == 9 and sorted(numbers) == list(range(1, 10)):
                 return _entry("一条龙", 3)
     return None
+
+
+def _is_mirror(groups: Sequence[Sequence[str]]) -> bool:
+    """Match groups about 5, preserving boundaries, lengths and multiplicity."""
+    counts = Counter(tuple(sorted(HongqueTile.parse(code).number for code in group)) for group in groups)
+    return bool(counts) and all(
+        counts[numbers] == counts[tuple(10 - number for number in reversed(numbers))]
+        for numbers in counts
+    )
 
 
 def score_partition(
@@ -180,7 +185,7 @@ def score_partition(
     if dragon:
         fans.append(dragon)
     fans.extend(_same_shape_fans(shapes, "triplet", {2: ("双同刻", 2), 3: ("三同刻", 6), 4: ("四同刻", 12)}))
-    fans.extend(_same_shape_fans(shapes, "sequence", {2: ("双同顺", 2), 3: ("三同顺", 6), 4: ("四同顺", 12)}))
+    fans.extend(_same_shape_fans(shapes, "sequence", {2: ("双同顺", 1), 3: ("三同顺", 3), 4: ("四同顺", 6)}))
     fans.extend(_same_colour_layout_fans(shapes))
     consecutive = _consecutive_sequence_fan(shapes)
     if consecutive:
@@ -222,9 +227,9 @@ def score_partition(
     elif colour_count == 3:
         fans.append(_entry("三色", 6))
     if tiles and all(tile.colour % 2 == 0 for tile in tiles):
-        fans.append(_entry("全纯色", 1))
+        fans.append(_entry("全纯色", 2))
     if tiles and all(tile.colour % 2 == 1 for tile in tiles):
-        fans.append(_entry("全半色", 1))
+        fans.append(_entry("全半色", 2))
 
     numbers = sorted({tile.number for tile in tiles})
     all_triplets = all(shape.base_kind == "triplet" for shape in shapes)
@@ -244,6 +249,9 @@ def score_partition(
         for group in groups
     ):
         fans.append(_entry("全带幺", 2))
+
+    if _is_mirror(groups):
+        fans.append(_entry("镜像", 2))
 
     is_heavenly = self_draw and before_first_discard and concealed
     if is_heavenly:
@@ -285,7 +293,7 @@ def score_partition(
     }
 
 
-def best_win_result(
+def all_win_results(
     hand: Iterable[str],
     open_melds: Sequence[dict],
     *,
@@ -293,39 +301,58 @@ def best_win_result(
     before_first_discard: bool,
     wall_empty: bool,
     allow_kong_win: bool = False,
-) -> dict | None:
-    results = [
-        score_partition(
-            decomposition["groups"],
-            open_melds,
-            pair=decomposition["pair"],
-            self_draw=self_draw,
-            before_first_discard=before_first_discard,
-            wall_empty=wall_empty,
-        )
-        for decomposition in winning_decompositions(hand, open_melds)
-    ]
-    if allow_kong_win:
-        # 杠和拆解：自摸的牌可并入明牌完成和牌。按“杠后虚拟状态”计分，
-        # 展示时仍保留真实手牌与明牌（由调用方决定 winning_hand/melds）。
-        hand_codes = [HongqueTile.parse(code).code for code in hand]
-        for candidate in kong_win_candidates(hand_codes, open_melds):
-            rest = list(hand_codes)
+) -> list[dict]:
+    """Enumerate every settlement shape reachable by legal single-tile kongs.
+
+    Winning an intermediate state does not end the search. Different operation
+    orders with the same final groups are one choice, but lower scores remain
+    available for an explicit player selection.
+    """
+    codes = [HongqueTile.parse(code).code for code in hand]
+    melds = [{**meld, "tiles": list(meld["tiles"])} for meld in open_melds]
+    all_codes = codes + [code for meld in melds for code in meld["tiles"]]
+    if len(set(all_codes)) != len(all_codes) or any(classify_meld(meld["tiles"]) is None for meld in melds):
+        return []
+    visited = set()
+    results = {}
+
+    def visit(remaining, current, steps):
+        key = tuple(tuple(sorted(meld["tiles"])) for meld in current)
+        if key in visited:
+            return
+        visited.add(key)
+        for decomposition in winning_decompositions(remaining, current):
+            score = score_partition(
+                decomposition["groups"], current, pair=decomposition["pair"],
+                self_draw=self_draw, before_first_discard=before_first_discard,
+                wall_empty=wall_empty,
+            )
+            shape = tuple(sorted(tuple(sorted(group)) for group in score["groups"]))
+            if shape not in results:
+                results[shape] = {**score, "kong_steps": list(steps)}
+        if not (allow_kong_win and self_draw and remaining):
+            return
+        for candidate in kong_candidates(remaining, current):
+            rest = list(remaining)
             for code in candidate["hand_tiles"]:
                 rest.remove(code)
-            melds_after = [dict(meld) for meld in open_melds]
-            melds_after[candidate["meld_index"]]["tiles"] = list(candidate["tiles"])
-            results.extend(
-                score_partition(
-                    decomposition["groups"],
-                    melds_after,
-                    pair=decomposition["pair"],
-                    self_draw=self_draw,
-                    before_first_discard=before_first_discard,
-                    wall_empty=wall_empty,
-                )
-                for decomposition in winning_decompositions(rest, melds_after)
-            )
-    if not results:
-        return None
-    return max(results, key=lambda result: (result["points"], result["fan_total"], result["base"]))
+            after = [{**meld, "tiles": list(meld["tiles"])} for meld in current]
+            after[candidate["meld_index"]]["tiles"] = list(candidate["tiles"])
+            visit(rest, after, [*steps, candidate])
+
+    visit(codes, melds, [])
+    return sorted(results.values(), key=lambda result: (
+        -result["points"], -result["fan_total"], -result["base"],
+        len(result["kong_steps"]),
+        tuple(sorted(tuple(sorted(group)) for group in result["groups"])),
+    ))
+
+
+def best_win_result(
+    hand: Iterable[str], open_melds: Sequence[dict], *, self_draw: bool,
+    before_first_discard: bool, wall_empty: bool, allow_kong_win: bool = False,
+) -> dict | None:
+    results = all_win_results(hand, open_melds, self_draw=self_draw,
+        before_first_discard=before_first_discard, wall_empty=wall_empty,
+        allow_kong_win=allow_kong_win)
+    return results[0] if results else None

@@ -18,15 +18,16 @@ public static class SpecialLiujuCaptions {
         return huClass switch {
             "four_wind_abort" => "四风连打",
             "four_kan_abort" => "四杠散了",
-            "four_riichi_abort" => "四人立直",
+            "four_riichi_abort" => "四家立直",
             "three_ron_abort" => "三家和流局",
             _ => "流局",
         };
     }
 
-    /// <summary>九种九牌（日麻）/ 九老峰回（古典）。</summary>
+    /// <summary>日麻与夺彩共用「九种九牌」，古典称「九老峰回」。</summary>
     public static string JiuzhongjiupaiCaption(string roomRule) {
-        return roomRule == "riichi" ? "九种九牌" : "九老峰回";
+        return roomRule == ClassicalGameState.RuleId || (roomRule != null && roomRule.StartsWith("classical/", System.StringComparison.Ordinal))
+            ? "九老峰回" : "九种九牌";
     }
 
     /// <summary>牌谱回放用：按规则名解析标题。</summary>

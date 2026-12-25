@@ -114,6 +114,119 @@ public static class ShanghaiTipsValidation {
             manifest.RecordDangerUsesWaitHint = false;
             Check("未接入普通提示筛选的规则路径保持结构语义", Danger(Player(open, melds, 2, false), 1).SetEquals(new[] {44}));
         } finally { manifest.RecordDangerUsesWaitHint = savedFilter; }
+        Check("清三混二碰二默认关闭", manifest.CreateRoomDefaults[ShanghaiHandCalculator.Qing3Hun2Peng2Key] is bool defaultProfile && !defaultProfile);
+        foreach (var pattern in new[] {
+            new {Name="清一色", Hand=new List<int> {11,12,13,12,13,14,15,16,17,19,19}, Melds=new List<string> {"s18"}, Old=8, New=16, Fan=3},
+            new {Name="混一色", Hand=new List<int> {11,12,13,12,13,14,15,16,17,41,41}, Melds=new List<string> {"s18"}, Old=4, New=8, Fan=2},
+            new {Name="碰碰和", Hand=new List<int> {21,21,21,31,31,31,14,14,14,22,22}, Melds=new List<string> {"k11"}, Old=4, New=8, Fan=2},
+        }) {
+            foreach (bool enabled in new[] {false, true}) {
+                var config = new Dictionary<string, object> {{ShanghaiHandCalculator.Qing3Hun2Peng2Key, enabled}};
+                int tile = pattern.Hand.Last();
+                var before = pattern.Hand.Take(pattern.Hand.Count - 1).ToList();
+                int points = enabled ? pattern.New : pattern.Old;
+                string suffix = pattern.Name + (enabled ? "开" : "关");
+                Check("配置番值计分" + suffix, ShanghaiHandCalculator.Score(pattern.Hand, pattern.Melds, 1, false, 1, enabled) == points);
+                var hint = RuleTips.DescribeWaitingTile(manifest, new WaitHintQuery {
+                    SubRule="shanghai/qiaoma", HandWithWin=pattern.Hand, HepaiTile=tile,
+                    Melds=pattern.Melds, SelfFlowers=new List<int> {51}, HepaiLimit=1, DetailedConfig=config,
+                });
+                Check("实时提示使用房间番值" + suffix, hint.Kind == WaitTileHint.KindRon && hint.Label == $"敲牌后 {points}分");
+                var profilePlayer = Player(before, pattern.Melds, 1, true);
+                var context = Context(profilePlayer, 1); context.DetailedConfig = config;
+                var waits = ShanghaiHandCalculator.Waits(before, pattern.Melds);
+                var replay = RecordWaitHintCalculator.BuildQueries(context, before, waits.ToList()).Single(q => q.HepaiTile == tile);
+                Check("牌谱提示读取自己的配置" + suffix, RuleTips.DescribeWaitingTile(manifest, replay).Label == hint.Label);
+                var preview = RecordWaitHintCalculator.BuildQueries(context, before, waits.ToList(), 29).Single(q => q.HepaiTile == tile);
+                Check("切牌预览同步房间番值" + suffix, RuleTips.DescribeWaitingTile(manifest, preview).Label == hint.Label);
+            }
+            string encoded = $"{pattern.Name}（{pattern.Fan}番）";
+            Check("结算牌谱番值显示" + pattern.Name, manifest.FanNameText("shanghai/qiaoma", encoded) == pattern.Name
+                && manifest.FanValueText("shanghai/qiaoma", encoded) == $"{pattern.Fan}番");
+        }
+        Check("缺省牌谱番值维持旧清一色", ShanghaiHandCalculator.Score(new List<int> {11,12,13,12,13,14,15,16,17,19,19}, new List<string> {"s18"}, 1, false) == 8);
+        Check("天敲默认关闭", manifest.CreateRoomDefaults[ShanghaiHandCalculator.EnableTianQiaoKey] is bool defaultTian && !defaultTian);
+        var tianHand = new List<int>(plain) {44};
+        Check("天敲两番不复合门清", ShanghaiHandCalculator.Score(tianHand, new List<string>(), 1, false, 1, false, true) == 8);
+        Check("天敲不改变缺省计分", ShanghaiHandCalculator.Score(tianHand, new List<string>(), 1, false) == 4);
+        Check("天敲无花仅计两番", ShanghaiHandCalculator.Score(tianHand, new List<string>(), 0, false, 1, false, true) == 44);
+        Check("天敲自摸不复合门清", ShanghaiHandCalculator.Score(tianHand, new List<string>(), 1, true, 1, false, true) == 8);
+        Check("天敲有花按两番计算", ShanghaiHandCalculator.Score(tianHand, new List<string>(), 3, false, 1, false, true) == 16);
+        var tianKongHand = new List<int> {21,22,23,31,32,33,17,18,19,44,44};
+        Check("天敲暗杠不恢复门清", ShanghaiHandCalculator.Score(tianKongHand, new List<string>{"G11"}, 1, false, 1, false, true) == 16);
+        Check("普通暗杠仍计门清", ShanghaiHandCalculator.Score(tianKongHand, new List<string>{"G11"}, 1, false, 1, false, false) == 8);
+        foreach (bool profile in new[] {false,true}) {
+            Check("天敲仍可复合混一色"+profile, ShanghaiHandCalculator.Score(new List<int>{11,12,13,12,13,14,15,16,17,17,18,19,44,44}, new List<string>(), 1, false, 1, profile, true) == 16);
+            Check("天敲仍可复合碰碰和"+profile, ShanghaiHandCalculator.Score(new List<int>{11,11,11,14,14,14,21,21,21,31,31,31,44,44}, new List<string>(), 1, false, 1, profile, true) == 16);
+        }
+        foreach (var row in new[] {
+            new {Name="首次出牌候选", Tags=new List<string>(), Discards=new List<int>(), Melds=new List<string>(), Qual=(string)null, Expected=true},
+            new {Name="再次出牌", Tags=new List<string>(), Discards=new List<int>{15}, Melds=new List<string>(), Qual=(string)null, Expected=false},
+            new {Name="有人暗杠", Tags=new List<string>(), Discards=new List<int>(), Melds=new List<string>{"G11"}, Qual=(string)null, Expected=false},
+            new {Name="普通报敲不能升级", Tags=new List<string>{"declared_ready"}, Discards=new List<int>(), Melds=new List<string>(), Qual="public", Expected=false},
+            new {Name="已天敲后鸣牌保留", Tags=new List<string>{"declared_ready","tian_qiao"}, Discards=new List<int>{15}, Melds=new List<string>{"k11"}, Qual="tian_qiao", Expected=true},
+            new {Name="权威牌谱资格", Tags=new List<string>{"declared_ready"}, Discards=new List<int>{15}, Melds=new List<string>(), Qual="tian_qiao", Expected=true},
+            new {Name="缺少旧谱状态不推断", Tags=(List<string>)null, Discards=new List<int>(), Melds=new List<string>(), Qual=(string)null, Expected=false},
+        }) {
+            foreach (bool enabled in new[] {false,true}) {
+                var ctx = new RecordTipsContext {
+                    RoomRule="shanghai",SubRule="shanghai/qiaoma",SelfTags=row.Tags,ReadyQualification=row.Qual,
+                    SelfHuapaiList=new List<int>{51},DetailedConfig=new Dictionary<string,object>{{"enable_tian_qiao",enabled}},
+                    PlayersByPosition=new Dictionary<string,RecordTipsPlayerVisible>{
+                        {"self",new RecordTipsPlayerVisible{DiscardTiles=row.Discards,CombinationTiles=new List<string>()}},
+                        {"left",new RecordTipsPlayerVisible{DiscardTiles=new List<int>(),CombinationTiles=row.Melds}},
+                    },
+                };
+                var query = RecordWaitHintCalculator.BuildQueries(ctx,plain,new List<int>{44}).Single();
+                bool expected = enabled && row.Expected;
+                string suffix = row.Name + (enabled ? "开" : "关");
+                Check("天敲资格"+suffix, ShanghaiHandCalculator.CountsTianQiao(query) == expected);
+                Check("天敲实时与牌谱提示"+suffix, RuleTips.DescribeWaitingTile(manifest,query).Label == $"敲牌后 {(expected ? 8 : 4)}分");
+            }
+        }
+        Check("天敲结算番值", manifest.FanNameText("shanghai/qiaoma","天敲（2番）") == "天敲"
+            && manifest.FanValueText("shanghai/qiaoma","天敲（2番）") == "2番"
+            && manifest.FanValueText("shanghai/qiaoma","天敲") == "2番");
+        Check("禁垃圾和大吊默认关闭", manifest.CreateRoomDefaults[ShanghaiHandCalculator.ForbidLajiheDadiaoKey] is bool defaultException && !defaultException);
+        var dadiaoMelds = new List<string> {"s12","s22","s32","s18"};
+        foreach (bool enabled in new[] {false,true}) {
+            var config = new Dictionary<string,object> {{ShanghaiHandCalculator.ForbidLajiheDadiaoKey, enabled}};
+            foreach (var row in new[] {
+                new {Name="一花垃圾和", Hand=open, Melds=melds, Flowers=1, Kind=WaitTileHint.KindNone, Label="未满足"},
+                new {Name="二花垃圾和", Hand=open, Melds=melds, Flowers=2, Kind=WaitTileHint.KindNone, Label="未起和"},
+                new {Name="三花垃圾和", Hand=open, Melds=melds, Flowers=3, Kind=WaitTileHint.KindNone, Label="未起和"},
+                new {Name="无花垃圾和", Hand=open, Melds=melds, Flowers=0, Kind=WaitTileHint.KindNone, Label="未起和"},
+                new {Name="单独大吊", Hand=new List<int>{44}, Melds=dadiaoMelds, Flowers=1, Kind=WaitTileHint.KindRon, Label="敲牌后 4分"},
+                new {Name="无花大吊", Hand=new List<int>{44}, Melds=dadiaoMelds, Flowers=0, Kind=WaitTileHint.KindRon, Label="敲牌后 22分"},
+                new {Name="大吊混一色", Hand=new List<int>{44}, Melds=new List<string>{"s12","s13","s15","s18"}, Flowers=1, Kind=WaitTileHint.KindRon, Label="敲牌后 8分"},
+            }) {
+                string suffix = row.Name + (enabled ? "开" : "关");
+                var query = Query(row.Hand, row.Melds, row.Flowers, 1); query.DetailedConfig = config;
+                var expectedKind = enabled ? WaitTileHint.KindNone : row.Kind;
+                string expectedLabel = enabled ? "未满足" : row.Label;
+                var hint = RuleTips.DescribeWaitingTile(manifest, query);
+                Check("禁和开关实时标签"+suffix, hint.Kind == expectedKind && hint.Label == expectedLabel);
+                var waiting = ShanghaiHandCalculator.Waits(row.Hand, row.Melds);
+                Check("禁和开关不清空结构待牌"+suffix, waiting.Contains(44));
+                var player = Player(row.Hand,row.Melds,row.Flowers,true);
+                var ctx = Context(player,1); ctx.DetailedConfig = config;
+                var replayQuery = RecordWaitHintCalculator.BuildQueries(ctx,row.Hand,waiting.ToList()).Single(q=>q.HepaiTile==44);
+                var replay = RuleTips.DescribeWaitingTile(manifest,replayQuery);
+                Check("禁和开关牌谱提示一致"+suffix, replay.Kind==hint.Kind && replay.Label==hint.Label);
+                var preview = RecordWaitHintCalculator.BuildQueries(ctx,row.Hand,waiting.ToList(),29).Single(q=>q.HepaiTile==44);
+                Check("禁和开关切牌预览一致"+suffix, RuleTips.DescribeWaitingTile(manifest,preview).Label==hint.Label);
+                var players = new Dictionary<string,GameRecordManager.RecordPlayer>{{"left",player}};
+                var danger = RecordChongHintCalculator.ComputeDangerTiles(players,"shanghai",null,"shanghai/qiaoma",p=>ctx);
+                Check("禁和开关牌谱放铳过滤"+suffix, danger.Contains(44)==(hint.Kind==WaitTileHint.KindRon));
+                player.tagList.Clear(); ctx.SelfTags.Clear();
+                Check("禁和开关不绕过报敲"+suffix, RecordChongHintCalculator.ComputeDangerTiles(players,"shanghai",null,"shanghai/qiaoma",p=>ctx).Count==0);
+            }
+            Check("无门槛大吊不受附属开关影响"+enabled, ShanghaiHandCalculator.Score(new List<int>{44,44},dadiaoMelds,1,false,0,false,false,enabled)==4);
+            foreach (bool profile in new[] {false,true}) {
+                Check("禁和大吊复合混一色仍禁止"+enabled+profile, ShanghaiHandCalculator.Score(new List<int>{44,44},new List<string>{"s12","s13","s15","s18"},1,false,1,profile,false,enabled)==(enabled?0:profile?16:8));
+                Check("禁和开关不改变天敲门清排除"+enabled+profile, ShanghaiHandCalculator.Score(tianHand,new List<string>(),1,false,1,profile,true,enabled)==8);
+            }
+        }
         return checks.ToArray();
     }
 }

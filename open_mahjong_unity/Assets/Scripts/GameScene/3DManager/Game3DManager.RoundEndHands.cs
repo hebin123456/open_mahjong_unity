@@ -20,6 +20,16 @@ public partial class Game3DManager {
         if (request == null || request.HepaiPlayerHand == null || request.HepaiPlayerHand.Length == 0) {
             yield break;
         }
+        // A fast win response can arrive before the discard/draw animation has
+        // created its physical tile. Let its owner finish before taking or revealing it.
+        int generation = _handAnimationGeneration;
+        while (HasPendingRecordStepAnimations(request.WinnerPosition)
+            || (request.WinTileMode != HepaiWinTilePresentMode.TsumoTravel
+                && IsHandAnimPlayer(request.DiscardPlayerPosition)
+                && HasPendingRecordStepAnimations(request.DiscardPlayerPosition))) {
+            yield return null;
+            if (generation != _handAnimationGeneration) yield break;
+        }
         ResetHandRevealAnimators();
         string pos = request.WinnerPosition;
         PosPanel3D panel = GetPosPanel(pos);
@@ -28,21 +38,33 @@ public partial class Game3DManager {
         int winTileId = hand[hand.Length - 1];
         int[] closed = new int[hand.Length - 1];
         System.Array.Copy(hand, closed, closed.Length);
-        System.Array.Sort(closed, TileIdOrder.Comparer);
+        closed = OrderRoundEndClosedHand(pos, closed);
+        SuspendWashizuPublicHand(pos);
         ForceHandRevealIdle(panel);
-        ClearHandCardsPosition(panel.cardsPosition);
         if (request.IsQianggang && request.WinTileMode == HepaiWinTilePresentMode.RonInstantThenPause) {
             RecycleRobbedAddedKongSource(request);
         }
         switch (request.WinTileMode) {
+            case HepaiWinTilePresentMode.RonRevealClosedHand:
+            case HepaiWinTilePresentMode.WholeHandReveal:
+                LayRoundEndClosedFaceHandAtPosition(pos,
+                    request.WinTileMode == HepaiWinTilePresentMode.RonRevealClosedHand ? closed : hand);
+                request.OnHandReady?.Invoke();
+                yield return new WaitForSeconds(HepaiRevealTiming.TravelSeconds);
+                break;
             case HepaiWinTilePresentMode.TsumoTravel:
-                yield return CoTsumoTravelReveal(pos, panel, closed, winTileId);
+                yield return CoTsumoTravelReveal(pos, panel, closed, winTileId, request.OnHandReady);
                 break;
             case HepaiWinTilePresentMode.GuobiaoRonTravelFromRiver:
-                yield return CoGuobiaoRonTravelFromRiver(pos, panel, closed, winTileId, request.DiscardPlayerPosition);
+                yield return CoGuobiaoRonTravelFromRiver(pos, panel, closed, winTileId, request.DiscardPlayerPosition, request.OnHandReady);
                 break;
             case HepaiWinTilePresentMode.RonInstantThenPause:
-                LayRoundEndFaceHandAtPosition(pos, hand);
+                ClearHandCardsPosition(panel.cardsPosition);
+                for (int i = 0; i < closed.Length; i++) {
+                    Set3DTile(closed[i], panel.cardsPosition, "Record", pos);
+                }
+                Set3DTile(winTileId, panel.cardsPosition, "Record", pos, usePresentationCopy: true);
+                request.OnHandReady?.Invoke();
                 yield return new WaitForSeconds(HepaiRevealTiming.TravelSeconds);
                 break;
         }
@@ -53,15 +75,37 @@ public partial class Game3DManager {
     /// <summary>多家荣和：同一帧摆好全部赢家手牌并同时触发倒牌动画。</summary>
     public IEnumerator PlayMultipleHepaiHandReveals(IList<HepaiPresentationRequest> requests) {
         if (requests == null || requests.Count == 0) yield break;
+        // 与单家荣和相同，先等弃牌落河；快响应不能在实体牌生成前取走牌源。
+        int generation = _handAnimationGeneration;
+        foreach (HepaiPresentationRequest request in requests) {
+            if (request == null) continue;
+            while ((IsHandAnimPlayer(request.WinnerPosition)
+                    && HasPendingRecordStepAnimations(request.WinnerPosition))
+                || (IsHandAnimPlayer(request.DiscardPlayerPosition)
+                    && HasPendingRecordStepAnimations(request.DiscardPlayerPosition))) {
+                yield return null;
+                if (generation != _handAnimationGeneration) yield break;
+            }
+        }
         ResetHandRevealAnimators();
         List<PosPanel3D> revealPanels = new List<PosPanel3D>();
+        var claimedSources = new HashSet<string>();
         for (int i = 0; i < requests.Count; i++) {
             HepaiPresentationRequest request = requests[i];
             if (request == null || request.HepaiPlayerHand == null || request.HepaiPlayerHand.Length == 0) continue;
             PosPanel3D panel = GetPosPanel(request.WinnerPosition);
             if (panel == null) continue;
             ForceHandRevealIdle(panel);
-            LayRoundEndFaceHandAtPosition(request.WinnerPosition, request.HepaiPlayerHand);
+            bool takeRiver = request.WinTileMode == HepaiWinTilePresentMode.GuobiaoRonTravelFromRiver;
+            int winningId = request.HepaiPlayerHand[request.HepaiPlayerHand.Length - 1];
+            string sourceKey = request.DiscardPlayerPosition + ":" + winningId;
+            bool firstClaim = takeRiver && claimedSources.Add(sourceKey);
+            GameObject source = firstClaim
+                ? TryTakeLastDiscardObjectForRon(winningId, request.DiscardPlayerPosition) : null;
+            // 一炮多响共享同一实体牌；后续赢家才使用展示副本。首家缺牌源时不能凭空补牌。
+            LayRoundEndFaceHandAtPosition(request.WinnerPosition, request.HepaiPlayerHand,
+                source, spawnWinningCopy: !firstClaim);
+            request.OnHandReady?.Invoke();
             revealPanels.Add(panel);
         }
         if (revealPanels.Count == 0) yield break;
@@ -81,7 +125,7 @@ public partial class Game3DManager {
             request.HepaiTile);
         if (source == null) return;
         ClearLastJiagangIfMatches(request.DiscardPlayerPosition, source);
-        source.transform.SetParent(null, worldPositionStays: true);
+        TableWorldObjectMount.AttachDetached(source.transform, true);
         MahjongObjectPool.Instance.Return(-1, source);
     }
     /// <summary>
@@ -103,6 +147,11 @@ public partial class Game3DManager {
         }
         ResetHandRevealAnimators();
         bool isSelfWinner = request.WinnerPosition == "self";
+        if ((isSelfWinner || !request.IsRecordShowCardsExpanded)
+            && request.WinTileMode == HepaiWinTilePresentMode.GuobiaoRonTravelFromRiver
+            && RecordRonSourceAlreadyPresented(request)) {
+            request.WinTileMode = HepaiWinTilePresentMode.RonInstantThenPause;
+        }
         // 自家和牌：无论是否展开明牌，均与对局相同的全套倒牌演出
         if (isSelfWinner) {
             yield return PlayHepaiHandReveal(request);
@@ -120,13 +169,34 @@ public partial class Game3DManager {
         }
         yield return PlayHepaiHandReveal(request);
     }
+    // 回放逐家展示多响结算。第一家的真实来源已移入手牌后，后续赢家使用展示副本。
+    // 仍有真实河牌/加杠牌时优先使用它，避免把后续另一张同牌误认成同一来源。
+    private bool RecordRonSourceAlreadyPresented(HepaiPresentationRequest request) {
+        int tile = request.HepaiTile;
+        if (request.HuClass == "hu_self" || tile < 10) return false;
+        if (ResolveLastDiscardObject(request.DiscardPlayerPosition, tile) != null
+            || TryResolveJiagangSourceObject(request.DiscardPlayerPosition, tile) != null) return false;
+        var record = GameRecordManager.Instance;
+        if (record == null) return false;
+        foreach (var pair in record.recordPlayer_to_info) {
+            var player = pair.Value;
+            if (pair.Key != request.WinnerPosition && player != null && player.hasRonWinningTile
+                && player.tileList != null && player.tileList.Count > 0
+                && player.tileList[player.tileList.Count-1] == tile) return true;
+        }
+        return false;
+    }
     private static bool ShouldRecordShowCardsGuobiaoWinMove(HepaiPresentationRequest request) {
         if (request == null || !request.IsRecordShowCardsExpanded) return false;
         if (request.WinnerPosition == "self") return false;
         if (request.IsCuoheRon) return false;
+        if (request.KeepRonDiscardForLaterWinner) return true;
+        if (request.HuClass == "hu_self" && HepaiRevealDirector.ManifestOf(request.RecordRule)?.RonDiscardTravelSubRule != null)
+            return false;
         // A rule can use an instant reveal when no river/committed kong source exists.
         // Keep the existing TsumoTravel draw-slot path for ordinary expanded replay.
-        if (request.WinTileMode == HepaiWinTilePresentMode.RonInstantThenPause) return false;
+        if (request.WinTileMode == HepaiWinTilePresentMode.RonInstantThenPause
+            || request.WinTileMode == HepaiWinTilePresentMode.WholeHandReveal) return false;
         return HepaiRevealDirector.RonWinTileTravelsFromRiver(request.RecordRule);
     }
     /// <summary>
@@ -175,24 +245,31 @@ public partial class Game3DManager {
             yield return new WaitForSeconds(HepaiRevealTiming.PrePanelTotalSeconds);
         }
     }
-    private IEnumerator CoTsumoTravelReveal(string playerPosition, PosPanel3D panel, int[] closedSorted, int winTileId) {
+    private IEnumerator CoTsumoTravelReveal(string playerPosition, PosPanel3D panel, int[] closedSorted, int winTileId, System.Action onHandReady = null) {
         Transform target = panel.cardsPosition;
+        // Keep the old row until this coroutine actually starts, then replace it without yielding.
+        ClearHandCardsPosition(target);
         for (int i = 0; i < closedSorted.Length; i++) {
             Set3DTile(closedSorted[i], target, "Record", playerPosition);
         }
         Vector3 spawnPos = GetTsumoSpawnWorldPosition(playerPosition, target);
         Quaternion rot = RecordHandTileRotation(playerPosition);
         GameObject winObj = MahjongObjectPool.Instance.Spawn(winTileId, spawnPos, rot);
-        if (winObj == null) yield break;
+        if (winObj == null) {
+            onHandReady?.Invoke();
+            yield break;
+        }
         Tile3D winTile3D = winObj.GetComponent<Tile3D>();
         if (winTile3D != null) winTile3D.SetBackOrientationUpright();
-        winObj.transform.SetParent(target, worldPositionStays: true);
+        TableWorldObjectMount.AttachPreservingWorld(winObj.transform, target);
         int lastSlot = closedSorted.Length;
         Vector3 endPos = GetRecordHandSlotWorldPosition(playerPosition, target, lastSlot);
+        onHandReady?.Invoke();
         yield return CoLerpTransform(winObj.transform, spawnPos, rot, endPos, rot, HepaiRevealTiming.TravelSeconds);
     }
-    private IEnumerator CoGuobiaoRonTravelFromRiver(string winnerPosition, PosPanel3D panel, int[] closedSorted, int winTileId, string discardPlayerPosition) {
+    private IEnumerator CoGuobiaoRonTravelFromRiver(string winnerPosition, PosPanel3D panel, int[] closedSorted, int winTileId, string discardPlayerPosition, System.Action onHandReady = null) {
         Transform target = panel.cardsPosition;
+        ClearHandCardsPosition(target);
         for (int i = 0; i < closedSorted.Length; i++) {
             Set3DTile(closedSorted[i], target, "Record", winnerPosition);
         }
@@ -202,13 +279,15 @@ public partial class Game3DManager {
         if (riverTile != null) {
             Vector3 startPos = riverTile.transform.position;
             Quaternion startRot = riverTile.transform.rotation;
-            riverTile.transform.SetParent(target, worldPositionStays: true);
+            TableWorldObjectMount.AttachPreservingWorld(riverTile.transform, target);
             Tile3D riverTile3D = riverTile.GetComponent<Tile3D>();
             // 和牌倒牌立牌：牌背统一转 180°（旅行途中背图随牌转动）。
             if (riverTile3D != null) riverTile3D.SetBackOrientationUpright();
+            onHandReady?.Invoke();
             yield return CoLerpTransform(riverTile.transform, startPos, startRot, endPos, endRot, HepaiRevealTiming.TravelSeconds);
             yield break;
         }
+        onHandReady?.Invoke();
         Debug.LogError(
             $"CoGuobiaoRonTravelFromRiver: 荣和取河/加杠牌失败，不 spawn 兜底 winner={winnerPosition}, discarder={discardPlayerPosition}, tile={winTileId}");
         yield return new WaitForSeconds(HepaiRevealTiming.TravelSeconds);
@@ -219,6 +298,8 @@ public partial class Game3DManager {
     /// </summary>
     public void SyncRecordLastDiscardForRon(string sourcePlayerPosition, int expectedTileId) {
         if (expectedTileId < 10 || string.IsNullOrEmpty(sourcePlayerPosition)) return;
+        var declaredKong=DuocaiDeclaredKongSource(sourcePlayerPosition,expectedTileId);
+        if(declaredKong!=null){RegisterLastJiagang(sourcePlayerPosition,declaredKong,expectedTileId);return;}
         if (ResolveLastDiscardObject(sourcePlayerPosition, expectedTileId) != null) {
             return;
         }
@@ -230,12 +311,21 @@ public partial class Game3DManager {
             RegisterLastJiagang(sourcePlayerPosition, jiagangObj, expectedTileId);
             return;
         }
+        // 同一张牌的第二/第三条和牌节点没有新的河牌来源，无需再次登记。
+        int ronWinners = 0;
+        if (GameRecordManager.Instance != null) {
+            foreach (var player in GameRecordManager.Instance.recordPlayer_to_info.Values) {
+                if (player != null && player.hasRonWinningTile && player.tileList.Count > 0
+                    && player.tileList[player.tileList.Count-1] == expectedTileId && ++ronWinners > 1) return;
+            }
+        }
         Debug.LogWarning(
             $"SyncRecordLastDiscardForRon: 无法为荣和建立登记 source={sourcePlayerPosition}, tile={expectedTileId}");
     }
     private GameObject TryTakeLastDiscardObjectForRon(int expectedTileId, string discardPlayerPosition) {
-        GameObject obj = ResolveLastDiscardObject(discardPlayerPosition, expectedTileId);
-        bool fromRegisteredRiver = obj != null;
+        GameObject obj = DuocaiDeclaredKongSource(discardPlayerPosition,expectedTileId);
+        bool fromRegisteredRiver = false;
+        if(obj==null){obj=ResolveLastDiscardObject(discardPlayerPosition,expectedTileId);fromRegisteredRiver=obj!=null;}
         if (obj == null) {
             obj = TryResolveJiagangSourceObject(discardPlayerPosition, expectedTileId);
         }
@@ -261,7 +351,7 @@ public partial class Game3DManager {
         int cardsPerRow = GetRevealedHandCardsPerRow();
         int row = slotIndex / cardsPerRow;
         int col = slotIndex % cardsPerRow;
-        float colOffset = ComputeRowCenterOffset(cardsPosition, row, col, cardsPerRow, false, useHandSpacing: true);
+        float colOffset = ComputeRowCenterOffset(cardsPosition, row * cardsPerRow, col, false, useHandSpacing: true);
         Vector3 pos = HandRowOrigin(cardsPosition, widthDir);
         pos += widthDir.normalized * colOffset;
         pos += heightDir.normalized * handRowStep * row;
@@ -341,29 +431,59 @@ public partial class Game3DManager {
         }
         anim.Update(0f);
     }
-    private void LayRoundEndFaceHandAtPosition(string playerPosition, int[] hepaiPlayerHand) {
-        PosPanel3D panel = GetPosPanel(playerPosition);
-        ForceHandRevealIdle(panel);
-        Transform target = panel.cardsPosition;
-        ClearHandCardsPosition(target);
+    private void LayRoundEndFaceHandAtPosition(string playerPosition, int[] hepaiPlayerHand,
+        GameObject winningTile = null, bool spawnWinningCopy = true) {
         int last = hepaiPlayerHand[hepaiPlayerHand.Length - 1];
         int[] closed = new int[hepaiPlayerHand.Length - 1];
         System.Array.Copy(hepaiPlayerHand, closed, closed.Length);
-        System.Array.Sort(closed, TileIdOrder.Comparer);
-        for (int i = 0; i < closed.Length; i++) {
-            Set3DTile(closed[i], target, "Record", playerPosition);
-        }
-        Set3DTile(last, target, "Record", playerPosition, usePresentationCopy: true);
-    }
-    private void LayRoundEndClosedFaceHandAtPosition(string playerPosition, IList<int> handTiles) {
+        closed = OrderRoundEndClosedHand(playerPosition, closed);
+        SuspendWashizuPublicHand(playerPosition);
         PosPanel3D panel = GetPosPanel(playerPosition);
         ForceHandRevealIdle(panel);
         Transform target = panel.cardsPosition;
         ClearHandCardsPosition(target);
-        List<int> sorted = new List<int>(handTiles);
-        sorted.Sort(TileIdOrder.Comparer);
-        for (int i = 0; i < sorted.Count; i++) {
+        for (int i = 0; i < closed.Length; i++) {
+            Set3DTile(closed[i], target, "Record", playerPosition);
+        }
+        if (winningTile != null) {
+            TableWorldObjectMount.AttachPreservingWorld(winningTile.transform, target);
+            winningTile.GetComponent<Tile3D>()?.SetBackOrientationUpright();
+            winningTile.transform.SetPositionAndRotation(
+                GetRecordHandSlotWorldPosition(playerPosition, target, closed.Length),
+                RecordHandTileRotation(playerPosition));
+        } else if (spawnWinningCopy) {
+            Set3DTile(last, target, "Record", playerPosition, usePresentationCopy: true);
+        }
+    }
+    private void LayRoundEndClosedFaceHandAtPosition(string playerPosition, IList<int> handTiles) {
+        int[] sorted = OrderRoundEndClosedHand(playerPosition, handTiles);
+        SuspendWashizuPublicHand(playerPosition);
+        PosPanel3D panel = GetPosPanel(playerPosition);
+        ForceHandRevealIdle(panel);
+        Transform target = panel.cardsPosition;
+        ClearHandCardsPosition(target);
+        for (int i = 0; i < sorted.Length; i++) {
             Set3DTile(sorted[i], target, "Record", playerPosition);
         }
+    }
+
+    private int[] OrderRoundEndClosedHand(string playerPosition, IList<int> closedTiles) {
+        if (WashizuTile.IsRealtimeHandOrder) {
+            var record = GameRecordManager.Instance;
+            var layout = record != null && record.gameObject.activeSelf
+                ? record.GetWashizuRecordLayout(playerPosition, true) : null;
+            if (layout != null && layout.tiles.Length == closedTiles.Count + 1 && layout.drawn_key != 0) {
+                var order = new System.Collections.Generic.List<int>();
+                for (int i=0;i<layout.tiles.Length;i++) if (layout.keys[i] != layout.drawn_key) order.Add(layout.tiles[i]);
+                return WashizuHandOrder.OrderSubset(closedTiles, order);
+            }
+            // Live settlement payloads are already ordered by the server. Replay
+            // derives the same order from wo ticks without sorting logical hands.
+            return WashizuHandOrder.OrderSubset(closedTiles, layout?.tiles ?? closedTiles);
+        }
+        // Capture the public ordering before SuspendWashizuPublicHand releases it.
+        // Self hands and expanded replay hands have no concealed public row.
+        washizuPublicHands.TryGetValue(playerPosition, out int[] publicHand);
+        return WashizuTile.OrderRevealedHand(closedTiles, publicHand);
     }
 }

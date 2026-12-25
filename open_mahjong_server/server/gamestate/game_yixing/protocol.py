@@ -1,6 +1,7 @@
 """Viewer-safe snapshots, action prompts, and flower accounting details."""
+from ..public.settlement_sync import send_game_packet
 
-from ..game_zhongyong import boardcast as wire
+from ..game_zhongyong import broadcast as wire
 from .actions import legal_cuts, kong_tiles
 from .state_machine import Phase as P
 
@@ -160,4 +161,4 @@ class Protocol:
         connection = self.game_server.user_id_to_connection.get(user_id)
         if connection is not None and connection.websocket is not None:
             for payload in self.restore_payloads(index):
-                await connection.websocket.send_json(payload)
+                await send_game_packet(self, connection.websocket, payload)

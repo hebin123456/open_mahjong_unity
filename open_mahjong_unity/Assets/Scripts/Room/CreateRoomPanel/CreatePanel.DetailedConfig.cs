@@ -52,39 +52,32 @@ public partial class CreatePanel {
     private readonly Dictionary<string, DetailedConfigState> _detailedConfigStates =
         new Dictionary<string, DetailedConfigState>();
 
+    private static readonly string[] DetailedRules = { "taiwan", "filipino", "shangrao", "beijing", "hongque", "vietnamese", "riichi" };
+
     private DetailedConfigState GetDetailedConfigState(string ruleKey) {
-        return !string.IsNullOrEmpty(ruleKey)
-            && _detailedConfigStates.TryGetValue(ruleKey, out DetailedConfigState state)
-                ? state
-                : null;
+        if (string.IsNullOrEmpty(ruleKey)) return null;
+        if (ruleKey == "hongkong") return HongKongState();
+        if (_detailedConfigStates.TryGetValue(ruleKey, out var existing)) return existing;
+        if (!DetailedConfigRegistry.TryGet(ruleKey, out var definition)) return null;
+        var state = new DetailedConfigState(definition);
+        _detailedConfigStates.Add(ruleKey, state);
+        if (ruleKey != "riichi") {
+            var preset = definition.Presets[definition.DefaultPresetIndex];
+            foreach (var option in definition.Options)
+                state.SelectedIndices[option.Key] = option.FindValueIndex(definition.GetPresetValue(preset, option));
+        }
+        return state;
     }
 
-    private void BindDetailedConfigControls(string ruleKey) {
-        if (ruleKey == "hongkong") { BindHongKongMainControls(); return; }
-        if (!DetailedConfigRegistry.TryGet(
-                ruleKey,
-                out DetailedConfigDefinition definition)) return;
-
-        Transform panelTransform = transform.Find($"DetailedConfigPanel_{ruleKey}");
-        if (panelTransform == null) {
-            Debug.LogError($"Missing prebuilt detailed config panel for rule '{ruleKey}'.", this);
-            return;
-        }
-
-        var state = new DetailedConfigState(definition) {
-            Panel = panelTransform.gameObject,
-            Content = panelTransform.Find(
-                "Dialog/Create_Panel/ScrollArea/Viewport/Content") as RectTransform,
-            Scroll = panelTransform.Find(
-                "Dialog/Create_Panel/ScrollArea")?.GetComponent<ScrollRect>(),
-            FanTablePanel = panelTransform.Find("FanTablePanel")?.gameObject,
-            FanContent = panelTransform.Find(
-                "FanTablePanel/Dialog/Create_Panel/ScrollArea/Viewport/Content") as RectTransform,
-            FanScroll = panelTransform.Find(
-                "FanTablePanel/Dialog/Create_Panel/ScrollArea")?.GetComponent<ScrollRect>(),
-        };
-        _detailedConfigStates[ruleKey] = state;
-
+    private void BindDetailedConfigControls(string ruleKey, GameObject view) {
+        var state = GetDetailedConfigState(ruleKey);
+        var panelTransform = view.transform;
+        if (state == null) throw new InvalidOperationException("Missing rule definition: " + ruleKey);
+        var definition = state.Definition;
+        state.Panel = panelTransform.gameObject;
+        state.Content = panelTransform.Find("Dialog/Create_Panel/ScrollArea/Viewport/Content") as RectTransform;
+        state.Scroll = panelTransform.Find("Dialog/Create_Panel/ScrollArea")?.GetComponent<ScrollRect>();
+        state.Dropdowns.Clear();
         if (state.Content == null || state.Scroll == null) {
             Debug.LogError($"Prebuilt detailed config panel '{ruleKey}' is incomplete.", this);
             return;
@@ -116,6 +109,8 @@ public partial class CreatePanel {
             if (ruleKey == "riichi") {
                 dropdown.ClearOptions();
                 dropdown.AddOptions(option.Choices.ToList());
+                foreach (var help in row.GetComponentsInChildren<CreateRoomHelpTrigger>(true))
+                    help.Configure(this, RiichiRoomRules.Help(option.Key));
             }
             state.Dropdowns[option.Key] = dropdown;
             string optionKey = option.Key;
@@ -138,46 +133,59 @@ public partial class CreatePanel {
                     () => ShowDetailedConfigFanTablePanel(state));
             }
 
-            if (state.FanContent != null) {
-                Transform filterRow = state.FanContent.Find("FanTableFilter");
-                state.FanFilterDropdown =
-                    filterRow?.GetComponentInChildren<TMP_Dropdown>(true);
-                if (state.FanFilterDropdown != null) {
-                    state.FanFilterDropdown.onValueChanged.RemoveAllListeners();
-                    state.FanFilterDropdown.onValueChanged.AddListener(index => {
-                        if (state.IsRefreshingFanTable) return;
-                        state.ShowAllFans = index == 1;
-                        RefreshDetailedConfigFanTable(state);
-                    });
-                }
+        }
+        BindDetailedConfigDialogButtons(state);
+        SyncDetailedConfigView(state);
+        state.Panel.SetActive(false);
+    }
 
-                foreach (DetailedConfigFanValue fan in table.Fans) {
-                    Transform row = state.FanContent.Find($"FanTai_{fan.Id}");
-                    TMP_Dropdown dropdown =
-                        row?.GetComponentInChildren<TMP_Dropdown>(true);
-                    if (row == null || dropdown == null) continue;
-                    state.FanRows[fan.Id] = row.gameObject;
-                    state.FanTaiDropdowns[fan.Id] = dropdown;
-                    string fanId = fan.Id;
-                    dropdown.onValueChanged.RemoveAllListeners();
-                    dropdown.onValueChanged.AddListener(
-                        index => OnDetailedConfigFanTaiChanged(state, fanId, index));
+    private void BindDetailedConfigFanView(DetailedConfigState state, GameObject panel) {
+        state.FanTablePanel = panel;
+        state.FanContent = panel.transform.Find("Dialog/Create_Panel/ScrollArea/Viewport/Content") as RectTransform;
+        state.FanScroll = panel.transform.Find("Dialog/Create_Panel/ScrollArea")?.GetComponent<ScrollRect>();
+        var table = state.Definition.FanTable;
+        if (table != null && state.FanContent != null) {
+            Transform filterRow = state.FanContent.Find("FanTableFilter");
+            state.FanFilterDropdown =
+                filterRow?.GetComponentInChildren<TMP_Dropdown>(true);
+            if (state.FanFilterDropdown != null) {
+                state.FanFilterDropdown.onValueChanged.RemoveAllListeners();
+                state.FanFilterDropdown.onValueChanged.AddListener(index => {
+                    if (state.IsRefreshingFanTable) return;
+                    state.ShowAllFans = index == 1;
+                    RefreshDetailedConfigFanTable(state);
+                });
+            }
 
-                    Transform section = state.FanContent.Find($"Section_{fan.Section}");
-                    if (section != null) {
-                        state.FanSectionHeaders[fan.Section] = section.gameObject;
-                    }
+            foreach (DetailedConfigFanValue fan in table.Fans) {
+                Transform row = state.FanContent.Find($"FanTai_{fan.Id}");
+                TMP_Dropdown dropdown =
+                    row?.GetComponentInChildren<TMP_Dropdown>(true);
+                if (row == null || dropdown == null) continue;
+                state.FanRows[fan.Id] = row.gameObject;
+                state.FanTaiDropdowns[fan.Id] = dropdown;
+                string fanId = fan.Id;
+                dropdown.onValueChanged.RemoveAllListeners();
+                dropdown.onValueChanged.AddListener(
+                    index => OnDetailedConfigFanTaiChanged(state, fanId, index));
+
+                Transform section = state.FanContent.Find($"Section_{fan.Section}");
+                if (section != null) {
+                    state.FanSectionHeaders[fan.Section] = section.gameObject;
                 }
             }
         }
 
         BindDetailedConfigDialogButtons(state);
-        if (ruleKey == "riichi") {
-            foreach (var option in definition.Options) SetDetailedConfigDropdownValue(state, option, option.DefaultIndex);
-            RefreshDetailedConfigPresetSelection(state);
-        } else ApplyDetailedConfigPreset(state, definition.DefaultPresetIndex);
-        if (state.FanTablePanel != null) state.FanTablePanel.SetActive(false);
-        state.Panel.SetActive(false);
+        RefreshDetailedConfigFanTable(state);
+        panel.SetActive(false);
+    }
+
+    private void SyncDetailedConfigView(DetailedConfigState state) {
+        foreach (var option in state.Definition.Options)
+            SetDetailedConfigDropdownValue(state, option, state.SelectedIndices[option.Key]);
+        RefreshDetailedConfigPresetSelection(state);
+        RefreshDetailedConfigFanTable(state);
     }
 
     private void BindDetailedConfigDialogButtons(DetailedConfigState state) {
@@ -315,7 +323,7 @@ public partial class CreatePanel {
             state.IsRefreshingFanTable = false;
         }
         RefreshDetailedConfigFanTableEntry(state);
-        if (state.FanContent != null) {
+        if (state.FanContent != null && state.FanContent.gameObject.activeInHierarchy) {
             LayoutRebuilder.ForceRebuildLayoutImmediate(state.FanContent);
         }
     }
@@ -341,16 +349,23 @@ public partial class CreatePanel {
     }
 
     private void ShowDetailedConfigFanTablePanel(DetailedConfigState state) {
-        if (state.FanTablePanel == null || state.FanTablePanel.activeSelf) return;
+        if (!state.FanTablePanel) {
+            int request = deferredOpenVersion;
+            RequestDeferredPanel("TaiwanFanTable", panel => {
+                if (panel && request == deferredOpenVersion && isActiveAndEnabled && state.HasSnapshot && state.Panel && state.Panel.activeSelf)
+                    ShowDetailedConfigFanTablePanel(state);
+            });
+            return;
+        }
+        if (state.FanTablePanel.activeSelf) return;
         state.FanEditorSnapshot.Clear();
         foreach (KeyValuePair<string, int> entry in state.FanTaiOverrides) {
             state.FanEditorSnapshot[entry.Key] = entry.Value;
         }
         state.HasFanEditorSnapshot = true;
         RefreshDetailedConfigFanTable(state);
+        ResetDetailedScroll(state.FanScroll);
         ShowSettingsDialog(state.FanTablePanel);
-        Canvas.ForceUpdateCanvases();
-        if (state.FanScroll != null) state.FanScroll.verticalNormalizedPosition = 1f;
     }
 
     private void ResetDetailedConfigFanTable(DetailedConfigState state) {
@@ -383,8 +398,18 @@ public partial class CreatePanel {
         state.HasFanEditorSnapshot = false;
     }
 
+    private int DefaultDetailedPresetIndex(DetailedConfigState state) {
+        return state.Definition.RuleKey == "riichi" && GetSelectedRiichiSubRule() == "riichi/sanma"
+            ? DefaultSanmaPresetIndex : state.Definition.DefaultPresetIndex;
+    }
+
     private void ResetDetailedConfig(DetailedConfigState state) {
-        ApplyDetailedConfigPreset(state, state.Definition.DefaultPresetIndex);
+        if (state.Definition.RuleKey == "riichi" && GetSelectedRiichiSubRule() == "riichi/kansai") {
+            foreach (var option in state.Definition.Options)
+                if (option.Key.StartsWith("kansai_")) SetDetailedConfigDropdownValue(state, option, option.DefaultIndex);
+            return;
+        }
+        ApplyDetailedConfigPreset(state, DefaultDetailedPresetIndex(state));
     }
 
     private void ApplyDetailedConfigPreset(DetailedConfigState state, int presetIndex) {
@@ -393,7 +418,7 @@ public partial class CreatePanel {
             return;
         }
 
-        Vector2 scrollPosition = state.Content.anchoredPosition;
+        Vector2 scrollPosition = state.Content ? state.Content.anchoredPosition : Vector2.zero;
         DetailedConfigPreset preset = state.Definition.Presets[presetIndex];
         if (state.Definition.RuleKey == "riichi") state.PendingRoomPreset = presetIndex;
         state.FanTaiOverrides.Clear();
@@ -416,9 +441,11 @@ public partial class CreatePanel {
             state.IsApplyingPreset = false;
         }
         RefreshDetailedConfigFanTable(state);
-        Canvas.ForceUpdateCanvases();
-        state.Scroll.StopMovement();
-        state.Content.anchoredPosition = scrollPosition;
+        if (state.Content && state.Scroll && state.Panel.activeInHierarchy) {
+            Canvas.ForceUpdateCanvases();
+            state.Scroll.StopMovement();
+            state.Content.anchoredPosition = scrollPosition;
+        }
         RefreshDetailedConfigButtonLabel();
     }
 
@@ -537,13 +564,14 @@ public partial class CreatePanel {
     }
 
     private void CancelDetailedConfigChanges() {
+        deferredOpenVersion++;
         foreach (DetailedConfigState state in _detailedConfigStates.Values) {
             CancelDetailedConfigChanges(state);
         }
     }
 
     private void ConfirmDetailedConfigChanges(DetailedConfigState state) {
-        if (state.Definition.RuleKey == "riichi" && state.PendingRoomPreset >= 0) {
+        if (state.Definition.RuleKey == "riichi" && state.PendingRoomPreset >= 0 && GetSelectedRiichiSubRule() != "riichi/kansai" && !WashizuDoubles.IsEnabled(GetSelectedRiichiSubRule())) {
             ApplyRiichiCommonPreset(state.PendingRoomPreset);
             state.PendingRoomPreset = -1;
         }
@@ -559,6 +587,14 @@ public partial class CreatePanel {
     }
 
     private Dictionary<string, object> BuildDetailedConfigValues(string ruleKey) {
+        if (GetSelectedSubRule() == RegionalTurnGameState.FourSeas)
+            return new Dictionary<string, object> { { "high_minimum", newChineseShowdownToggle.isOn } };
+        if (ruleKey == NewChineseGameState.RuleId)
+            return new Dictionary<string, object> {
+                { CreateRoomKeys.ExchangeThree, newChineseExchangeThreeToggle.isOn },
+                { CreateRoomKeys.Showdown, newChineseShowdownToggle.isOn },
+            };
+        if(ruleKey==FuzhouGameState.RuleId) return FuzhouConfigValues();
         DetailedConfigState state = GetDetailedConfigState(ruleKey);
         var result = new Dictionary<string, object>();
         if (state == null) return result;
@@ -567,6 +603,7 @@ public partial class CreatePanel {
             int selected = state.SelectedIndices.TryGetValue(option.Key, out int index)
                 ? Mathf.Clamp(index, 0, option.ValueCount - 1)
                 : option.DefaultIndex;
+            if (ruleKey == "riichi" && option.Key.StartsWith("kansai_") != (GetSelectedRiichiSubRule() == "riichi/kansai")) continue;
             result[option.Key] = option.GetValue(selected);
         }
         if (state.Definition.FanTable != null) {
@@ -579,18 +616,77 @@ public partial class CreatePanel {
     private bool ShowDetailedConfigPanel(string ruleKey) {
         if (!DetailedConfigRegistry.TryGet(ruleKey, out _)) return false;
         DetailedConfigState state = GetDetailedConfigState(ruleKey);
-        if (state == null || state.Panel == null || state.Panel.activeSelf) return true;
+        if (state == null) return true;
+        if (!state.Panel) {
+            int request = ++deferredOpenVersion;
+            RequestDeferredPanel(ruleKey, panel => {
+                if (panel && request == deferredOpenVersion && isActiveAndEnabled && _ruleState == ruleKey)
+                    ShowDetailedConfigPanel(ruleKey);
+            });
+            return true;
+        }
+        if (state.Panel.activeSelf) return true;
         CaptureDetailedConfigSnapshot(state);
+        if (ruleKey == "riichi") {
+            bool captain = WashizuDoubles.IsEnabled(GetSelectedRiichiSubRule());
+            bool kansai = GetSelectedRiichiSubRule() == "riichi/kansai";
+            bool aotenjou = GetSelectedRiichiSubRule() == "riichi/aotenjou";
+            foreach (Transform row in state.Content) {
+                if (row.name.StartsWith("Section_") || row.name.StartsWith("DetailedConfig_")) {
+                    bool isKansaiRow = row.name == "Section_彩色宝牌" || row.name.StartsWith("DetailedConfig_kansai_");
+                    bool isAotenjouRow = row.name == "Section_青天井设置" || row.name.StartsWith("DetailedConfig_aotenjou_");
+                    row.gameObject.SetActive(kansai ? isKansaiRow : (!isKansaiRow && (!isAotenjouRow || aotenjou)));
+                }
+            }
+            var jump = state.Panel.transform.Find("Dialog/HeaderPanel/SectionJump");
+            if (jump) jump.gameObject.SetActive(!kansai);
+            if (state.PresetDescription) state.PresetDescription.gameObject.SetActive(!kansai);
+            foreach (string key in WashizuDoubles.FixedOptions.Keys) {
+                var row = state.Content.Find("DetailedConfig_" + key);
+                if (row) row.gameObject.SetActive(!captain && !kansai);
+            }
+            var teammateRow = state.Content.Find("DetailedConfig_" + WashizuDoubles.VisibleTeammateHandKey);
+            if (teammateRow) teammateRow.gameObject.SetActive(captain);
+            if (state.PresetDropdown) state.PresetDropdown.transform.parent.gameObject.SetActive(!captain && !kansai);
+            if (captain && state.PresetDescription) state.PresetDescription.text = WashizuDoubles.Description;
+            else RefreshDetailedConfigPresetSelection(state);
+        }
+        ResetDetailedScroll(state.Scroll);
         ShowSettingsDialog(state.Panel);
-        Canvas.ForceUpdateCanvases();
-        if (state.Scroll != null) state.Scroll.verticalNormalizedPosition = 1f;
         return true;
+    }
+
+    private static void ResetDetailedScroll(ScrollRect scroll) {
+        if (!scroll) return;
+        scroll.StopMovement();
+        var position = scroll.content.anchoredPosition;
+        scroll.content.anchoredPosition = new Vector2(position.x, 0);
     }
 
     private static void HideDetailedConfigPanel(DetailedConfigState state) {
         ClearDetailedConfigFanEditorSnapshot(state);
         if (state.FanTablePanel != null) state.FanTablePanel.SetActive(false);
         HideSettingsDialog(state.Panel);
+    }
+
+    private ColorBlock? detailedConfigDefaultColors;
+
+    private void RefreshDetailedConfigButtonLabel() {
+        if (!DetailedConfigButton || !DetailedConfigButton.gameObject.activeSelf) return;
+        var state = GetDetailedConfigState(_ruleState);
+        if (state == null) return;
+        var defaultPreset = state.Definition.Presets[DefaultDetailedPresetIndex(state)];
+        bool changed = !DetailedConfigPresetMatches(state, defaultPreset);
+        var label = DetailedConfigButton.GetComponentInChildren<TMP_Text>(true);
+        TableText.Set(label, changed ? "高级设置（已修改）" : _ruleState == "riichi" ? "高级设置" : "馆规设置", _ruleState);
+
+        detailedConfigDefaultColors ??= DetailedConfigButton.colors;
+        var colors = detailedConfigDefaultColors.Value;
+        if (changed) {
+            var cyan = addRuleButton.colors.highlightedColor;
+            colors.normalColor = colors.highlightedColor = colors.selectedColor = cyan;
+        }
+        DetailedConfigButton.colors = colors;
     }
 
     private void RefreshDetailedConfigEntry() {
@@ -600,7 +696,8 @@ public partial class CreatePanel {
             out Dictionary<string, object> ruleConfig)
             && ruleConfig.ContainsKey(CreateRoomKeys.SubRule);
         bool showTaiwanDetailedConfig = RuleRegistry.Resolve(_ruleState)?.LobbyHasDetailedConfig == true
-            && _ruleState != "hongkong" && DetailedConfigRegistry.TryGet(_ruleState, out _);
+            && _ruleState != "hongkong" && (_ruleState != "hongque" || GetSelectedSubRule() == HongqueWScoring.SubRule)
+            && DetailedConfigRegistry.TryGet(_ruleState, out _);
 
         if (SubRuleText != null) {
             SubRuleText.text = showTaiwanDetailedConfig ? "设置馆规" : "子规则";

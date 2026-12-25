@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from ..public.lifecycle import start_owned_task
+from ..public.tactical_claim import TACTICAL_PRE_GRACE_DELAY
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -20,7 +21,8 @@ from .action_check import check_action_after_cut, check_action_hand_action
 from .hongque_debug import get_debug_forced_discard, resolve_debug_scenario
 from .init_tiles import pop_supplement_tile
 from .ron_resolution import resolve_collected_rons
-from .scoring import best_win_result
+from .profile import tile_code
+from .win_plans import self_draw_plans, selected_win_plan
 from .state_machine import HongqueStatus
 from .tile import HongqueTile
 from .record import (
@@ -51,6 +53,7 @@ class ClaimWindow:
     accepted_ticks: dict[int, set[int]] = field(default_factory=dict)
     force_passed: set[int] = field(default_factory=set)
     deadline: Optional[float] = None
+    last_chi_broadcast_at: Optional[float] = None
 
     def submit(self, player_index: int, candidate: dict) -> ClaimSubmission:
         submission = ClaimSubmission(player_index, dict(candidate))
@@ -187,7 +190,7 @@ def validate_submitted_action(game_state, player, action: str,
             raise ValueError("还没有轮到你")
         after_claim = status == HongqueStatus.ONLYCUT_AFTER_ACTION
         if action == "discard":
-            code = HongqueTile.parse(tile or "").code
+            code = tile_code(game_state, tile)
             if code not in player.hand:
                 raise ValueError("手牌中没有这张牌")
             return
@@ -196,25 +199,15 @@ def validate_submitted_action(game_state, player, action: str,
                 raise ValueError("本局补牌次数已用尽或牌库已空")
             return
         if action == "kong":
-            if not after_claim and len(player.hand) == 1:
-                raise ValueError("手牌只剩一张时请使用和")
             _, candidates = check_action_hand_action(game_state, player)
-            if not any(item["id"] == candidate_id for item in candidates):
+            if not any(item["id"] == candidate_id and item["kind"] == "kong" for item in candidates):
                 raise ValueError("杠牌候选无效")
             return
         if action == "win":
-            if after_claim:
+            plans = self_draw_plans(game_state, player)
+            if after_claim and not plans:
                 raise ValueError("亮牌后须先补牌才能和牌")
-            result = best_win_result(
-                player.hand,
-                player.melds,
-                self_draw=True,
-                before_first_discard=not any(item.discards for item in game_state.players),
-                wall_empty=not game_state.wall,
-                allow_kong_win=True,
-            )
-            if result is None:
-                raise ValueError("当前手牌不能和牌")
+            selected_win_plan(plans, candidate_id)
             return
         raise ValueError("未知的回合操作")
     if status == HongqueStatus.WAITING_ACTION_AFTER_CUT:
@@ -342,25 +335,15 @@ async def _timeout_hand_action(game_state, player) -> None:
                 if player.drawn_tile in player.hand
                 else player.hand[-1]
             )
-        await apply_discard(game_state, player, code)
+        await apply_discard(game_state, player, code, timed_out=True)
         return
     if (game_state.game_status == "onlycut_after_action"
             and player.supplements < 2 and game_state.wall):
         await handle_hand_action(game_state, player, "supplement", None, None)
         return
-    if game_state.game_status == "onlycut_after_action":
-        return
-    result = best_win_result(
-        player.hand,
-        player.melds,
-        self_draw=True,
-        before_first_discard=not any(item.discards for item in game_state.players),
-        wall_empty=not game_state.wall,
-        allow_kong_win=True,
-    )
-    if result is not None:
-        result["winning_hand"] = list(player.hand)
-        await game_state._finish_round([(player, result)], "self_draw")
+    plans = self_draw_plans(game_state, player)
+    if plans:
+        await handle_hand_action(game_state, player, "win", None, plans[0]["id"])
 
 
 async def _wait_claim_action(game_state) -> None:
@@ -495,10 +478,13 @@ async def open_claim_window(game_state) -> None:
             await handle_claim_action(game_state, player, "pass", None)
 
 
-async def apply_discard(game_state, player, code: str) -> None:
+async def apply_discard(game_state, player, code: str, *, timed_out=False) -> None:
     """权威出牌：广播切牌后进入 resolving_discard，由主循环开鸣牌窗。"""
     game_state.events = []
     player.hand.remove(code)
+    if timed_out:
+        from ..public.disconnect_score import track_automatic_discard
+        track_automatic_discard(game_state, player)
     player.discards.append(code)
     cut_class = code == player.drawn_tile
     player.drawn_tile = None
@@ -534,7 +520,7 @@ async def handle_hand_action(game_state, player, action: str,
     after_claim = status == HongqueStatus.ONLYCUT_AFTER_ACTION
 
     if action == "discard":
-        code = HongqueTile.parse(tile or "").code
+        code = tile_code(game_state, tile)
         if code not in player.hand:
             raise ValueError("手牌中没有这张牌")
         game_state._consume_time_bank(player, game_state.turn_started_at)
@@ -556,31 +542,31 @@ async def handle_hand_action(game_state, player, action: str,
         if after_claim:
             game_state._transition(HongqueStatus.WAITING_HAND_ACTION)
     elif action == "kong":
-        if not after_claim and len(player.hand) == 1:
-            raise ValueError("手牌只剩一张时请使用和")
         _, candidates = check_action_hand_action(game_state, player)
-        candidate = next((item for item in candidates if item["id"] == candidate_id), None)
+        candidate = next((item for item in candidates if item["id"] == candidate_id and item["kind"] == "kong"), None)
         if candidate is None:
             raise ValueError("杠牌候选无效")
         game_state._consume_time_bank(player, game_state.turn_started_at)
         game_state.events = []
-        game_state._apply_kong(player, candidate)
         record_kong(game_state, player, candidate)
+        game_state._apply_kong(player, candidate)
+        if after_claim and not player.hand:
+            game_state._transition(HongqueStatus.WAITING_HAND_ACTION)
         game_state.message = f"{player.username} 杠牌"
     elif action == "win":
-        if after_claim:
+        plans = self_draw_plans(game_state, player)
+        if after_claim and not plans:
             raise ValueError("亮牌后须先补牌才能和牌")
-        result = best_win_result(
-            player.hand,
-            player.melds,
-            self_draw=True,
-            before_first_discard=not any(item.discards for item in game_state.players),
-            wall_empty=not game_state.wall,
-            allow_kong_win=True,
-        )
-        if result is None:
-            raise ValueError("当前手牌不能和牌")
+        result = selected_win_plan(plans, candidate_id)
+        result["winning_tile"] = player.drawn_tile
         game_state._consume_time_bank(player, game_state.turn_started_at)
+        game_state.events = []
+        for step in result["kong_steps"]:
+            record_kong(game_state, player, step)
+            game_state._apply_kong(player, step)
+        if result["kong_steps"]:
+            # Finish clears the event batch: send every real kong in order first.
+            await game_state.broadcast_state()
         result["winning_hand"] = list(player.hand)
         await game_state._finish_round([(player, result)], "self_draw")
         return
@@ -655,12 +641,19 @@ async def handle_claim_action(game_state, player, action: str,
 
     if window.stage == "initial":
         game_state._consume_time_bank(player, game_state.claim_started_at)
+    if candidate.get("kind") == "sequence" and window.last_chi_broadcast_at is not None:
+        # 已收到合法抢吃；仅补足上次广播后尚未经过的展示时间。
+        earliest = window.last_chi_broadcast_at + TACTICAL_PRE_GRACE_DELAY
+        while (remaining := earliest - time.monotonic()) > 0:
+            await asyncio.sleep(remaining)
     submission = window.submit(player.index, candidate)
     game_state.claim_responses[player.index] = {
         "action": "claim",
         "candidate": submission.candidate,
     }
     await broadcast_claim_application(game_state, player.index, submission.candidate)
+    if candidate.get("kind") == "sequence":
+        window.last_chi_broadcast_at = time.monotonic()
     await _open_tactical_recheck(game_state)
 
 
@@ -678,7 +671,10 @@ async def broadcast_claim_application(game_state, player_index: int, candidate: 
         kind=candidate.get("kind"),
         base_kind=candidate.get("base_kind", candidate.get("kind")),
         tile=game_state.last_discard["tile"] if game_state.last_discard else None,
-        tiles=list(candidate.get("tiles", ())),
+        # Win choices include the private final shape. Claim application is
+        # public, so reveal only the discard until the result is settled.
+        tiles=([game_state.last_discard["tile"]] if candidate.get("kind") == "win" and game_state.last_discard
+               else list(candidate.get("tiles", ()))),
         hand_tiles=list(candidate.get("hand_tiles", ())),
     )
     await game_state.broadcast_state()

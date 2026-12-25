@@ -1,10 +1,13 @@
+from ..public.disconnect_score import track_automatic_discard
+from ..public.action_window import (
+    expire_optional_claims, highest_action_decided, prepare_action_window, start_waiting_clocks,
+)
 # 等待玩家操作处理
 import asyncio
 from ..public.lifecycle import start_owned_task
-import time
 import logging
 from .action_check import check_action_after_cut, check_action_jiagang, refresh_waiting_tiles
-from .boardcast import broadcast_do_action, broadcast_ready_status, broadcast_ask_other_action
+from .broadcast import broadcast_do_action, broadcast_ready_status, broadcast_ask_other_action
 from ..public.logic_common import get_index_relative_position
 from ..public.game_record_manager import (
     player_action_record_cut,
@@ -28,40 +31,19 @@ from ..public.claim_protection import (
     finalize_claim_protection,
     )
 from ..public.tactical_claim import (
-    init_tactical_round_state,
     apply_tactical_claim_if_needed,
     is_decline_action,
     tactical_mark_player_force_passed,
 )
-from ..public.ask_timing import get_ask_elapsed, note_ask_delivered
-from .boardcast import _send_do_action_payload_to_viewer
+from ..public.ask_timing import get_ask_elapsed
+from .broadcast import _send_do_action_payload_to_viewer
 
 logger = logging.getLogger(__name__)
 
 # 等待玩家行动
 async def wait_action(self):
-    self.waiting_players_list = [] # [2,3]
-
-
-    # 清空所有队列，防止上一轮残留的事件影响新一轮
-    for i in range(4):
-        while not self.action_queues[i].empty():
-            try:
-                self.action_queues[i].get_nowait()
-                logger.debug(f"清空玩家{i}队列中的残留事件")
-            except:
-                break
-
-    # 遍历所有可行动玩家，获取行动玩家列表和等待时间列表
-    for player_index, action_list in self.action_dict.items():
-        if action_list:  # 如果玩家有可用操作 将玩家加入列表并重置事件状态
-            self.waiting_players_list.append(player_index)
-            self.action_events[player_index].clear()
-
-    for player_index in self.waiting_players_list:
-        note_ask_delivered(self, player_index)
-
-    init_tactical_round_state(self)
+    prepare_action_window(self)
+    start_waiting_clocks(self)
 
     # 如果等待玩家列表不为空且有玩家剩余时间小于(已用时间-步时)，则停止等待
     player_index = None # 保存操作玩家索引 (如果玩家有操作则左侧三个变量有值 否则为None)
@@ -71,7 +53,14 @@ async def wait_action(self):
     # waiting_ready
     timeout_grace = 0 if self.game_status == "waiting_ready" else self.step_time
 
-    while self.waiting_players_list and any(self.player_list[i].remaining_time + timeout_grace > get_ask_elapsed(self, i) for i in self.waiting_players_list):
+    while self.waiting_players_list:
+        expire_optional_claims(self)
+        if highest_action_decided(self, action_type):
+            self.waiting_players_list.clear()
+            break
+        if not any(self.player_list[i].remaining_time + timeout_grace > get_ask_elapsed(self, i)
+                   for i in self.waiting_players_list):
+            break
 
         # 给每个可行动者创建一个消息队列任务，同时创建一个计时器任务
         task_list = []  # 任务列表
@@ -124,14 +113,6 @@ async def wait_action(self):
                 if temp_player_index in self.waiting_players_list:
                     self.waiting_players_list.remove(temp_player_index) # 从玩家等待列表中移除玩家
                 
-                # 检查当前操作是否是最高优先级的
-                do_interrupt = True
-                for check_player_index in self.waiting_players_list:
-                    for action in self.action_dict[check_player_index]:
-                        # 如果有其他更高优先级的操作，则继续等待
-                        if self.action_priority[temp_action_type] < self.action_priority[action]:
-                            do_interrupt = False
-                
                 # 如果action_data为空，添加action_data
                 if not action_data:
                     action_data = dict(temp_action_data)  # 创建副本
@@ -152,7 +133,7 @@ async def wait_action(self):
                     and not is_decline_action(temp_action_type)
                     and self.game_status in ("waiting_action_after_cut", "waiting_action_qianggang")
                 )
-                if do_interrupt or tactical_immediate_break:
+                if tactical_immediate_break:
                     self.waiting_players_list = [] # 清空等待列表，强制结束循环
 
     # 等待行为结束,开始处理操作,pass,超时逻辑
@@ -216,7 +197,7 @@ async def wait_action(self):
                     removed = remove_angang_tiles(hand, normal_angang, draw_slot=draw_slot)
                     clear_draw_slot(player)
                     self.player_list[self.current_player_index].combination_tiles.append(f"G{normal_angang}")
-                    add_combination_mask = [2, removed[0], 2, removed[1], 2, removed[2], 2, removed[3]]
+                    add_combination_mask = [2, removed[0], 0, removed[1], 0, removed[2], 2, removed[3]]
                     self.player_list[self.current_player_index].combination_mask.append(add_combination_mask)
                     player_action_record_angang(self, angang_tile=normal_angang, is_mo_gang=is_mo_gang,
                                                 combination_mask=add_combination_mask)
@@ -299,6 +280,7 @@ async def wait_action(self):
                 remove_cut_tile(hand, tile_id, is_moqie, draw_slot=draw_slot)
                 clear_draw_slot(player)
                 self.player_list[self.current_player_index].discard_tiles.append(tile_id)
+                track_automatic_discard(self, player)
                 player_action_record_cut(self,cut_tile = tile_id,is_moqie = is_moqie)
                 # 广播摸切操作
                 if self.current_player_index == 0:
@@ -416,7 +398,7 @@ async def wait_action(self):
 
                     # 受保护观众后续帧走 outbound_pipe FIFO，此处不再全局 sleep
                     # 和牌 （荣和）
-                    self.player_list[player_index].hand_tiles.append(tile_id) # 将和牌牌加入手牌最后一张
+                    self.ron_winning_tile = tile_id  # 铳和张留在舍家的牌河
                     self.hu_class = action_type
                     self.game_status = "END"
                     logger.debug(f"处理和牌操作: player_index={player_index}, action_type={action_type}, hu_class={self.hu_class}, game_status={self.game_status}, tile_id={tile_id}")
@@ -493,6 +475,7 @@ async def wait_action(self):
                 clear_draw_slot(player)
                 self.player_list[self.current_player_index].discard_tiles.append(tile_id)
                 # 牌谱记录摸切
+                track_automatic_discard(self, player)
                 player_action_record_cut(self,cut_tile = tile_id,is_moqie = is_moqie)
                 refresh_waiting_tiles(self,self.current_player_index) # 更新听牌
                 pre_action_dict = check_action_after_cut(self,tile_id)
@@ -512,7 +495,7 @@ async def wait_action(self):
             if action_data:
                 if action_type == "hu_first" or action_type == "hu_second" or action_type == "hu_third": # 终结行为 可能有多人胡的情况
                     # 和牌 （抢杠和）
-                    self.player_list[player_index].hand_tiles.append(temp_jiagang_tile) # 将和牌牌加入手牌最后一张
+                    self.ron_winning_tile = temp_jiagang_tile  # 抢杠张留在声明补杠的位置
                     self.hu_class = action_type
                     self.game_status = "END"
                     return

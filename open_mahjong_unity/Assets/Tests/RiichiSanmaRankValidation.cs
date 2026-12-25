@@ -28,7 +28,7 @@ public static class RiichiSanmaRankValidation {
         Check(Field<TMP_Text[]>(lobby,"rulePlayerCounts").Length==RankedRules.FamilyNames.Length&&Field<TMP_Text[]>(lobby,"variantPlayerCounts").Length==2,"family and independent variant online counts authored");
         Check(RankedRules.FamilyIndex(1)==RankedRules.FamilyIndex(4)&&RankedRules.FamilyRuleIndices[1].SequenceEqual(new[]{1,4}),"four and three player Riichi share navigation with distinct pool indices");
         var entries=Field<MatchButton[]>(lobby,"entries");
-        int expected=RankedRules.Ids.Sum(r=>r=="guobiao"?12:r=="riichi"||r==RiichiSanmaRankConfig.Rule?6:1);
+        int expected=RankedRules.Ids.Sum(r=>r=="guobiao"?12:r=="riichi"||r==RiichiSanmaRankConfig.Rule?6:r=="qingque"||r=="hongque"?2:1);
         Check(entries.Length==expected&&entries.Select(x=>x.QueueType).Distinct().Count()==expected,"all ranked entries are unique");
         Check(entries.Count(x=>x.RuleId=="riichi")==6&&entries.Count(x=>x.RuleId==RiichiSanmaRankConfig.Rule)==6,"six three player and six four player queues");
         foreach(var card in entries.Where(x=>x.RuleId==RiichiSanmaRankConfig.Rule)){
@@ -42,7 +42,13 @@ public static class RiichiSanmaRankValidation {
         }
         foreach(string invalid in new[]{null,"riichi_beginner_dongfeng","riichi_sanma_bad_dongfeng","riichi_sanma_beginner_quanzhuang","riichi_sanma_beginner_dongfeng_extra"})
             Check(RiichiSanmaRankConfig.DescribeQueue(invalid).Contains("暂未开放"),"invalid sanma description "+invalid);
-        Check(Field<TMP_Dropdown>(Find<DataPanel>(),"ruleDropdown").options.Count==RankedRules.Ids.Length,"leaderboard selector includes Sanma");
+        var ranking=Find<Salasasa.Leaderboards.LeaderboardController>();
+        var rankingRules=ranking.GetComponent<Salasasa.Leaderboards.LeaderboardRuleLayout>();
+        int sanmaIndex=Array.IndexOf(rankingRules.ruleIds,RiichiSanmaRankConfig.Rule);
+        Check(Salasasa.Leaderboards.LeaderboardRules.Ids.Contains(RiichiSanmaRankConfig.Rule)
+            && rankingRules.ruleIds.Length==Salasasa.Leaderboards.LeaderboardRules.Ids.Length
+            && sanmaIndex>=0 && rankingRules.sideButtons[sanmaIndex]!=null,
+            "standalone leaderboard selectors include the independent Sanma pool");
         Check(Field<Button[]>(Find<PlayerInfoPanel>(),"ruleButtons").Length==PlayerInfoRuleCatalog.PrimaryRules.Length
             && PlayerInfoRuleCatalog.OtherRules(true).Any(option=>option.Key==RiichiSanmaRankConfig.Rule),
             "profile keeps four main buttons and exposes Sanma in the other-rule dropdown");
@@ -50,15 +56,20 @@ public static class RiichiSanmaRankValidation {
         Check(labels.Length==4&&labels.All(x=>x!=null)&&labels.Distinct().Count()==4,"trend labels authored for three and four player views");
         string rule=RiichiSanmaRankConfig.Rule;
         var modes=PlayerInfoStatsFormatter.Modes(rule,true);
-        Check(modes.SequenceEqual(new[]{"2/4_sanma_rank","1/4_sanma_rank"}),"profile queries only two three player modes");
-        Check(PlayerInfoStatsFormatter.ModeCaption(rule,modes[0],true).Contains("半庄"),"three player half game caption");
+        Check(modes.SequenceEqual(new[]{"2/3_rank","1/3_rank"}),"profile shows three player half game before east game");
+        Check(PlayerInfoStatsFormatter.ModeCaption(rule,"2/3_rank",true).Contains("半庄"),"three player half game caption");
+        Check(PlayerInfoStatsFormatter.Modes(rule,true,new RuleStatsResponse{history_stats=new[]{
+            new PlayerStatsInfo{rule=rule,mode="1/4_sanma_rank"},
+            new PlayerStatsInfo{rule=rule,mode="2/3_sanma_rank"}}}).SequenceEqual(modes),
+            "legacy three player modes merge into canonical modes");
         var stats=new RuleStatsResponse{history_stats=new PlayerStatsInfo[]{
             new PlayerStatsInfo{rule=rule,mode=modes[0],total_games=2,riichi_details=new Dictionary<string,int>{{"riichi_round_count",3}}},
             new PlayerStatsInfo{rule=rule,mode=modes[1],total_games=1,riichi_details=new Dictionary<string,int>{{"riichi_round_count",1}}},
             new PlayerStatsInfo{rule="riichi",mode="2/4_rank",total_games=99,riichi_details=new Dictionary<string,int>{{"riichi_round_count",99}}}}};
         var total=PlayerInfoStatsFormatter.Aggregate(stats,rule,modes);
         Check(total.total_games==3&&total.riichi_details["riichi_round_count"]==4,"three player profile excludes four player games and retains details");
-        Check(RankedRules.Policy.Contains("三人立直")&&RankedRules.Policy.Contains("第二名不变"),"policy explains three player placement scoring");
+        Check(RiichiSanmaRankConfig.DescribeQueue("riichi_sanma_beginner_dongfeng").Contains("三人和四人立直的段位、PT 与场次独立累计"),
+            "queue description explains independent three player progression");
         return JsonConvert.SerializeObject(new{success=true,count=checks.Count,checks});
     }
 }

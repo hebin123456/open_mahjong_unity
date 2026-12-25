@@ -1,5 +1,5 @@
 <template>
-  <div v-loading="loading" class="emp">
+  <div ref="panelRoot" v-loading="loading" class="emp">
     <header class="emp-head">
       <div class="emp-head-main">
         <h2 class="emp-name">{{ detail?.name || '加载中…' }}</h2>
@@ -36,11 +36,11 @@
             type="primary"
             @click="openEvent"
           >{{ isBase ? '开启基地' : '开始赛事' }}</el-button>
-          <el-button
-            v-if="detail.status === 'active'"
-            type="warning"
-            @click="closeEvent"
-          >{{ isBase ? '关闭基地' : '关闭赛事' }}</el-button>
+          <el-tooltip :disabled="detail.status === 'active'" :content="detail.status === 'closed' ? `${venueNoun}已关闭` : `仅已开启的${venueNoun}可以关闭`" placement="top">
+            <span>
+              <el-button type="danger" plain :disabled="detail.status !== 'active'" @click="closeEvent">{{ isBase ? '关闭基地' : '关闭赛事' }}</el-button>
+            </span>
+          </el-tooltip>
           <el-button
             v-if="detail.status === 'closed' && !detail.reopen_requested"
             type="primary"
@@ -63,147 +63,6 @@
       </section>
 
       <el-tabs v-model="activeTab" class="emp-tabs">
-        <el-tab-pane v-if="isOwner" :label="isBase ? '基地资料' : '赛事资料'" name="profile">
-          <el-alert
-            :title="isBase ? '修改基地名或简介需提交平台管理员审核，通过后才会在公开页生效。' : '修改赛事名或赛事简介需提交平台管理员审核，通过后才会在公开页生效。'"
-            type="info"
-            :closable="false"
-            show-icon
-            class="emp-alert"
-          />
-          <el-alert
-            v-if="pendingProfile"
-            :title="`待审核：拟改为「${pendingProfile.proposed_name}」`"
-            type="warning"
-            :closable="false"
-            show-icon
-            class="emp-alert"
-          />
-          <el-form label-position="top" class="emp-profile-form" @submit.prevent="submitProfileChange">
-            <el-form-item :label="isBase ? '基地名称' : '赛事名称'">
-              <el-input v-model="profileForm.name" maxlength="128" show-word-limit />
-            </el-form-item>
-            <el-form-item :label="isBase ? '基地简介' : '赛事简介'">
-              <el-input
-                v-model="profileForm.description"
-                type="textarea"
-                :rows="5"
-                maxlength="2000"
-                show-word-limit
-              />
-            </el-form-item>
-            <el-form-item label="修改说明">
-              <el-input v-model="profileForm.reason" placeholder="可选，供审核参考" />
-            </el-form-item>
-            <el-form-item>
-              <el-button
-                type="primary"
-                :loading="savingProfile"
-                :disabled="!!pendingProfile"
-                @click="submitProfileChange"
-              >提交审核</el-button>
-              <el-button
-                v-if="pendingProfile"
-                :loading="cancellingProfile"
-                @click="cancelProfileChange"
-              >撤销申请</el-button>
-            </el-form-item>
-          </el-form>
-        </el-tab-pane>
-
-        <el-tab-pane :label="isBase ? '基地公告' : '比赛公告'" name="announcements">
-          <el-alert type="info" :closable="false" show-icon class="emp-alert emp-announce-tip">
-            <template #title>{{ isBase ? '发布基地公告说明' : '发布比赛公告说明' }}</template>
-            <p class="tip-lead">
-              {{ isBase
-                ? '可用于活动通知、规则变更、精彩片段、排名或违规公示。平台对此不做严格规定。'
-                : '您在包括且不限于以下情形时都可以发布比赛公告，并且您应该在1、4条所属情形发生时发布比赛公告，本平台对此不做严格规定。' }}
-            </p>
-            <ol v-if="!isBase" class="tip-list">
-              <li>赛事规则的最新变更或者活动通知</li>
-              <li>传达赛事中出现的精彩片段</li>
-              <li>发布比赛的中途对阵情况，帮助玩家更好的观看享受比赛</li>
-              <li>公布比赛中途或最终的排名以及奖励获得者</li>
-              <li>对比赛中的违规行为进行公布</li>
-            </ol>
-          </el-alert>
-          <el-form label-position="top" class="emp-profile-form" @submit.prevent="publishAnnouncement">
-            <el-form-item label="标题">
-              <el-input v-model="announceForm.title" maxlength="200" show-word-limit />
-            </el-form-item>
-            <el-form-item label="内容">
-              <el-input
-                v-model="announceForm.body"
-                type="textarea"
-                :rows="5"
-                maxlength="10000"
-                show-word-limit
-              />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="publishingAnnounce" @click="publishAnnouncement">
-                发布公告
-              </el-button>
-              <el-button text type="primary" :loading="loadingAnnouncements" @click="loadAnnouncements">
-                刷新
-              </el-button>
-            </el-form-item>
-          </el-form>
-          <el-table
-            :data="announcements"
-            size="small"
-            v-loading="loadingAnnouncements"
-            empty-text="暂无公告"
-          >
-            <el-table-column prop="title" label="标题" min-width="140" />
-            <el-table-column label="内容" min-width="200" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.body }}</template>
-            </el-table-column>
-            <el-table-column label="作者" width="110">
-              <template #default="{ row }">{{ row.author_username || row.created_by }}</template>
-            </el-table-column>
-            <el-table-column label="时间" min-width="150">
-              <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="90">
-              <template #default="{ row }">
-                <el-button
-                  v-if="canDeleteAnnouncement(row)"
-                  link
-                  type="danger"
-                  @click="deleteAnnouncement(row)"
-                >删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
-
-        <el-tab-pane v-if="isOwner" label="子管理员" name="admins">
-          <div class="emp-tab-bar">
-            <el-form inline class="emp-form" @submit.prevent="addAdmin">
-              <el-form-item label="用户 ID">
-                <el-input v-model="adminForm.user_id" clearable style="width: 140px" />
-              </el-form-item>
-              <el-form-item>
-                <el-button type="primary" :loading="savingAdmin" @click="addAdmin">添加子管理员</el-button>
-              </el-form-item>
-            </el-form>
-            <span class="emp-count">{{ adminList.length }} / 10</span>
-          </div>
-          <el-table :data="adminList" size="small" :empty-text="`暂无${venueNoun}子管理员`">
-            <el-table-column prop="username" label="用户名" min-width="120" />
-            <el-table-column prop="user_id" label="用户 ID" width="120" />
-            <el-table-column label="添加时间" min-width="150">
-              <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="90">
-              <template #default="{ row }">
-                <el-button link type="danger" @click="removeAdmin(row)">移除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
-
         <el-tab-pane label="房间" name="rooms">
           <el-alert
             v-if="detail.status !== 'active'"
@@ -217,37 +76,27 @@
             <el-button
               type="primary"
               :disabled="detail.status !== 'active'"
-              @click="openRoomDialog('create')"
+              :loading="openingRoomDialog"
+              @click="openRoomDialog"
             >创建房间</el-button>
             <el-button text type="primary" :loading="loadingRooms" @click="loadRooms">刷新</el-button>
           </div>
-          <el-table :data="rooms" size="small" v-loading="loadingRooms" empty-text="暂无房间">
-            <el-table-column prop="room_name" label="名称" min-width="100" />
-            <el-table-column prop="room_id" label="房间 ID" min-width="100" />
-            <el-table-column prop="room_rule" label="规则" width="90" />
-            <el-table-column label="人数" width="80">
-              <template #default="{ row }">
-                {{ (row.player_list || []).length }} / {{ row.max_player || 4 }}
-              </template>
-            </el-table-column>
-            <el-table-column label="对局中" width="80">
-              <template #default="{ row }">
-                <el-tag :type="row.is_game_running ? 'warning' : 'info'" size="small">
-                  {{ row.is_game_running ? '是' : '否' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="90">
-              <template #default="{ row }">
-                <el-button
-                  link
-                  type="danger"
-                  :disabled="!!row.is_game_running"
-                  @click="deleteRoom(row)"
-                >删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <EventRoomCards
+
+            :allow-bots="detail?.status === 'active'"
+            :busy-room-id="addingBotRoomId"
+            @add-bot="addRoomBot"
+
+            :key="eventId"
+            :rooms="rooms"
+            :loading="loadingRooms"
+            :rule-labels="RULE_LABELS"
+            @delete="deleteRoom"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="对局管理" name="games">
+          <EventGameControl :key="eventId" :event-id="eventId" :kind="detail.kind" :active="activeTab === 'games'" @ended="loadRooms" />
         </el-tab-pane>
 
         <el-tab-pane :label="isBase ? '加入审核' : '报名审核'" name="registrations">
@@ -309,14 +158,14 @@
           </el-table>
         </el-tab-pane>
 
-        <el-tab-pane label="准备组桌" name="ready">
-          <section class="emp-default-settings" data-testid="default-settings">
+        <el-tab-pane label="建房预设" name="presets">
+          <section class="emp-ready-card emp-default-settings" data-testid="default-settings">
             <div class="emp-ready-section-head">
               <div class="emp-ready-summary"><h4>默认配置</h4><span>{{ roomSettingsSummary }}</span></div>
-              <el-button link type="primary" :disabled="!roomSettingsLoaded || savingRoomSettings" @click="togglePresetEditor">{{ settingsEditorExpanded ? '收起对局设置' : '修改对局设置' }}</el-button>
+              <el-button text type="primary" :loading="loadingRoomSettings" :disabled="savingRoomSettings || savingMatchmaking" @click="loadRoomSettings()">刷新</el-button>
             </div>
+            <el-alert v-if="!roomSettingsLoaded && !loadingRoomSettings" title="建房预设未加载，请点击刷新后再操作。" type="warning" :closable="false" show-icon class="emp-alert" />
             <EventRoomPresetEditor
-              v-show="settingsEditorExpanded"
               ref="presetEditorRef"
               :key="eventId"
               :settings-doc="roomSettingsDoc"
@@ -327,9 +176,12 @@
               :remove-preset="removeRoomPreset"
             />
           </section>
+        </el-tab-pane>
+
+        <el-tab-pane label="准备组桌" name="ready">
           <el-alert v-if="!roomSettingsLoaded && !loadingRoomSettings" title="对局设置未加载，请点击刷新后再操作。" type="warning" :closable="false" show-icon class="emp-alert" />
 
-          <section class="emp-manual-seating" data-testid="manual-seating">
+          <section class="emp-ready-card emp-manual-seating" data-testid="manual-seating">
             <div class="emp-ready-section-head">
               <div><h4>手动组桌</h4><p class="emp-settings-description">勾选 4 名玩家后，可在确认组桌时选择默认配置或预设。组桌后进入房间，不自动开局。</p></div>
               <div class="emp-ready-actions">
@@ -345,7 +197,7 @@
             </el-table>
           </section>
 
-          <section class="emp-auto-match" data-testid="auto-matching" v-loading="loadingRoomSettings">
+          <section class="emp-ready-card emp-auto-match" data-testid="auto-matching" v-loading="loadingRoomSettings">
             <div class="emp-auto-match-head">
               <h4>自动匹配</h4>
               <el-switch :model-value="autoMatching.enabled" :loading="savingMatchmaking" :disabled="!roomSettingsLoaded || (detail.status !== 'active' && !autoMatching.enabled) || savingRoomSettings || seatingTable || !matchingChoiceExists" active-text="已开启" inactive-text="未开启" aria-label="自动匹配" @change="toggleAutoMatching" />
@@ -403,41 +255,6 @@
               <el-button type="primary" :loading="savingEntry" @click="saveEntryConfig">保存准入配置</el-button>
             </el-form-item>
           </el-form>
-        </el-tab-pane>
-
-        <el-tab-pane label="进行中对局" name="games">
-          <div class="emp-tab-bar emp-tab-bar--end">
-            <el-button text type="primary" :loading="loadingGames" @click="loadGames">刷新</el-button>
-          </div>
-          <el-table :data="games" size="small" scrollbar-always-on v-loading="loadingGames" :empty-text="`当前没有本${venueNoun}进行中的对局`">
-            <el-table-column prop="gamestate_id" label="对局 ID" min-width="150" />
-            <el-table-column prop="room_rule" label="规则" width="90" />
-            <el-table-column prop="game_status" label="状态机" width="110" />
-            <el-table-column label="投票/暂停" width="110">
-              <template #default="{ row }">
-                <el-tag size="small">{{ phaseLabel(row.vote_phase) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="玩家" min-width="160">
-              <template #default="{ row }">
-                <span v-for="p in row.players" :key="p.user_id" class="player-chip">
-                  {{ p.username }}
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="220">
-              <template #default="{ row }">
-                <el-button size="small" :disabled="isPauseDisabled(row)" @click="onPause(row)">暂停</el-button>
-                <el-button
-                  size="small"
-                  type="success"
-                  :disabled="isResumeDisabled(row)"
-                  @click="onResume(row)"
-                >解除</el-button>
-                <el-button size="small" type="danger" @click="onEnd(row)">结束对局</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
         </el-tab-pane>
 
         <el-tab-pane label="统计" name="stats">
@@ -668,6 +485,104 @@
             </div>
           </div>
         </el-tab-pane>
+        <el-tab-pane :label="isBase ? '基地公告' : '比赛公告'" name="announcements">
+          <div class="emp-tab-bar">
+            <el-button v-if="!announceEditorOpen" type="primary" @click="announceEditorOpen = true">发布公告</el-button>
+            <el-button text type="primary" :loading="loadingAnnouncements" :disabled="publishingAnnounce" @click="loadAnnouncements">刷新</el-button>
+          </div>
+          <el-alert v-if="announceEditorOpen" type="info" :closable="false" show-icon class="emp-alert emp-announce-tip">
+            <template #title>{{ isBase ? '发布基地公告说明' : '发布比赛公告说明' }}</template>
+            <p class="tip-lead">
+              {{ isBase
+                ? '可用于活动通知、规则变更、精彩片段、排名或违规公示。平台对此不做严格规定。'
+                : '您在包括且不限于以下情形时都可以发布比赛公告，并且您应该在1、4条所属情形发生时发布比赛公告，本平台对此不做严格规定。' }}
+            </p>
+            <ol v-if="!isBase" class="tip-list">
+              <li>赛事规则的最新变更或者活动通知</li>
+              <li>传达赛事中出现的精彩片段</li>
+              <li>发布比赛的中途对阵情况，帮助玩家更好的观看享受比赛</li>
+              <li>公布比赛中途或最终的排名以及奖励获得者</li>
+              <li>对比赛中的违规行为进行公布</li>
+            </ol>
+          </el-alert>
+          <el-form v-if="announceEditorOpen" :disabled="publishingAnnounce" label-position="top" class="emp-profile-form" @submit.prevent="publishAnnouncement">
+            <el-form-item label="标题">
+              <el-input v-model="announceForm.title" maxlength="200" show-word-limit />
+            </el-form-item>
+            <el-form-item label="内容">
+              <el-input
+                v-model="announceForm.body"
+                type="textarea"
+                :rows="5"
+                maxlength="10000"
+                show-word-limit
+              />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="publishingAnnounce" @click="publishAnnouncement">
+                发布公告
+              </el-button>
+              <el-button @click="announceEditorOpen = false">取消</el-button>
+            </el-form-item>
+          </el-form>
+          <el-table
+            :data="announcements"
+            size="small"
+            v-loading="loadingAnnouncements"
+            empty-text="暂无公告"
+          >
+            <el-table-column prop="title" label="标题" min-width="140" />
+            <el-table-column label="内容" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.body }}</template>
+            </el-table-column>
+            <el-table-column label="作者" width="110">
+              <template #default="{ row }">{{ row.author_username || row.created_by }}</template>
+            </el-table-column>
+            <el-table-column label="时间" min-width="150">
+              <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="90">
+              <template #default="{ row }">
+                <el-button
+                  v-if="canDeleteAnnouncement(row)"
+                  link
+                  type="danger"
+                  @click="deleteAnnouncement(row)"
+                >删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :disabled="!isOwner" label="子管理员" name="admins">
+          <div class="emp-tab-bar">
+            <el-form inline class="emp-form" @submit.prevent="addAdmin">
+              <el-form-item label="用户 ID">
+                <el-input v-model="adminForm.user_id" clearable style="width: 140px" />
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :loading="savingAdmin" @click="addAdmin">添加子管理员</el-button>
+              </el-form-item>
+            </el-form>
+            <span class="emp-count">{{ adminList.length }} / 10</span>
+          </div>
+          <el-table :data="adminList" size="small" :empty-text="`暂无${venueNoun}子管理员`">
+            <el-table-column prop="username" label="用户名" min-width="120" />
+            <el-table-column prop="user_id" label="用户 ID" width="120" />
+            <el-table-column label="添加时间" min-width="150">
+              <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="90">
+              <template #default="{ row }">
+                <el-button link type="danger" @click="removeAdmin(row)">移除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :disabled="!isOwner" :label="isBase ? '基地资料' : '赛事资料'" name="profile">
+          <VenueProfileEditor v-if="isOwner" :key="`${detail.event_id}-${profileRevision}`" :event-id="detail.event_id" :kind="detail.kind" @updated="emit('updated')" />
+        </el-tab-pane>
       </el-tabs>
     </template>
 
@@ -691,24 +606,40 @@
       :title="roomDialogTitle"
       confirm-text="创建房间"
       :loading="creatingRoom"
-      :show-auto-duplicate="!isBase"
+      show-auto-duplicate
+      allow-paired
       :load-duplicate-quota="loadDuplicateQuota"
+      :generate-duplicate-key="generateDuplicateKey"
       :room-rule-options="roomRuleOptions"
       @confirm="createRoom"
-    />
+    >
+      <template #before-settings>
+        <el-form-item label="对局预设">
+          <el-select :model-value="roomPresetChoice" aria-label="创建房间对局预设" class="emp-create-preset-select" @change="applyRoomPreset">
+            <el-option value="default" label="默认配置" />
+            <el-option v-for="preset in roomPresets" :key="preset.preset_id" :value="preset.preset_id" :label="preset.name" />
+          </el-select>
+        </el-form-item>
+      </template>
+    </VenueRoomDialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { eventRoomRuleOptions } from "@/utils/eventRoomExtensions.js"
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { tr } from '@/i18n'
+import { localizeRoomSummary } from '@/i18n/room-summary'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import eventAdminApi, { getEventAdminToken } from '@/api/eventAdminClient'
 import { useEventAdminAuthStore } from '@/stores/eventAdminAuth'
 import VenueRoomDialog from '@/components/VenueRoomDialog.vue'
+import VenueProfileEditor from '@/components/VenueProfileEditor.vue'
 import EventRoomPresetEditor from '@/components/EventRoomPresetEditor.vue'
+import EventRoomCards from '@/components/EventRoomCards.vue'
+import EventGameControl from '@/components/EventGameControl.vue'
 import { buildEventRoomSettings, createEventRoomForm, eventRoomSettingsSummary, eventRoomSettingsRows } from '@/utils/eventRoomSettings'
-import { buildEventRoomCreation, createEventRoomCreationForm, eventRoomCreationError } from '@/utils/eventRoomCreation'
+import { createEventRoomCreationForm, eventRoomCreationError } from '@/utils/eventRoomCreation'
 import {
   eventRoleLabel,
   eventStatusLabel,
@@ -721,6 +652,8 @@ import {
 import { buildPlayerStatsRows, dateRangeToQueryParams, STATS_DATE_SHORTCUTS } from '@/utils/statsDisplay'
 
 const RULE_LABELS = {
+  singapore: '新加坡麻将',
+  jiujiang: '九江麻将',
   guobiao: '国标',
   riichi: '立直',
   qingque: '青雀',
@@ -732,8 +665,18 @@ const RULE_LABELS = {
   guangdong: '广东麻将',
   guizhou: '贵州麻将',
   yixing: '宜兴麻将',
+  malaysia: '马来西亚三人麻将',
+  shenyang: '沈阳麻将',
+  nanjing: '南京麻将',
+  fuzhou: '福州麻将',
+  wuhan: '武汉麻将',
+  nanchang: '南昌麻将',
+  shangrao: '上饶麻将',
+  hongque: '虹雀',
+  new_chinese: '自定义规则',
+  beijing: '北京麻将（吃碰提）',
+  duocai: '夺彩麻将',
   shanxi: '山西麻将',
-  jiandan: '南雀',
   zhongyong: '中庸麻将',
 }
 
@@ -771,6 +714,7 @@ function gameTypeLabel(matchType) {
 
 const props = defineProps({
   eventId: { type: String, required: true },
+  profileRevision: { type: Number, default: 0 },
 })
 const emit = defineEmits(['close', 'updated'])
 const eventAuth = useEventAdminAuthStore()
@@ -778,15 +722,42 @@ const eventAuth = useEventAdminAuthStore()
 const loading = ref(false)
 const detail = ref(null)
 const activeTab = ref('rooms')
+const panelRoot = ref(null)
+let tabScrollRevision = 0
+
+// A short tab must not shrink the scroll range past the current viewport.
+// Reserve only the missing height, rather than keeping the tallest tab forever.
+function preserveTabViewport() {
+  const content = panelRoot.value?.querySelector('.emp-tabs > .el-tabs__content')
+  if (!content) return
+  let scroller = panelRoot.value.parentElement
+  while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+    scroller = scroller.parentElement
+  }
+  scroller ||= document.scrollingElement
+  if (!scroller) return
+  const top = scroller.scrollTop
+  const bottomSpace = Math.max(0, scroller.scrollHeight - scroller.clientHeight - top)
+  content.style.minHeight = `${Math.max(0, Math.ceil(content.getBoundingClientRect().height - bottomSpace))}px`
+  const revision = ++tabScrollRevision
+  nextTick(() => {
+    if (revision !== tabScrollRevision || !content.isConnected || !scroller.isConnected) return
+    // Restore after Vue changes the panes, including browser scroll anchoring.
+    scroller.scrollTo({ top, left: scroller.scrollLeft, behavior: 'instant' })
+  })
+}
+
+watch(activeTab, preserveTabViewport, { flush: 'sync' })
 const savingAdmin = ref(false)
 const adminForm = reactive({ user_id: '' })
 
 const rooms = ref([])
 const loadingRooms = ref(false)
 const creatingRoom = ref(false)
+const openingRoomDialog = ref(false)
 const roomDialogVisible = ref(false)
+const roomPresetChoice = ref('default')
 const presetEditorRef = ref(null)
-const settingsEditorExpanded = ref(true)
 const loadingRoomSettings = ref(false)
 const roomSettingsLoaded = ref(false)
 const savingRoomSettings = ref(false)
@@ -807,26 +778,11 @@ const matchingStatusLabel = computed(() => {
   return '自动匹配运行中，手动组桌已暂停'
 })
 const roomDialogTitle = computed(() => isBase.value ? '创建基地房间' : '创建赛事房间')
-const roomSettingsSummary = computed(() => eventRoomSettingsSummary(manualSettings.value, RULE_LABELS))
-const matchingSettingsSummary = computed(() => eventRoomSettingsSummary(settingsForChoice(matchingPresetChoice.value) || {}, RULE_LABELS))
-const roomRuleOptions = [
-  { value: 'guobiao', label: '国标' },
-  { value: 'riichi', label: '立直' },
-  { value: 'qingque', label: '青雀' },
-  { value: 'classical', label: '古典' },
-  { value: 'sichuan', label: '四川' },
-  { value: 'changsha', label: '长沙麻将' },
-  { value: 'taiwan', label: '台湾麻将' },
-  { value: 'hongkong', label: '香港麻将' },
-  { value: 'guangdong', label: '广东麻将' },
-  { value: 'guizhou', label: '贵州麻将' },
-  { value: 'yixing', label: '宜兴麻将' },
-  { value: 'shanxi', label: '山西麻将' },
-]
+const roomSettingsSummary = computed(() => localizeRoomSummary(eventRoomSettingsSummary(manualSettings.value, RULE_LABELS)))
+const matchingSettingsSummary = computed(() => localizeRoomSummary(eventRoomSettingsSummary(settingsForChoice(matchingPresetChoice.value) || {}, RULE_LABELS)))
+const roomRuleOptions = eventRoomRuleOptions
 const roomForm = reactive(createEventRoomCreationForm())
 
-const games = ref([])
-const loadingGames = ref(false)
 const records = ref([])
 const loadingRecords = ref(false)
 const recordsTotal = ref(0)
@@ -853,14 +809,11 @@ const statsFilter = reactive({
 const statsDateRange = ref(null)
 const focusPlayer = ref(null)
 
-const profileForm = reactive({ name: '', description: '', reason: '' })
-const pendingProfile = ref(null)
-const savingProfile = ref(false)
-const cancellingProfile = ref(false)
-
 const announcements = ref([])
 const loadingAnnouncements = ref(false)
 const publishingAnnounce = ref(false)
+const announceEditorOpen = ref(true)
+let announcementRequestVersion = 0
 const announceForm = reactive({ title: '', body: '' })
 
 const registrations = ref([])
@@ -892,7 +845,7 @@ const entryForm = reactive({
 
 const isOwner = computed(() => detail.value?.my_role === 'owner')
 const isBase = computed(() => detail.value?.kind === 'base')
-const venueNoun = computed(() => (isBase.value ? '基地' : '赛事'))
+const venueNoun = computed(() => tr(isBase.value ? '基地' : '赛事'))
 const adminList = computed(() => (detail.value?.admins || []).filter((a) => a.role === 'admin'))
 
 const totalsStatsDisplay = computed(() => rankOnlyStatsRows(statsTotals.value))
@@ -926,16 +879,6 @@ const lifecycleHint = computed(() => {
   }
   return ''
 })
-
-const PHASE_LABELS = {
-  idle: '无',
-  voting: '投票中',
-  pause_pending: '待暂停',
-  paused: '已暂停',
-  resume_voting: '解除投票',
-  resume_countdown: '解除倒计时',
-  end_countdown: '结束倒计时',
-}
 
 function formatDate(v) {
   return v ? new Date(v).toLocaleString('zh-CN') : '—'
@@ -978,15 +921,6 @@ function formatScore(s) {
 function playersSummary(rec) {
   return (rec.players || []).map((p) => p.username || '?').join(' / ')
 }
-function phaseLabel(p) {
-  return PHASE_LABELS[p] || p || '无'
-}
-function isPauseDisabled(row) {
-  return row.vote_phase === 'paused' || row.vote_phase === 'pause_pending'
-}
-function isResumeDisabled(row) {
-  return row.vote_phase !== 'paused' && row.vote_phase !== 'pause_pending'
-}
 
 async function loadRooms() {
   loadingRooms.value = true
@@ -998,19 +932,6 @@ async function loadRooms() {
     rooms.value = []
   } finally {
     loadingRooms.value = false
-  }
-}
-
-async function loadGames() {
-  loadingGames.value = true
-  try {
-    const res = await eventAdminApi.get(`/events/${props.eventId}/games`)
-    games.value = res.data.data?.items || []
-  } catch (e) {
-    ElMessage.error(e.response?.data?.message || '加载对局失败')
-    games.value = []
-  } finally {
-    loadingGames.value = false
   }
 }
 
@@ -1277,85 +1198,49 @@ function refreshStatsTab() {
   }
 }
 
-async function loadProfileChange() {
-  try {
-    const res = await eventAdminApi.get(`/events/${props.eventId}/profile-change`)
-    const data = res.data.data || {}
-    profileForm.name = data.current_name || detail.value?.name || ''
-    profileForm.description = data.current_description || detail.value?.description || ''
-    pendingProfile.value = data.pending || null
-  } catch {
-    profileForm.name = detail.value?.name || ''
-    profileForm.description = detail.value?.description || ''
-    pendingProfile.value = null
-  }
-}
-
 async function loadAnnouncements() {
+  const version = ++announcementRequestVersion
+  const eventId = props.eventId
   loadingAnnouncements.value = true
   try {
-    const res = await eventAdminApi.get(`/events/${props.eventId}/announcements`)
+    const res = await eventAdminApi.get(`/events/${eventId}/announcements`)
+    if (version !== announcementRequestVersion || eventId !== props.eventId) return
+    if (res.data?.success === false) throw new Error(res.data.message || '加载公告失败')
     announcements.value = res.data.data?.items || []
   } catch (e) {
-    ElMessage.error(e.response?.data?.message || '加载公告失败')
-    announcements.value = []
+    if (version !== announcementRequestVersion || eventId !== props.eventId) return
+    ElMessage.error(e.response?.data?.message || e.message || '加载公告失败')
   } finally {
-    loadingAnnouncements.value = false
-  }
-}
-
-async function submitProfileChange() {
-  if (!profileForm.name.trim()) {
-    ElMessage.warning(`请填写${venueNoun.value}名称`)
-    return
-  }
-  savingProfile.value = true
-  try {
-    const res = await eventAdminApi.post(`/events/${props.eventId}/profile-change`, {
-      name: profileForm.name.trim(),
-      description: profileForm.description,
-      reason: profileForm.reason.trim(),
-    })
-    pendingProfile.value = res.data.data?.pending || null
-    profileForm.reason = ''
-    ElMessage.success(res.data.message || '已提交审核')
-  } catch (e) {
-    ElMessage.error(e.response?.data?.message || '提交失败')
-  } finally {
-    savingProfile.value = false
-  }
-}
-
-async function cancelProfileChange() {
-  cancellingProfile.value = true
-  try {
-    await eventAdminApi.post(`/events/${props.eventId}/profile-change/cancel`)
-    pendingProfile.value = null
-    ElMessage.success('已撤销申请')
-  } catch (e) {
-    ElMessage.error(e.response?.data?.message || '撤销失败')
-  } finally {
-    cancellingProfile.value = false
+    if (version === announcementRequestVersion) loadingAnnouncements.value = false
   }
 }
 
 async function publishAnnouncement() {
+  if (publishingAnnounce.value) return
   if (!announceForm.title.trim() || !announceForm.body.trim()) {
     ElMessage.warning('请填写公告标题与内容')
     return
   }
+  const eventId = props.eventId
+  ++announcementRequestVersion
+  loadingAnnouncements.value = false
   publishingAnnounce.value = true
   try {
-    const res = await eventAdminApi.post(`/events/${props.eventId}/announcements`, {
+    const res = await eventAdminApi.post(`/events/${eventId}/announcements`, {
       title: announceForm.title.trim(),
       body: announceForm.body.trim(),
     })
+    if (res.data?.success !== true) throw new Error(res.data?.message || '发布失败')
+    if (eventId !== props.eventId) return
+    ++announcementRequestVersion
+    loadingAnnouncements.value = false
     announcements.value = res.data.data?.items || []
     announceForm.title = ''
     announceForm.body = ''
-    ElMessage.success(res.data.message || '公告已发布')
+    announceEditorOpen.value = false
+    ElMessage.success('公告发布完成')
   } catch (e) {
-    ElMessage.error(e.response?.data?.message || '发布失败')
+    if (eventId === props.eventId) ElMessage.error(e.response?.data?.message || e.message || '发布失败')
   } finally {
     publishingAnnounce.value = false
   }
@@ -1491,11 +1376,14 @@ async function loadRoomSettings(silent = false) {
   if (!silent) loadingRoomSettings.value = true
   try {
     const res = await eventAdminApi.get(`/events/${eventId}/room-settings`)
-    if (eventId === props.eventId) applyRoomSettingsDoc(res.data.data)
+    if (eventId !== props.eventId) return false
+    applyRoomSettingsDoc(res.data.data)
+    return roomSettingsLoaded.value
   } catch (e) {
     if (!silent && eventId === props.eventId) {
       ElMessage.error(e.response?.data?.message || '加载对局设置失败，请刷新后重试')
     }
+    return false
   } finally {
     if (eventId === props.eventId && !silent) loadingRoomSettings.value = false
   }
@@ -1522,14 +1410,6 @@ async function loadMatchingRuntime() {
 
 function settingsForChoice(choice) {
   return choice === 'default' ? manualSettings.value : roomPresets.value.find(item => item.preset_id === choice)
-}
-
-async function togglePresetEditor() {
-  if (settingsEditorExpanded.value) {
-    if (!await presetEditorRef.value?.canDiscard()) return
-    presetEditorRef.value?.resetDraft()
-  }
-  settingsEditorExpanded.value = !settingsEditorExpanded.value
 }
 
 async function closeManagePanel() {
@@ -1673,18 +1553,15 @@ async function load() {
   try {
     const res = await eventAdminApi.get(`/events/${props.eventId}`)
     detail.value = res.data.data
-    activeTab.value = isOwner.value ? 'profile' : 'announcements'
-    if (detail.value?.status === 'active') activeTab.value = 'rooms'
+    activeTab.value = 'rooms'
     await Promise.all([
       loadRooms(),
-      loadGames(),
       loadEventTotals(),
       loadRecords(),
       loadAnnouncements(),
       loadRegistrations(),
       loadReady(),
       loadRoomSettings(),
-      isOwner.value ? loadProfileChange() : Promise.resolve(),
     ])
     applyEntryForm(detail.value?.entry_config)
   } catch (e) {
@@ -1784,11 +1661,11 @@ async function removeAdmin(row) {
   }
 }
 
-async function createRoom() {
+async function createRoom(payload) {
   if (creatingRoom.value) return
   creatingRoom.value = true
   try {
-    const res = await eventAdminApi.post(`/events/${props.eventId}/rooms`, buildEventRoomCreation(roomForm), { timeout: 120000 })
+    const res = await eventAdminApi.post(`/events/${props.eventId}/rooms`, payload, { timeout: 120000 })
     const created = res.data.data?.created_count || 1
     const keys = res.data.data?.generated_key_count || 0
     roomForm.room_name = ''
@@ -1796,7 +1673,7 @@ async function createRoom() {
     roomForm.room_count = 1
     roomForm.auto_duplicate = false
     roomDialogVisible.value = false
-    ElMessage.success(`已创建 ${created} 个房间${keys ? `及 ${keys} 个复式密钥` : ''}`)
+    ElMessage.success(res.data.data?.paired ? `已创建 ${created} 个八人复式房间` : `已创建 ${created} 个房间${keys ? `及 ${keys} 个复式密钥` : ''}`)
     await loadRooms()
   } catch (e) {
     ElMessage.error({ message: eventRoomCreationError(e), duration: 8000 })
@@ -1810,9 +1687,31 @@ async function createRoom() {
   }
 }
 
-function openRoomDialog() {
-  Object.assign(roomForm, createEventRoomCreationForm(manualSettings.value))
-  roomDialogVisible.value = true
+function applyRoomPreset(choice) {
+  const settings = settingsForChoice(choice)
+  if (!settings) { ElMessage.warning('所选预设已删除，请重新选择'); return }
+  const { room_count, password, password_enabled } = roomForm
+  Object.assign(roomForm, createEventRoomCreationForm(settings), { room_count, password, password_enabled })
+  roomPresetChoice.value = choice
+}
+
+async function openRoomDialog() {
+  if (openingRoomDialog.value || creatingRoom.value || detail.value?.status !== 'active') return
+  const eventId = props.eventId
+  openingRoomDialog.value = true
+  try {
+    if (!await loadRoomSettings() || eventId !== props.eventId) return
+    Object.assign(roomForm, createEventRoomCreationForm(manualSettings.value))
+    roomPresetChoice.value = 'default'
+    roomDialogVisible.value = true
+  } finally {
+    if (eventId === props.eventId) openingRoomDialog.value = false
+  }
+}
+
+async function generateDuplicateKey(payload) {
+  const res = await eventAdminApi.post(`/events/${encodeURIComponent(props.eventId)}/duplicate-walls`, payload)
+  return { ...res.data.data.wall, quota: res.data.data.quota }
 }
 
 async function loadDuplicateQuota() {
@@ -1823,7 +1722,7 @@ async function loadDuplicateQuota() {
 async function deleteRoom(row) {
   try {
     await ElMessageBox.confirm(
-      `确认删除房间 ${row.room_id}？`,
+      row.duplicate_match_id ? `确认整组删除房间 ${row.room_id} 和 ${row.duplicate_peer_room_id}？` : `确认删除房间 ${row.room_id}？`,
       '删除房间',
       { type: 'warning' }
     )
@@ -1836,56 +1735,35 @@ async function deleteRoom(row) {
   }
 }
 
-async function callControl(action, row, confirmText) {
+const addingBotRoomId = ref('')
+async function addRoomBot({ room, seatIndex, botType }) {
+  if (addingBotRoomId.value) return
+  const eventId = props.eventId
+  addingBotRoomId.value = String(room.room_id)
   try {
-    await ElMessageBox.confirm(confirmText, '确认操作', { type: 'warning' })
-  } catch (_) {
-    return
-  }
-  try {
-    const res = await eventAdminApi.post(
-      `/events/${props.eventId}/games/${row.gamestate_id}/${action}`
-    )
-    ElMessage.success(res.data.message || '操作成功')
-    await loadGames()
+    const res = await eventAdminApi.post(`/events/${eventId}/rooms/${room.room_id}/bots`, {
+      instance_id: room.instance_id, seat_index: seatIndex, bot_type: botType,
+    })
+    ElMessage.success(res.data.message || '机器人已入座')
   } catch (e) {
-    ElMessage.error(e.response?.data?.message || '操作失败')
+    ElMessage.error(e.response?.data?.message || '操作未确认，请刷新房间列表核对')
+  } finally {
+    addingBotRoomId.value = ''
+    if (eventId === props.eventId) await loadRooms()
   }
 }
 
-function onPause(row) {
-  callControl('pause', row, '确认强制暂停该对局？')
-}
-function onResume(row) {
-  callControl('resume', row, '确认强制解除暂停？')
-}
-async function onEnd(row) {
-  try {
-    await ElMessageBox.confirm('确认强制结束该对局？玩家将被踢回大厅。', '危险操作', {
-      type: 'error',
-      confirmButtonText: '结束对局',
-    })
-  } catch (_) {
-    return
-  }
-  try {
-    const res = await eventAdminApi.post(
-      `/events/${props.eventId}/games/${row.gamestate_id}/end`
-    )
-    ElMessage.success(res.data.message || '已结束')
-    await loadGames()
-  } catch (e) {
-    ElMessage.error(e.response?.data?.message || '操作失败')
-  }
-}
 
 watch(
   () => props.eventId,
   () => {
+    tabScrollRevision += 1
+    panelRoot.value?.querySelector('.emp-tabs > .el-tabs__content')?.style.removeProperty('min-height')
     roomSettingsDoc.value = { revision: 0, manual: {}, auto_match: { enabled: false }, presets: [] }
     roomSettingsLoaded.value = false
     roomDialogVisible.value = false
-    settingsEditorExpanded.value = true
+    openingRoomDialog.value = false
+    roomPresetChoice.value = 'default'
     seatDialogVisible.value = false
     seatingPlayers.value = []
     matchingPresetChoice.value = 'default'
@@ -1902,15 +1780,18 @@ watch(
 )
 
 watch(activeTab, (tab) => {
+  if (tab === 'presets') loadRoomSettings()
   if (tab === 'ready') refreshReadyTab()
+  if (tab === 'rooms') loadRooms()
 })
 
 let pollingReady = false
 const readyPollTimer = setInterval(async () => {
-  if (activeTab.value !== 'ready' || document.hidden || loading.value || pollingReady || loadingReady.value || seatingTable.value || savingRoomSettings.value || savingMatchmaking.value) return
+  if (!['ready', 'presets'].includes(activeTab.value) || document.hidden || loading.value || pollingReady || loadingReady.value || seatingTable.value || savingRoomSettings.value || savingMatchmaking.value) return
   pollingReady = true
   try {
-    await Promise.all([loadReady(), loadRoomSettings(true), loadMatchingRuntime()])
+    if (activeTab.value === 'presets') await loadRoomSettings(true)
+    else await Promise.all([loadReady(), loadRoomSettings(true), loadMatchingRuntime()])
   } finally {
     pollingReady = false
   }
@@ -2064,6 +1945,10 @@ onUnmounted(() => clearInterval(readyPollTimer))
 .emp-ready-bar {
   align-items: center;
 }
+.emp-tabs :deep(#tab-games) {
+  font-weight: 400;
+  font-synthesis: none;
+}
 .emp-ready-summary {
   display: flex;
   flex-wrap: wrap;
@@ -2077,19 +1962,30 @@ onUnmounted(() => clearInterval(readyPollTimer))
   flex-wrap: wrap;
   gap: 8px;
 }
-.emp-ready-section-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; margin: 12px 0; }
+.emp-ready-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin: 16px auto;
+  padding: 20px 24px;
+  border: 1px solid #dcdfe6;
+  border-radius: 8px;
+  background: #fff;
+}
+.emp-ready-card:last-child { margin-bottom: 0; }
+.emp-ready-section-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; margin: 0 0 14px; }
 .emp-ready-section-head h4 { margin: 0; color: #303133; font-size: 14px; font-weight: 600; }
-.emp-default-settings { margin-bottom: 16px; }
 .emp-default-settings > .emp-ready-section-head { align-items: center; }
+.emp-default-settings > .emp-ready-section-head h4 { font-weight: 400; }
 .emp-default-settings > .emp-ready-section-head .emp-ready-summary { display: block; min-width: 0; }
 .emp-default-settings > .emp-ready-section-head .emp-ready-summary > span { display: block; margin-top: 5px; color: #909399; line-height: 1.6; }
 .emp-default-settings > .emp-ready-section-head > .el-button { flex-shrink: 0; margin-left: 0; }
-.emp-manual-seating { padding-top: 2px; border-top: 1px solid #ebeef5; }
+.emp-manual-seating .emp-ready-section-head > :first-child { flex: 1 1 320px; min-width: 0; }
 .emp-manual-seating .emp-settings-description { margin: 5px 0 0; }
 .emp-seat-players { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0 0 16px; padding: 0; list-style: none; }
 .emp-seat-players li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; padding: 8px 10px; background: #f5f7fa; border-radius: 4px; font-size: 13px; }
 .emp-seat-players span { color: #909399; font-size: 12px; }
-.emp-seat-preset-select { width: 100%; }
+.emp-seat-preset-select, .emp-create-preset-select { width: 100%; }
 .emp-seat-settings-title { margin: 12px 0 8px; font-size: 14px; color: #303133; }
 .emp-seat-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; margin: 0 0 16px; }
 .emp-seat-settings > div { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid #ebeef5; font-size: 13px; }
@@ -2404,15 +2300,11 @@ onUnmounted(() => clearInterval(readyPollTimer))
   font-size: 12px;
   line-height: 1.6;
 }
-.emp-auto-match {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid #ebeef5;
-}
 .emp-auto-match-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 .emp-auto-match-head h4 {
@@ -2443,6 +2335,7 @@ onUnmounted(() => clearInterval(readyPollTimer))
   margin: 0;
 }
 @media (max-width: 640px) {
+  .emp-ready-card { padding: 16px 12px; }
   .emp-seat-players, .emp-seat-settings { grid-template-columns: minmax(0, 1fr); }
   .emp-room-presets :deep(.emp-preset-select) { flex: 1; min-width: 140px; }
   .emp-room-presets > .emp-settings-hint,

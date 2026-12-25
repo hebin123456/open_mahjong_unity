@@ -98,13 +98,9 @@ public class EndShuheWeiPanel : MonoBehaviour {
         currentState = isRecord ? StateRecord : StateGame;
         if (isRecord) {
             matchEndMode = false;
-            if (RoundEndPresentation.Instance != null) {
-                RoundEndPresentation.Instance.gameObject.SetActive(true);
-                var cg = RoundEndPresentation.Instance.GetComponent<CanvasGroup>();
-                if (cg != null) {
-                    cg.alpha = 1f;
-                }
-            }
+            bool timed = GameRecordManager.Instance != null && GameRecordManager.Instance.IsTimedSpectatorLive;
+            RoundEndPresentation.Instance?.ShowRecordRoot(timed);
+            SpectatorReadyAt = timed ? double.PositiveInfinity : 0;
         }
         CollectPlayerPanels();
         ResetReadyStatus();
@@ -209,7 +205,16 @@ public class EndShuheWeiPanel : MonoBehaviour {
         panel.SetTotalScore(totalScore, change);
     }
 
+    public double SpectatorReadyAt { get; private set; }
+    public void ShowSpectatorTransition(string text) {
+        if (IsAwaitingRecordResultConfirm && SpectatorReadyAt > 0 && EndButtonText) EndButtonText.text = text;
+    }
     private void EnableEndButton(bool isRecord) {
+        if (isRecord && SpectatorReadyAt > 0) {
+            SpectatorReadyAt = Time.realtimeSinceStartupAsDouble;
+            ShowSpectatorTransition(PlatformText.Get("等待中"));
+            return;
+        }
         if (EndButton != null) {
             EndButton.interactable = true;
         }
@@ -225,10 +230,21 @@ public class EndShuheWeiPanel : MonoBehaviour {
             }
             return;
         }
+        if (SettlementSync.Current?.player_to_ready != null) UpdateReadyStatus(SettlementSync.Current.player_to_ready);
         countdownRoutine = StartCoroutine(CountDownAndHide(Mathf.RoundToInt(RoundEndTiming.HuConfirmCountdownSeconds)));
     }
 
     private IEnumerator CountDownAndHide(int seconds) {
+        if (SettlementSync.Current != null) {
+            while (currentState == StateGame) {
+                bool ready = SettlementSync.SelfReady;
+                if (ready) EndButton.interactable = false;
+                EndButtonText.text = ready ? "已准备" : !EndButton.interactable ? "确认中…"
+                    : SettlementSync.RemainingSeconds is int remaining ? $"确定({remaining})" : "确定";
+                yield return null;
+            }
+            yield break;
+        }
         for (int i = seconds; i > 0; i--) {
             if (EndButtonText != null) {
                 EndButtonText.text = $"确定({i})";
@@ -286,6 +302,7 @@ public class EndShuheWeiPanel : MonoBehaviour {
         if (matchEndMode) {
             return;
         }
+        if (SettlementSync.SelfReady && EndButton != null) EndButton.interactable = false;
         foreach (var kvp in playerToReady) {
             if (!NormalGameStateManager.Instance.indexToPosition.ContainsKey(kvp.Key)) {
                 continue;

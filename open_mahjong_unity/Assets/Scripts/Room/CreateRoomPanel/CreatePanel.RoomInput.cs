@@ -1,0 +1,96 @@
+using UnityEngine;
+using UnityEngine.UI;
+
+public partial class CreatePanel {
+    private static bool ReadRoomToggle(Toggle toggle, bool fallback = false) => toggle != null ? toggle.isOn : fallback;
+
+    internal RoomCreationInput CaptureRoomCreationInput() {
+        var detailedConfig = BuildDetailedConfigValues(_ruleState);
+        if (HangzhouRuleBootstrap.IsXiaoshanFamilyRule(_ruleState)) {
+            detailedConfig = BuildHangzhouDetailedConfig() ?? new System.Collections.Generic.Dictionary<string, object>();
+            detailedConfig["starting_score"] = GetXiaoshanStartingScore();
+            detailedConfig["total_cap"] = GetXiaoshanTotalCap();
+        }
+        if (_ruleState == NanchangGameState.RuleId) {
+            detailedConfig["upper_lower_jing"] = NanchangUpperLowerJingToggle && NanchangUpperLowerJingToggle.isOn;
+            detailedConfig["buried_mine"] = NanchangBuriedMineToggle && NanchangBuriedMineToggle.isOn;
+            detailedConfig["same_song"] = NanchangSameSongToggle && NanchangSameSongToggle.isOn;
+        }
+        return new RoomCreationInput {
+            Rule = _ruleState, SubRule = GetSelectedSubRule(), RoomName = roomNameInput.text.Trim(),
+            Password = passwordInput.text.Trim(), RandomSeed = IsSichuanTraining ? SichuanTrainingSeedInput.text.Trim() : randomSeedInput.text.Trim(), EventId = _venueEventId,
+            WallSource = IsSichuanDuplicate ? SelectedSichuanWallSource : null,
+            DuplicateKey = SelectedDuplicateKey, DuplicateEnabled = IsSichuanDuplicate || ReadRoomToggle(DuplicateWallToggle),
+            DuplicateRoundCount = SichuanDuplicateBoardCounts[SichuanDuplicateRounds ? SichuanDuplicateRounds.value : 2],
+            ReuseTrainingRoom = ReuseTrainingRoom,
+            DuplicateSyncMode = ReadRoomToggle(SichuanDuplicateSyncToggle),
+            RealTime = IsSichuanDuplicate && ReadRoomToggle(SichuanRealTimeToggle),
+            HideMoqie = IsSichuanDoublesDuplicate && ReadRoomToggle(SichuanHideMoqieToggle),
+            TacticalGraceSeconds = IsSichuanDuplicate ? SelectedSichuanSecondWait : 5,
+            UnlimitedRounds = _ruleState == "qingque" && string.IsNullOrEmpty(_venueEventId) && ReadRoomToggle(unlimitedRoundsToggle),
+            GameRound = GetSelectedGameTime(), RoundTimer = GetSelectedRoundTimer(), StepTimer = GetSelectedStepTimer(),
+            CuoheType = GetSelectedCuoheType(), HepaiWayIndex = HepaiWayDropdown.value,
+            HepaiLimitText = HepaiLimitInput.text.Trim(), HepaiLimitVisible = InputHepaiLimitToggle.gameObject.activeSelf,
+            StartingScoreText = RiichiStartingScoreInput != null ? RiichiStartingScoreInput.text.Trim() : "",
+            DetailedConfig = detailedConfig,
+            AllowKuikae = KuikaeToggle != null && !KuikaeToggle.isOn,
+            OpenXiru = ReadRoomToggle(XiruToggle, DefaultsOf(_ruleState).TryGetValue(CreateRoomKeys.OpenXiru, out var xiru) && (bool)xiru),
+            OpenTobi = ReadRoomToggle(TobiToggle, DefaultsOf(_ruleState).TryGetValue(CreateRoomKeys.OpenTobi, out var tobi) && (bool)tobi),
+            BloodBattle = ReadRoomToggle(BloodBattleToggle, DefaultsOf(_ruleState).TryGetValue(CreateRoomKeys.BloodBattle, out var blood) && (bool)blood),
+            OpenKongCount = GetChangshaOpenKongCount(), BirdCount = GetChangshaBirdCount(),
+            ExchangeSelectionSeconds = exchangeSixSelectionTime ? exchangeSixSelectionTime.value + 10 : 30,
+            FirstExchangeWaitSeconds = firstExchangeWaitTime ? firstExchangeWaitTime.value : 2,
+            ExchangeRoundCount = IsChangshaExchangeSix ? ReadExchangeSixRoundCount() : (int?)null,
+            SmallHuScore = ReadChangshaScore(ChangshaSmallHuScoreInput, 2), BigHuScore = ReadChangshaScore(ChangshaBigHuScoreInput, 8),
+            SmallHuSelfDrawOnly = ReadRoomToggle(ChangshaKamoToggle),
+            ScoreCapType = GetChangshaScoreCapType(), ScoreCapValue = GetChangshaScoreCapValue(),
+            PasswordEnabled = ReadRoomToggle(passwordToggle),
+            RandomSeedEnabled = IsSichuanTraining || (!IsSichuanDuplicate && ReadRoomToggle(SetRandomSeedToggle)),
+            HepaiLimitEnabled = ReadRoomToggle(InputHepaiLimitToggle),
+            Tips = ReadRoomToggle(tipsToggle),
+            CountTips = ReadRoomToggle(countTipsToggle),
+            PointerTips = ReadRoomToggle(pointerTipsToggle),
+            DoraTips = ReadRoomToggle(doraTipsToggle, true),
+            ShowMoqieHint = ReadRoomToggle(showMoqieHintToggle),
+            TouristLimit = ReadRoomToggle(TouristLimitToggle),
+            AllowSpectator = ReadRoomToggle(AllowSpectatorToggle),
+            ClaimProtection = ReadRoomToggle(ClaimProtectionToggle),
+            TacticalCall = ReadRoomToggle(TacticalCallToggle),
+            CuoHe = ReadRoomToggle(CuoHeheToggle),
+            RedDora = ReadRoomToggle(RedDoraToggle),
+            UseFlowers = ReadRoomToggle(GuobiaoFlowersToggle, true),
+            TianDiRenHe = ReadRoomToggle(TianDiRenHeToggle),
+            JinluoMode = IsJinluoEnabled,
+            JinluoWeather = JinluoRules.WeatherKeys[JinluoWeatherDropdown ? JinluoWeatherDropdown.value : 0],
+            JokerMultiWait = ReadRoomToggle(JokerMultiWaitToggle),
+            NoJokerBonus = HuahunRules.BonusValue(HuahunBonusDropdown ? HuahunBonusDropdown.value : 0),
+            BlackFlowerProgressive = ReadRoomToggle(BlackFlowerProgressiveToggle, true),
+            GuangdongMinimumScore = ReadRoomToggle(GuangdongMinimumScoreToggle, true),
+            GuangdongHorseCount = guangdongHorseCount ? guangdongHorseCount.value : 0,
+            GuangdongDiscardMultiplier = guangdongDiscardMultiplier ? guangdongDiscardMultiplier.value + 1 : 1,
+            GuangdongChickenDiscard = ReadRoomToggle(guangdongChickenDiscard),
+            GuangdongChow = ReadRoomToggle(guangdongChow, true),
+            TuidaoPingjiZimoNoChow = ReadRoomToggle(TuidaoPingjiZimoNoChowToggle),
+            GuangdongDisableDiscardWin = ReadRoomToggle(guangdongDisableDiscardWin),
+            TuidaoDisableReady = ReadRoomToggle(tuidaoDisableReady),
+            ShanghaiQing3Hun2Peng2 = ReadRoomToggle(ShanghaiQing3Hun2Peng2Toggle),
+            ShanghaiTianQiao = ReadRoomToggle(ShanghaiTianQiaoToggle),
+            ShanghaiLajiheDadiao = IsShanghaiQiaoma && ReadRoomToggle(InputHepaiLimitToggle) && ReadRoomToggle(ShanghaiLajiheDadiaoToggle),
+            ShanghaiSelfDrawExtraBase = ReadRoomToggle(ShanghaiSelfDrawExtraBaseToggle),
+            YixingSevenPairs = ReadRoomToggle(YixingSevenPairsToggle),
+            InitialSiXi = ReadRoomToggle(ChangshaInitialSiXiToggle, true),
+            InitialBanBanHu = ReadRoomToggle(ChangshaInitialBanBanHuToggle, true),
+            InitialQueYiSe = ReadRoomToggle(ChangshaInitialQueYiSeToggle, true),
+            InitialLiuLiuShun = ReadRoomToggle(ChangshaInitialLiuLiuShunToggle, true),
+            InitialSanTong = ReadRoomToggle(ChangshaInitialSanTongToggle, true),
+            DealerBird = ReadRoomToggle(ChangshaDealerBirdToggle, true),
+            BaseScoreNoDealer = ReadRoomToggle(ChangshaBaseScoreNoDealerToggle),
+            WallWan = ReadRoomToggle(WallWanToggle, true),
+            WallTong = ReadRoomToggle(WallTongToggle, true),
+            WallSuo = ReadRoomToggle(WallSuoToggle, true),
+            WallWinds = ReadRoomToggle(WallWindsToggle, true),
+            WallDragons = ReadRoomToggle(WallDragonsToggle, true),
+            WallFlowers = ReadRoomToggle(WallFlowersToggle, true),
+        };
+    }
+}

@@ -1,5 +1,6 @@
 """Pure decisions for riichi actions, round endings and final results."""
 from ...game_calculation.riichi.rule_config import normalize_riichi_config
+from ...game_calculation.riichi.sanma import honba_total
 from ...game_calculation.riichi.riichi_tile_converter import tile_id_to_34, convert_combination
 
 DEFAULTS = normalize_riichi_config()
@@ -7,6 +8,44 @@ DEFAULTS = normalize_riichi_config()
 
 def option(game, key):
     return getattr(game, 'detailed_config', {}).get(key, DEFAULTS[key])
+
+
+def honba_count(game):
+    return game.honba if option(game, 'honba_enabled') else 0
+
+
+def next_honba(game, renchan):
+    if getattr(game, 'sub_rule', None) == 'riichi/kansai' and getattr(game, 'nagashi_mangan_winners', []):
+        return game.honba + 1 if renchan else 0
+    if not option(game, 'honba_enabled'):
+        return 0
+    return game.honba + 1 if renchan or game.hu_class == 'ryuukyoku' else 0
+
+
+def win_indicators(game, player):
+    """Only publish indicators actually enabled for this winner's calculation."""
+    dora = list(game.dora_indicators)
+    if option(game, 'kan_dora'):
+        dora.extend(game.kan_dora_indicators)
+    ura = []
+    if 'riichi' in player.tag_list or 'daburu_riichi' in player.tag_list:
+        if option(game, 'ura_dora'):
+            ura.extend(game.ura_dora_indicators)
+        if option(game, 'kan_dora') and option(game, 'kan_ura_dora'):
+            ura.extend(game.ura_kan_dora_indicators)
+    return dora, ura
+
+
+def filter_waits(game, hand, melds, waits):
+    """Formal tenpai may count concealed tiles only, or all tiles owned by self."""
+    from collections import Counter
+    from .action_check import _normalize
+    owned = Counter(_normalize(t) for t in hand)
+    if option(game, 'tenpai_owned_tiles') == 'all':
+        for meld in melds:
+            owned.update(convert_combination(meld)[1])
+    return {t for t in waits if owned[t] < 4
+            and not (game.sub_rule == 'riichi/sanma' and 12 <= t <= 18)}
 
 
 def is_first_draw(game, player):
@@ -20,13 +59,19 @@ def ankan_allowed(game, player, tile):
         return False
     if 'riichi' not in player.tag_list:
         return True
+    if game.sub_rule == 'riichi/kansai':
+        from ...game_calculation.riichi.kansai import waits
+        before = waits(player.hand_tiles[:-1])
+        return bool(before) and before == waits([t for t in player.hand_tiles if _normalize(t) != normal])
     if not player.hand_tiles or _normalize(player.hand_tiles[-1]) != normal:
         return False
     before = [_normalize(t) for t in player.hand_tiles[:-1]]
     after = [_normalize(t) for t in player.hand_tiles if _normalize(t) != normal]
     melds = list(player.combination_tiles) + [f'G{normal}']
-    old_waits = game.calculation_service.Riichi_tingpai_check(before, player.combination_tiles)
-    new_waits = game.calculation_service.Riichi_tingpai_check(after, melds)
+    old_waits = filter_waits(game, before, player.combination_tiles,
+                           game.calculation_service.Riichi_tingpai_check(before, player.combination_tiles))
+    new_waits = filter_waits(game, after, melds,
+                           game.calculation_service.Riichi_tingpai_check(after, melds))
     if not old_waits or set(old_waits) != set(new_waits):
         return False
     if option(game, 'riichi_kan_rule') == 'wait':
@@ -56,6 +101,13 @@ def ankan_allowed(game, player, tile):
 
 
 def match_should_end(game, renchan, round_after):
+    if getattr(game, 'sub_rule', None) == 'riichi/kansai':
+        return (any(p.score <= 0 or getattr(p, 'kansai_busted', False) for p in game.player_list)
+                or game.current_round >= 9
+                or game.current_round >= 6 and any(p.score >= 40000 for p in game.player_list))
+    if getattr(game, 'is_team_game', False):
+        from .doubles import should_end
+        return should_end(game, round_after)
     if game.open_tobi and any(p.score < 0 for p in game.player_list):
         return True
     if getattr(game, '_cuohe_triggered', False):
@@ -104,13 +156,25 @@ def draw_payments(game, tenpai):
     noten = [i for i in range(len(game.player_list)) if i not in tenpai]
     total = option(game, 'noten_penalty')
     if tenpai and noten:
-        for i in noten: changes[i] -= total // len(noten)
-        for i in tenpai: changes[i] += total // len(tenpai)
+        if total == 'fixed_gap_2000':
+            # MIL fixes the difference between each tenpai/noten player's delta,
+            # not the pool: 1500/500, 1000/1000, or 500/1500 in four-player play.
+            for i in noten: changes[i] -= 500 * len(tenpai)
+            for i in tenpai: changes[i] += 500 * len(noten)
+        else:
+            for i in noten: changes[i] -= total // len(noten)
+            for i in tenpai: changes[i] += total // len(tenpai)
     return changes, []
 
 
 def record_pao_call(game, caller, discarder, action, tile):
-    if not option(game, 'pao') or action not in ('peng', 'gang'):
+    if action not in ('peng', 'gang'):
+        return
+    if action == 'gang' and option(game, 'pao_daiminkan_rinshan'):
+        # 仅把本次大明杠的提供者挂到岭上摸牌上下文，是否真的包付要等
+        # 杠家紧接着岭上自摸时再确认。暗杠、加杠不会经过这里。
+        game._pending_daiminkan_pao_liable = discarder
+    if not option(game, 'pao'):
         return
     player = game.player_list[caller]
     if not hasattr(player, 'pao_liability'):
@@ -122,6 +186,27 @@ def record_pao_call(game, caller, discarder, action, tile):
         player.pao_liability.setdefault('大四喜', discarder)
     if action == 'gang' and option(game, 'pao_suukantsu') and sum(c[0] in ('g','G') for c in player.combination_tiles) == 4:
         player.pao_liability.setdefault('四杠子', discarder)
+
+
+def apply_daiminkan_pao(game, changes, winner, result):
+    """将大明杠后立即岭上自摸的其他分担转给大明杠提供者。
+
+    先执行既有役满包牌，再把仍由其他玩家承担的实际扣分逐笔转移，
+    因而与大三元/大四喜/四杠子包牌重叠时不会重复收取已经转移的分担。
+    """
+    if not option(game, 'pao_daiminkan_rinshan') or game.hu_class != 'hu_self':
+        return
+    liable = result.get('daiminkan_pao_liable')
+    if liable is None or liable == winner or liable not in changes:
+        return
+    for seat in range(len(game.player_list)):
+        if seat == winner or seat == liable:
+            continue
+        loss = -changes.get(seat, 0)
+        if loss <= 0:
+            continue
+        changes[seat] += loss
+        changes[liable] -= loss
 
 
 def apply_pao(game, changes, winner, result, apply_honba):
@@ -159,22 +244,28 @@ def apply_pao(game, changes, winner, result, apply_honba):
             changes[game.current_player_index] += refunded
             changes[liable] -= charged
             changes[winner] += charged - refunded
-    if apply_honba and game.honba:
+    if apply_honba and honba_count(game):
         liable = payments[0][0]
         if tsumo:
             for seat in range(len(game.player_list)):
                 if seat != winner: changes[seat] += game.honba * 100
             changes[liable] -= game.honba * 100 * (len(game.player_list) - 1)
         elif option(game, 'pao_honba') == 'liable':
-            changes[game.current_player_index] += game.honba * 300
-            changes[liable] -= game.honba * 300
+            changes[game.current_player_index] += game.honba * honba_total(len(game.player_list))
+            changes[liable] -= game.honba * honba_total(len(game.player_list))
 
 
 def finalize_scores(game):
     """Settle deposits once, then calculate result points without rewriting table scores."""
+    if getattr(game, 'is_team_game', False):
+        from .doubles import finalize
+        return finalize(game)
     if getattr(game, '_riichi_finalized', False):
         return
     game._riichi_finalized = True
+    if getattr(game, 'sub_rule', None) == 'riichi/kansai':
+        from .kansai_settlement import finalize
+        return finalize(game)
     ranked = sorted(game.player_list, key=lambda p: (-p.score, p.original_player_index))
     tie_scores = {p.original_player_index: p.score for p in ranked}
     game._riichi_final_tie_scores = tie_scores

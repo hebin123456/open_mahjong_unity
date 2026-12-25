@@ -25,18 +25,42 @@ public sealed class MatchLobbyView : MonoBehaviour {
     [SerializeField] private GameObject eloHelp;
     [SerializeField] private CanvasGroup queueOpacity;
     [SerializeField, Min(.01f)] private float transitionDuration=.24f;
+    [SerializeField] private bool showStandardVariant;
+    [SerializeField] private bool compactRank;
+    [SerializeField] private RectTransform queueViewport;
     private readonly List<MatchButton> selected=new List<MatchButton>(MaximumSelections);
-    private readonly int[] rememberedRules={0,1,2,3};
+    private readonly int[] rememberedRules=System.Array.ConvertAll(RankedRules.FamilyRuleIndices,rules=>rules[0]);
     private Dictionary<string,int> playerCounts;
+    private bool playerCountsDirty;
     private int activeRule,renderedState=-1,lastSecond=-1;
     private int renderedVersion=-1;
     private bool bound;
     private bool hasPresented;
+    private RectTransform fittedPage;
+    private float authoredPageWidth, authoredPageScale;
+    private readonly Vector3[] viewportCorners=new Vector3[4];
     public IReadOnlyList<MatchButton> Selections=>selected;
     public int ActiveRule=>activeRule;
     public int ActiveFamily=>RankedRules.FamilyIndex(activeRule);
+    public RectTransform ActiveCardAnchor {
+        get {
+            if(activeRule<0||activeRule>=rulePages.Length||!rulePages[activeRule])return null;
+            foreach(var entry in entries)
+                if(entry&&entry.IsAvailable&&entry.transform.IsChildOf(rulePages[activeRule].transform))return (RectTransform)entry.transform;
+            return null;
+        }
+    }
+    public event System.Action<int> RuleChanged;
+    public void CopyNavigationFrom(MatchLobbyView other){
+        System.Array.Copy(other.rememberedRules,rememberedRules,rememberedRules.Length);
+        SelectRule(other.activeRule);
+    }
     public void UpdateRulePlayerCounts(Dictionary<string,int> counts){
         playerCounts=counts==null?null:new Dictionary<string,int>(counts);
+        playerCountsDirty=true;
+    }
+    private void ApplyRulePlayerCounts(){
+        playerCountsDirty=false;
         for(int i=0;i<rulePlayerCounts.Length;i++){
             int total=0;bool known=playerCounts!=null;
             foreach(int rule in RankedRules.FamilyRuleIndices[i]){
@@ -71,20 +95,21 @@ public sealed class MatchLobbyView : MonoBehaviour {
         if(index<0||index>=rulePages.Length)return;activeRule=index;
         int family=ActiveFamily;rememberedRules[family]=index;
         for(int i=0;i<rulePages.Length;i++)rulePages[i].SetActive(i==index);
-        for(int i=0;i<selectedTabs.Length;i++)selectedTabs[i].SetActive(i==family);
+        for(int i=0;i<selectedTabs.Length;i++)if(selectedTabs[i]!=null)selectedTabs[i].SetActive(i==family);
         var rules=RankedRules.FamilyRuleIndices[family];
-        if(variantBar!=null){
-            variantBar.SetActive(rules.Length>1);
+        if(variantBar!=null)variantBar.SetActive(showStandardVariant||rules.Length>1);
+        {
             for(int i=0;i<variantButtons.Length;i++){
                 variantButtons[i].gameObject.SetActive(i<rules.Length);
                 if(i>=rules.Length)continue;
-                variantLabels[i].text=RankedRules.VariantName(rules[i]);
-                selectedVariants[i].SetActive(rules[i]==index);
+                variantLabels[i].text=rules.Length==1&&showStandardVariant?"标准":RankedRules.VariantName(rules[i]);
+                if(selectedVariants[i]!=null)selectedVariants[i].SetActive(rules[i]==index);
             }
             if(variantHint!=null){variantHint.text=string.Empty;variantHint.gameObject.SetActive(false);}
         }
         RefreshVariantCounts();
         RefreshRank();
+        RuleChanged?.Invoke(activeRule);
     }
     private void RefreshVariantCounts(){
         var rules=RankedRules.FamilyRuleIndices[ActiveFamily];
@@ -94,6 +119,7 @@ public sealed class MatchLobbyView : MonoBehaviour {
     public void ToggleSelection(MatchButton entry){
         var network=MatchNetworkManager.Instance;
         if(MatchStateManager.Instance.IsMatchFound||(network!=null&&network.IsMatchCommitted))return;
+        if(PartyNetworkManager.Instance&&PartyNetworkManager.Instance.MemberCount>1&&entry.QueueType!=PartyNetworkManager.Queue){Tip("组队期间无法进行单人匹配");return;}
         if(network!=null)foreach(string queue in network.CurrentQueues)if(queue==entry.QueueType){
             network.SendLeaveQueue(queue);RefreshState();return;
         }
@@ -114,6 +140,7 @@ public sealed class MatchLobbyView : MonoBehaviour {
         return network!=null&&network.IsJoinPending?1:0;
     }
     private void Update(){
+        if(playerCountsDirty)ApplyRulePlayerCounts();
         int code=StateCode();int version=MatchNetworkManager.Instance!=null?MatchNetworkManager.Instance.ViewVersion:0;
         if(code!=renderedState||version!=renderedVersion)RefreshState();
         if(code==2||code==3){int second=Mathf.FloorToInt(MatchStateManager.Instance.ElapsedTime);if(second!=lastSecond){lastSecond=second;elapsedText.text=$"{second/60:00}:{second%60:00}";}}
@@ -124,14 +151,33 @@ public sealed class MatchLobbyView : MonoBehaviour {
         }
         FitQueueSlots(true);
     }
+    private void LateUpdate(){if(MobileViewportLayout.Enabled)ApplyViewportLayout();}
+    public void ApplyViewportLayout(){
+        if(!fittedPage){
+            fittedPage=(transform.Find("MatchLayout")??transform.Find("OriginalMatchPanel/MatchLayout")) as RectTransform;
+            if(!fittedPage)return;
+            authoredPageWidth=fittedPage.rect.width;
+            authoredPageScale=fittedPage.localScale.x;
+        }
+        if(!(fittedPage.parent is RectTransform parent)||authoredPageWidth<=0)return;
+        ((RectTransform)transform).GetWorldCorners(viewportCorners);
+        Vector2 bottomLeft=parent.InverseTransformPoint(viewportCorners[0]);
+        Vector2 topLeft=parent.InverseTransformPoint(viewportCorners[1]);
+        Vector2 topRight=parent.InverseTransformPoint(viewportCorners[2]);
+        float scale=Mathf.Min(authoredPageScale,Mathf.Max(1,topRight.x-topLeft.x-32)/authoredPageWidth);
+        fittedPage.anchorMin=fittedPage.anchorMax=fittedPage.pivot=new Vector2(.5f,1);
+        fittedPage.anchoredPosition=(topLeft+topRight)*.5f-new Vector2(parent.rect.center.x,parent.rect.yMax)+new Vector2(0,-16);
+        fittedPage.sizeDelta=new Vector2(authoredPageWidth,Mathf.Max(1,topLeft.y-bottomLeft.y-32)/scale);
+        fittedPage.localScale=new Vector3(scale,scale,1);
+    }
     private bool HasVisibleSlots(){foreach(var slot in slots)if(slot.IsVisible)return true;return false;}
     private void FitQueueSlots(bool animate){
         if(queueGroup==null||!queueGroup.activeSelf)return;
         var layout=queueGroup.GetComponent<HorizontalLayoutGroup>();
         var slotLayout=slots[0].transform.parent.GetComponent<HorizontalLayoutGroup>();
-        var container=(RectTransform)queueGroup.transform.parent.parent;
+        var container=queueViewport!=null?queueViewport:(RectTransform)queueGroup.transform.parent.parent;
         var containerLayout=container.GetComponent<HorizontalOrVerticalLayoutGroup>();
-        float available=container.rect.width-containerLayout.padding.horizontal-layout.padding.horizontal-slotLayout.padding.horizontal;
+        float available=container.rect.width-(containerLayout!=null?containerLayout.padding.horizontal:0)-layout.padding.horizontal-slotLayout.padding.horizontal;
         if(queueStatus.activeSelf)available-=LayoutUtility.GetPreferredWidth((RectTransform)queueStatus.transform)+layout.spacing;
         float preferred=0;int count=0;
         foreach(var slot in slots)if(slot.IsVisible){preferred+=slot.PreferredWidth;count++;}
@@ -177,9 +223,10 @@ public sealed class MatchLobbyView : MonoBehaviour {
     private void RefreshRank(){
         string rule=RankedRules.Ids[activeRule];
         if(eloHelp!=null)eloHelp.SetActive(!RankedRules.IsGrade(rule));
+        if(eloHelp!=null)eloHelp.GetComponent<RankedEloHelp>()?.SetRule(rule);
         var user=UserDataManager.Instance;
         var rating=user==null?RankedRules.Get(null,rule):user.GetRating(rule);
-        rankText.text=RankedRules.RankCaption(rating);
+        rankText.text=compactRank?(RankedRules.IsGrade(rule)?rating.rank_name:"Elo 匹配"):RankedRules.RankCaption(rating);
         pointsText.text=RankedRules.ScoreCaption(rating);
         progress.transform.parent.gameObject.SetActive(RankedRules.IsGrade(rating.rule));
         progress.fillAmount=RankedRules.Progress(rating);

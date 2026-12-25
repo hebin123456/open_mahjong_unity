@@ -38,7 +38,10 @@ test('empty and invalid stored rows return fresh independent defaults matching t
   assert.deepEqual(first.manual.room_config, {
     room_name: '', sub_rule: 'guobiao/standard', game_round: 4, round_timer: 20,
     step_timer: 5, tips: false, tourist_limit: false, allow_spectator: true,
-    hepai_limit: 8, open_cuohe: false, cuohe_type: 0, tactical_call: true, claim_protection: true, use_flowers: true,
+    count_tips:false, pointer_tips:true,
+    hepai_limit: 8, open_cuohe: false, cuohe_type: 0, tactical_call: true, claim_protection: true, use_flowers: true, tian_di_ren_he: false, joker_multi_wait: false,
+    no_joker_bonus: 'add8', black_flower_progressive: true,
+    jinluo_mode: false, jinluo_weather: 'dragon_pairs',
   });
   assert.deepEqual(first.auto_match, { enabled: false, ...first.manual, updated_by: null });
   assert.deepEqual(readRoomSettings('not-json'), first);
@@ -46,6 +49,67 @@ test('empty and invalid stored rows return fresh independent defaults matching t
   first.manual.room_config.step_timer = 80;
   assert.equal(first.auto_match.room_config.step_timer, 5);
   assert.equal(readRoomSettings({}).manual.room_config.step_timer, 5);
+});
+
+test('Jinluo manual weather survives preset save and selection with fixed qualification settings', () => {
+  for (const weather of ['dragon_pairs', 'seat_round_winds', 'terminal_pairs', 'all_simples', 'missing_suit', 'consecutive_pairs', 'same_rank_pairs', 'four_of_a_kind']) {
+    const doc = createPreset(undefined, 'jinluo', { room_config: { jinluo_mode: true, jinluo_weather: weather, hepai_limit: 64, tips: true, tian_di_ren_he: false } }).settings;
+    const selected = resolveRoomSelection(doc, { revision: doc.revision, preset_id: 'jinluo' });
+    assert.equal(selected.room_config.jinluo_mode, true);
+    assert.equal(selected.room_config.jinluo_weather, weather);
+    assert.equal(selected.room_config.hepai_limit, 8);
+    assert.equal(selected.room_config.open_cuohe, true);
+    assert.equal(selected.room_config.tips, true);
+    assert.equal(selected.room_config.tian_di_ren_he, true);
+  }
+  assert.throws(() => createPreset(undefined, 'bad', { room_config: { jinluo_weather: 'auto' } }), errorStatus(400, /七对天气/));
+  assert.throws(() => createPreset(undefined, 'bad', { room_config: { sub_rule: 'guobiao/xiaolin', jinluo_mode: true } }), errorStatus(400, /标准国标/));
+  assert.throws(() => createPreset(undefined, 'bad', { room_config: { jinluo_mode: 'true' } }), errorStatus(400, /布尔/));
+});
+
+test('Jinluo preserves optional tips with wrong-win mode in defaults and legacy presets', () => {
+  for (const tips of [false, true]) {
+    const { settings } = change(readRoomSettings({}), 'manual', { room_config: { jinluo_mode: true, tips, open_cuohe: true } });
+    assert.equal(settings.manual.room_config.tips, tips);
+    assert.equal(settings.manual.room_config.open_cuohe, true);
+    assert.equal(settings.auto_match.room_config.tips, tips);
+    const preset = createPreset(settings, 'jinluo-tips', { room_config: { jinluo_mode: true, tips } }).settings;
+    const loaded = readRoomSettings(preset);
+    const selected = resolveRoomSelection(loaded, { revision: loaded.revision, preset_id: 'jinluo-tips' });
+    assert.equal(selected.room_config.tips, tips);
+    assert.equal(selected.room_config.open_cuohe, true);
+    assert.equal(selected.room_config.tian_di_ren_he, true);
+    assert.equal(selected.room_config.hepai_limit, 8);
+  }
+  assert.throws(() => createPreset(undefined, 'ordinary', { room_config: { jinluo_mode: false, tips: true, open_cuohe: true } }), errorStatus(400, /提示与错和不能同时开启/));
+});
+
+test('opening win setting is forced only for Jinluo in manual defaults and legacy presets', () => {
+  const initial = readRoomSettings({});
+  for (const jinluo_mode of [false, true]) {
+    for (const tian_di_ren_he of [false, true]) {
+      const { settings } = change(initial, 'manual', { room_config: { jinluo_mode, tian_di_ren_he } });
+      const expected = jinluo_mode || tian_di_ren_he;
+      assert.equal(settings.manual.room_config.tian_di_ren_he, expected);
+      assert.equal(settings.auto_match.room_config.tian_di_ren_he, expected);
+      assert.equal(readRoomSettings(settings).manual.room_config.tian_di_ren_he, expected);
+    }
+  }
+  const legacy = createPreset(initial, 'jinluo-old', { room_config: { jinluo_mode: true } }).settings;
+  legacy.presets[0].room_config.tian_di_ren_he = false;
+  const loaded = readRoomSettings(legacy);
+  assert.equal(loaded.presets[0].room_config.tian_di_ren_he, true);
+  assert.equal(resolveRoomSelection(loaded, { revision: loaded.revision, preset_id: 'jinluo-old' }).room_config.tian_di_ren_he, true);
+});
+
+test('flower-mixed no-joker rewards survive preset save and selection for all three modes', () => {
+  for (const bonus of ['add8', 'double', 'none']) {
+    const doc = createPreset(undefined, 'huahun', { room_config: { sub_rule: 'guobiao/huahun', no_joker_bonus: bonus } }).settings;
+    const selected = resolveRoomSelection(doc, { revision: doc.revision, preset_id: 'huahun' });
+    assert.equal(selected.room_config.no_joker_bonus, bonus);
+    assert.equal(readRoomSettings(JSON.stringify(doc)).presets[0].room_config.no_joker_bonus, bonus);
+  }
+  assert.throws(() => createPreset(undefined, 'huahun', { room_config: { sub_rule: 'guobiao/huahun', no_joker_bonus: 'invalid' } }), errorStatus(400, /无癞子奖励/));
 });
 
 test('the default is shared with automatic matching until a named preset is selected, without input mutation', () => {
@@ -190,13 +254,39 @@ test('all seven supported rules have the correct common defaults and rule change
     assert.equal(settings.manual.room_rule, room_rule);
     assert.equal(settings.manual.room_config.room_name, '测试桌');
     assert.equal(settings.manual.room_config.round_timer, 20);
-    if (room_rule !== 'guobiao') assert.equal('hepai_limit' in settings.manual.room_config, false);
+    if (!['guobiao', 'riichi', 'sichuan'].includes(room_rule)) assert.equal('hepai_limit' in settings.manual.room_config, false);
   }
   const riichi = change(doc, 'manual', { room_rule: 'riichi' }).settings;
   assert.equal(riichi.manual.room_config.sub_rule, 'riichi/standard');
   assert.equal('tactical_call' in riichi.manual.room_config, false);
   assert.throws(() => change(doc, 'manual', { room_rule: 'unknown' }), errorStatus(400));
   assert.throws(() => change(doc, 'manual', { room_rule: 'changsha', room_config: { game_round: 3 } }), errorStatus(400));
+  const customExchange = change(doc, 'manual', {
+    room_rule: 'changsha',
+    room_config: { sub_rule: 'changsha/exchange_six', exchange_round_count: 12 },
+  }).settings.manual.room_config;
+  assert.equal(customExchange.exchange_round_count, 12);
+  assert.equal(customExchange.game_round, 4);
+  assert.throws(() => change(doc, 'manual', {
+    room_rule: 'changsha',
+    room_config: { sub_rule: 'changsha/exchange_six', exchange_round_count: 100 },
+  }), errorStatus(400));
+  assert.throws(() => change(doc, 'manual', {
+    room_rule: 'changsha',
+    room_config: { sub_rule: 'changsha/classic_double_bird', exchange_round_count: 6 },
+  }), errorStatus(400));
+});
+
+test('Sichuan doubles defaults use 30+10 and paired rooms use 120+10 with pointer tips off', () => {
+  const base = readRoomSettings({});
+  const doubles = change(base, 'manual', { room_rule: 'sichuan', room_config: { sub_rule: 'sichuan/doubles' } }).settings.manual.room_config;
+  assert.equal(doubles.round_timer, 30);
+  assert.equal(doubles.step_timer, 10);
+  const paired = change(base, 'manual', { room_rule: 'sichuan', room_config: { sub_rule: 'sichuan/doubles_duplicate' } }).settings.manual.room_config;
+  assert.equal(paired.round_timer, 120);
+  assert.equal(paired.step_timer, 10);
+  assert.equal(paired.pointer_tips, false);
+  assert.equal(paired.real_time, false);
 });
 
 test('preset names and IDs reject duplicates and the 50-preset limit still permits editing and deletion', () => {
@@ -390,12 +480,14 @@ test('retired non-Guobiao duplicate defaults cannot turn into automatic ordinary
   assert.equal(clean.manual.room_rule, 'riichi');
   assert.equal(clean.manual.room_config.starting_score, 30000);
   assert.equal(clean.manual.room_config.step_timer, 12);
-  assert.equal('duplicate_key' in clean.manual.room_config || 'red_dora' in clean.manual.room_config, false);
+  assert.equal('duplicate_key' in clean.manual.room_config, false);
+  assert.equal(clean.manual.room_config.red_dora, false);
   assert.equal(clean.presets[0].preset_id, 'old-riichi');
   assert.equal(clean.presets[0].room_rule, 'riichi');
   assert.equal(clean.presets[0].room_config.starting_score, 40000);
   assert.equal(clean.presets[0].room_config.round_timer, 42);
-  assert.equal('duplicate_key' in clean.presets[0].room_config || 'red_dora' in clean.presets[0].room_config, false);
+  assert.equal('duplicate_key' in clean.presets[0].room_config, false);
+  assert.equal(clean.presets[0].room_config.red_dora, false);
   assert.equal(readRoomSettings({ ...stored, auto_match: { enabled: true, preset_id: 'old-riichi' } }).auto_match.enabled, false);
   assert.equal(stored.manual.room_config.duplicate_key, `dup_${'b'.repeat(32)}`);
   assert.equal(stored.presets[0].room_config.red_dora, false);

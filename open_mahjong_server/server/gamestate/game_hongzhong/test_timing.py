@@ -8,7 +8,7 @@ import pytest
 
 from .test_flow import make_state, hand, draw, HAND
 from .timing import collect_responses
-from ..game_taiwan.boardcast import (
+from ..game_taiwan.broadcast import (
     reconnected_send_pending_ask_for_viewer, send_realtime_spectator_snapshot,
 )
 from ..public.ask_timing import begin_ask_round, note_ask_delivered
@@ -30,7 +30,7 @@ class Rig:
             self.state.game_server.user_id_to_connection[player.user_id] = SimpleNamespace(
                 websocket=SimpleNamespace(send_json=send))
         self.state.send_to_realtime_spectators = AsyncMock()
-        self.state._warm_hints = AsyncMock()
+        self.state._prepare_draw_score = AsyncMock()
         self.state.spectator_manager.record_ask_hand = lambda *_: None
         self.state.spectator_manager.record_ask_other = lambda *_: None
 
@@ -595,7 +595,7 @@ def test_round_reset_discards_old_timing_and_restores_configured_bank():
             await s.game_loop_chinese()
         assert list(first_banks) == [1, 2, 3, 4]
         assert len(charged) >= 4
-        assert len(s._local_record_detail.record['game_round']) == 4
+        assert len(s._local_record_detail.record['tables']['main']['payload']['game_round']) == 4
     asyncio.run(scenario())
 
 

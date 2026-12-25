@@ -3,18 +3,27 @@ using UnityEngine;
 
 public partial class GameRecordManager
 {
-    public void GotoAction(int actionIndex){
+    public void GotoAction(int actionIndex) => ReplayFrameLoader.Finish(SeekRecord(actionIndex));
+
+    private System.Collections.IEnumerable SeekRecord(int actionIndex) {
+        HideRecordMatchResult();
         CancelRecordHuPresentation();
         ClearPendingRecordCuoheContinue();
         // 获取当前局数的node列表
         if (!gameRecord.gameRound.rounds.TryGetValue(currentRoundIndex, out Round roundData) || roundData.actionTicks == null) {
-            return;
+            yield break;
         }
-        int safeActionIndex = Mathf.Clamp(actionIndex, 0, roundData.actionTicks.Count);
+        int safeActionIndex = Mathf.Clamp(actionIndex, FirstSichuanOpeningNode, roundData.actionTicks.Count);
+        if (newChineseRecordSettled || EndResultPanel.Instance?.IsSichuanBoardVisible == true) ClearRecordRoundEndPanels();
+        if (IsExchangeSixRecord()) {
+            ResetExchangeSixRecord();
+            Game3DManager.Instance.ClearChangshaExchangeHands();
+        }
         InvalidateRecordDelayedAdvances();
 
         // 重新推理手牌前清空所有正在执行的3D动画，避免与重建画面冲突
         Game3DManager.Instance.StopAllRunningAnimations();
+        GameCanvas.Instance.ClearHandCardQueue();
         Game3DManager.Instance.ClearChangshaOpenKongTilesImmediate();
         // 跳转/快进会中断渐隐协程，先销毁残留的操作文本，避免「补花」等字卡死
         GameCanvas.Instance.ClearActionDisplay();
@@ -54,35 +63,44 @@ public partial class GameRecordManager
         }
 
         GotoSelectPlayer(false);
+        if (safeActionIndex < 0) {
+            currentNode = safeActionIndex;
+            ApplySichuanOpening();
+        }
+        RefreshGuangdongRecordTeamScores();
 
         // 推演当前目标节点信息
         for (int i = 0; i < safeActionIndex; i++) {
             ApplyActionToRecordState(roundData.actionTicks[i]);
             currentNode++;
+            if ((currentNode & 7) == 0) yield return null;
         }
 
+        yield return null;
         // 重建当前目标节点画面
         Game3DManager.Instance.Clear3DTile();
-        GameCanvas.Instance.ChangeHandCards("InitHandCardsFromRecord", 0, recordPlayer_to_info["self"].tileList.ToArray(), null);
+        foreach (var step in GameCanvas.Instance.BuildRecordSelfHand(recordPlayer_to_info["self"].tileList.ToArray())) yield return step;
 
-        Game3DManager.Instance.Change3DTile("InitHandCardsFromRecord", 0, 0, null, false, null);
-        RebuildRecord3DTableWithoutAnimation();
-        RestoreChangshaRecordOpenKongBatch(roundData.actionTicks, safeActionIndex);
+        yield return null;
+        foreach (var step in Game3DManager.Instance.BuildRecordHands()) yield return step;
+        foreach (var step in RestoreRecordTable()) yield return step;
+        RestoreChangshaRecordOpenKongBatch(roundData.actionTicks, Mathf.Max(0, safeActionIndex));
         if (IsBloodBattleRecord() && bloodRecordRevealedHands != null) {
             Game3DManager.Instance.RevealSichuanLiujuAllHands(bloodRecordRevealedHands);
         }
         if (recordRiichiTenbousClearedAfterHu) {
             Game3DManager.Instance.ClearAllRiichiTenbous();
         }
+        RefreshRecordRulePlayerTags();
+        RefreshSichuanRecordOpening();
+        RecordReplay.RefreshAfterSeek?.Invoke();
         BoardCanvas.Instance.ShowCurrentPlayer(indexToPosition[currentPlayerIndex], GetRecordRemainTiles());
         RefreshTileListViewIfVisible();
-        RefreshRecordRiichiRoundPanel();
+        RefreshRecordRiichiIndicators();
         UpdateCurrentXunmuText();
         RefreshRecordChongHint();
         RefreshRecordTips();
-        RefreshRecordRulePlayerTags();
-        RefreshChangchunRecordBadge();
-        RefreshChangchunRecordReveals();
+        RefreshExchangeSixRecordPresentation();
         SyncRecordRonDiscardObjectAfterRebuild();
         if (IsBloodBattleRecord() && bloodRecordRevealedHands != null) {
             // 终局已经公开全部手牌，不能再用退场后的隐藏手牌覆盖自家明牌。
@@ -91,6 +109,8 @@ public partial class GameRecordManager
             RestoreRecordSelfHandContainer();
         }
         SyncRecordBoardScores();
+        RestoreSichuanBoardAfterSeek(roundData, Mathf.Max(0, safeActionIndex));
+        if (AtMatchEnd && !IsSpectating && !IsSpectatorSession) ShowRecordMatchResult();
     }
 
     /// <summary>切换牌谱明牌时先释放旧公开行，再重建手牌和剩余批次，避免重复借用实体牌。</summary>
@@ -124,7 +144,14 @@ public partial class GameRecordManager
     }
 
     private void SyncRecordRonDiscardObjectAfterRebuild() {
-        if (IsHongKongRecordRobWin || IsHongKongRecordFlowerWin || IsGuizhouRecordRobWin || IsYixingRecordRobWin || IsChangchunRecordRobWin || IsHangzhouRecordTenWinds) return;
+        if (recordConsumedRonRiverPosition != null) {
+            // 重建弃牌时旧河末张也会登记。末家已领取和张，只撤销登记，保留旧牌。
+            Game3DManager.Instance.ClearLastDiscard(recordConsumedRonRiverPosition);
+            return;
+        }
+        if(IsBeijingRecord()&&recordBeijingEnded)return;
+        if(IsDuocaiRecordRobWin||IsBeijingRecordRobWin||((RecordRuleManifest?.RuleId=="duocai"||IsBeijingRecord())&&lastJiagangPlayerIndex>=0))return;
+        if ((IsNanchangRecord() && recordNanchangWinSource == "rob_kong") || IsHongKongRecordRobWin || IsHongKongRecordFlowerWin || IsGuizhouRecordRobWin || IsYixingRecordRobWin || IsNanjingRecordRobWin || IsNanjingRecordForcedWin || IsFuzhouRecordRobWin || IsFuzhouRecordForcedWin || IsChangchunRecordWinWithoutRiver || IsShenyangRecordRobWin || IsHangzhouRecordTenWinds) return;
         // 鸣牌已将候选置为 -1；历史弃牌不能重新成为荣和来源。
         int winTileId = lastWinnableTileId;
         if (winTileId < 10) return;
@@ -139,11 +166,14 @@ public partial class GameRecordManager
             return;
         }
 
-        tick = NormalizeWenzhouRecordTick(tick);
+        tick = NormalizeRecordRuleTick(tick);
+        if (ApplySichuanSpectatorDingque(tick)) return;
+        tick = NormalizeExchangeSixTerminalTick(tick);
+        if (ApplyExchangeSixRecordTick(tick)) return;
         string action = tick[0];
 
         if (action == "reset") {
-            currentPlayerIndex = ParseTickInt(tick, 1);
+            if (!ApplyRecordRuleActionBeforeMutation(tick)) currentPlayerIndex = ParseTickInt(tick, 1);
             return;
         }
 
@@ -152,43 +182,27 @@ public partial class GameRecordManager
             return;
         }
 
-        int actingPlayerIndex = GameRecordJsonDecoder.ResolveRecordActingPlayerIndex(tick, action, currentPlayerIndex);
+        int actingPlayerIndex = ResolveRecordActingPlayerIndex(tick, action, currentPlayerIndex, lastDiscardPlayerIndex);
 
         string actingPlayerPosition = indexToPosition[actingPlayerIndex];
         RecordPlayer actingPlayer = recordPlayer_to_info[actingPlayerPosition];
         int nextPlayerIndex = currentPlayerIndex;
         bool isRuleStateAction = ApplyRecordRuleActionBeforeMutation(tick);
-        nextPlayerIndex = ResolveChangchunRecordNextPlayer(tick,nextPlayerIndex);
+        nextPlayerIndex = ResolveRecordRuleNextPlayer(tick,nextPlayerIndex);
 
         if (!isRuleStateAction && (action == "d" || action == "gd" || action == "bd" || action == "nd")) {
             int dealTile = ParseTickInt(tick, 1);
             actingPlayer.tileList.Add(dealTile);
-            actingPlayer.showHandDrawSlotActive = true;
+            actingPlayer.showHandDrawSlotActive = (RecordRuleManifest?.RuleId == "filipino" || RecordRuleManifest?.RuleId == "vietnamese"
+                || RecordRuleManifest?.RuleId == "shanghai")
+                ? actingPlayer.tileList.Count % 3 == 2 : true;
             waitingForDrawAfterCut = false;
 
             if (RecordRuleManifest?.RuleId == "changsha" && ChangshaRecordCodec.IsPublicKongDraw(tick)) {
                 backwardTilesType = ChangshaRecordCodec.TailTypeAfterPublicDraw(tick, currentTilesList.Count, backwardTilesType);
                 ChangshaRecordCodec.ConsumePublicKongDraw(tick, currentTilesList, currentOriginalIndices, consumedBackIndices);
-            } else if (!TryConsumeDuplicateWallTile(actingPlayerIndex, action) && !TryConsumeRecordRuleWallTile(action) && currentTilesList.Count > 0) {
-                // 川麻杠后补牌与普通摸牌同向从头取；其他规则 gd/bd 走倒序岭上
-                bool drawFromFront = action == "d" || (action == "gd" && IsSichuanRecord());
-                if (!drawFromFront && (action == "gd" || action == "bd")) {
-                    int removePos;
-                    if (backwardTilesType == "double" && currentTilesList.Count > 1) {
-                        removePos = currentTilesList.Count - 2;
-                    } else {
-                        removePos = currentTilesList.Count - 1;
-                    }
-                    int origIdx = currentOriginalIndices[removePos];
-                    currentTilesList.RemoveAt(removePos);
-                    currentOriginalIndices.RemoveAt(removePos);
-                    consumedBackIndices.Add(origIdx);
-                    backwardTilesType = backwardTilesType == "double" ? "single" : "double";
-                } else {
-                    currentTilesList.RemoveAt(0);
-                    currentOriginalIndices.RemoveAt(0);
-                    consumedFromFront++;
-                }
+            } else if (!TryConsumeDuplicateWallTile(actingPlayerIndex, action, tick) && !TryConsumeRecordRuleWallTile(action) && currentTilesList.Count > 0) {
+                ConsumeStandardRecordWallTile(action);
             }
             nextPlayerIndex = actingPlayerIndex;
         }
@@ -227,10 +241,10 @@ public partial class GameRecordManager
             string rule = ReadGameTitleString(gameRecord.gameTitle, "rule", "").ToLowerInvariant();
             List<int> removedTiles = GameRecordMeldCodec.ResolveAngangRemovedTiles(
                 tick, actingPlayer.tileList, angangTile, isMoGang);
-            int[] combinationMask = GameRecordMeldCodec.BuildAngangMaskFromRemoved(removedTiles, ResolveRecordHepaiRuleKey());
+            int[] combinationMask = GameRecordMeldCodec.BuildAngangMaskFromRemoved(removedTiles, ResolveRecordHepaiRuleKey(), tick);
             actingPlayer.combinationTiles.Add($"G{angangTile}");
             actingPlayer.combinationMasks.Add(combinationMask);
-            if (isMoGang || IsHongzhongRecord()) {
+            if (isMoGang || IsHongzhongRecord() || IsJiujiangRecord()) {
                 actingPlayer.showHandDrawSlotActive = false;
             }
             ApplyRecordGangScoreDeltasFromTick(tick);
@@ -246,13 +260,13 @@ public partial class GameRecordManager
         else if (action == "jg") {
             int jiagangTile = ParseTickInt(tick, 1);
             bool isMoGang = GameRecordJsonDecoder.ParseKanMoGangFlag(tick);
-            List<int> removedTiles = GameRecordMeldCodec.RemoveNTilesByNormalized(
+            List<int> removedTiles = IsHongqueRecord() ? HongqueReplayKong.RemoveTiles(actingPlayer.tileList, tick) : GameRecordMeldCodec.RemoveNTilesByNormalized(
                 actingPlayer.tileList, IsWenzhouRecord() && tick.Count > 3 ? ParseTickInt(tick, 3) : jiagangTile, 1, preferDrawSlotFirst: isMoGang);
             int actualJia = removedTiles.Count > 0 ? removedTiles[0] : jiagangTile;
             lastWinnableTileId = actualJia;
             lastJiagangPlayerIndex = actingPlayerIndex;
-            BuildJiagangMask(actingPlayer, jiagangTile, actualJia);
-            if (isMoGang || IsHongzhongRecord()) {
+            BuildJiagangMask(actingPlayer, jiagangTile, actualJia, tick);
+            if (isMoGang || IsHongzhongRecord() || IsJiujiangRecord()) {
                 actingPlayer.showHandDrawSlotActive = false;
             }
             ApplyRecordGangScoreDeltasFromTick(tick);
@@ -290,7 +304,7 @@ public partial class GameRecordManager
             MarkRecordPlayerHu(hepaiPlayerIndex);
             ApplyRecordRonHuToHandState(tick, action);
             CaptureBloodBattleRecordWin(tick, action, removeRiver: true);
-            if (IsSichuanRecord()) nextPlayerIndex = NextRecordPlayerIndex(hepaiPlayerIndex);
+            nextPlayerIndex = RecordTurnAfterWin(hepaiPlayerIndex, nextPlayerIndex);
             if (!RecordHuTickFollowsShuhewei()) {
                 int[] sc = ParseTickScoreChanges(tick, 4);
                 if (sc != null && sc.Length >= RecordPlayerCount) {
@@ -339,6 +353,9 @@ public partial class GameRecordManager
             }
             ApplyRecordRiichiDeclare(riichiPlayer);
         }
+        else if (action == "sichuan_kong_reveal") {
+            ApplySichuanKongReveal(tick, false);
+        }
         else if (action == "gr") {
             ApplyRecordGangRefundState(tick);
         }
@@ -357,7 +374,9 @@ public partial class GameRecordManager
         currentPlayerIndex = nextPlayerIndex;
     }
 
-    private void RebuildRecord3DTableWithoutAnimation() {
+    private void RebuildRecord3DTableWithoutAnimation() => ReplayFrameLoader.Finish(RestoreRecordTable());
+
+    private System.Collections.IEnumerable RestoreRecordTable() {
         foreach (var kv in recordPlayer_to_info) {
             string position = kv.Key;
             RecordPlayer player = kv.Value;
@@ -366,16 +385,18 @@ public partial class GameRecordManager
                 bool moqie = i < player.discardIsMoqie.Count && player.discardIsMoqie[i];
                 bool horizontal = i < player.discardRiichiFlags.Count && player.discardRiichiFlags[i];
                 Game3DManager.Instance.Change3DTile("SetRecordDiscardWithoutAnimation", player.discardTiles[i], 0, position, moqie, null, horizontal);
+                if ((i & 3) == 3) yield return null;
             }
             // 跳转回放：已立直的玩家立刻放置立直棒（不播放飞行动画）
             if (player.isRiichi){
                 Game3DManager.Instance.PlaceRiichiTenbouAt(position);
             }
             foreach (int tileId in player.huapaiList) {
-                Game3DManager.Instance.Change3DTile("SetBuhuacardWithoutAnimation", tileId, 0, position, false, null);
+                bool privateFace = position == "self" && tileId == 0 && player.buriedTile > 0 && !GameSession.Current.IsRealtimeSpectator;
+                Game3DManager.Instance.Change3DTile("SetBuhuacardWithoutAnimation", privateFace ? player.buriedTile : tileId,
+                    0, position, false, null, concealedDiscard: privateFace);
             }
 
-            RestoreBloodBattleReplayMarker(position, player);
             for (int i = 0; i < player.combinationTiles.Count && i < player.combinationMasks.Count; i++) {
                 string combinationStr = player.combinationTiles[i];
                 int[] combinationMask = player.combinationMasks[i];
@@ -391,7 +412,7 @@ public partial class GameRecordManager
                 }
 
                 if (jiagangCount > 0) {
-                    // 虹雀加杠挂在最后一组副露上，combination 仍可能是 k/s；须先碰/吃再加杠。
+                    // 普通加杠先重建基础副露，再生成追加张。
                     Game3DManager.Instance.RunMeldRebuildImmediate(position, "peng", combinationMask, i);
                     Game3DManager.Instance.RunMeldRebuildImmediate(position, "jiagang", combinationMask, i);
                 }
@@ -402,6 +423,9 @@ public partial class GameRecordManager
                     Game3DManager.Instance.RunMeldRebuildImmediate(position, "None", combinationMask, i);
                 }
             }
+        }
+        foreach (var kv in recordPlayer_to_info) {
+            RestoreBloodBattleReplayMarker(kv.Key, kv.Value);
         }
     }
 }

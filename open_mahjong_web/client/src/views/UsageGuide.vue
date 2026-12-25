@@ -1,5 +1,6 @@
 <!-- 使用说明：仿雀渣 FAQ 目录分节结构，文案来自 Unity AboutUs -->
 <template>
+  <PageShell>
   <div class="usage-guide">
     <header class="page-banner">
       <h1>使用说明</h1>
@@ -8,6 +9,22 @@
 
     <div class="panel">
       <div class="guide-body">
+        <aside class="toc" aria-label="目录导航">
+          <div class="toc-sticky">
+            <div class="toc-title">导航</div>
+            <ul>
+              <li v-for="sec in sections" :key="sec.id">
+                <a
+                  :href="`#${sec.id}`"
+                  :class="{ active: activeId === sec.id }"
+                  @click.prevent="scrollTo(sec.id)"
+                >{{ sec.title }}</a>
+              </li>
+            </ul>
+            <a class="back-top" href="#top" @click.prevent="scrollToTop">返回顶部</a>
+          </div>
+        </aside>
+
         <div class="guide-main">
           <section
             v-for="sec in sections"
@@ -23,7 +40,7 @@
                   <p>
                     open_mahjong_unity 是一款基于 Unity / Python-FastAPI 的麻将平台项目，遵循
                     MIT 许可协议，免费、开源，支持 PC / 安卓 / iOS 三端互通；目标是支持所有麻将规则，并提供给玩家自定义规则的选项。欢迎加入 QQ 群
-                    <a href="https://qm.qq.com/q/MGGZV58hOO" target="_blank" rel="noopener noreferrer">906497522</a>
+                    <router-link to="/community">{{ platformContent?.communities.find(item => item.id === 'salasasa_qq')?.number || '社群' }}</router-link>
                     参与讨论、协助和测试。
                   </p>
                 </li>
@@ -109,7 +126,7 @@
                 </li>
                 <li>
                   <p>
-                    如有规则方面的疑问，可在此处查询完整的<router-link to="/rulebook">规则书</router-link>文本；如果在游戏过程中发现任何问题，可以到QQ群<a href="https://qm.qq.com/q/MGGZV58hOO" target="_blank" rel="noopener noreferrer">906497522</a>反馈，也可以直接联系测试群群主及开发者Q1448826180。
+                    如有规则方面的疑问，可在此处查询完整的<router-link to="/rulebook">规则书</router-link>文本；如果在游戏过程中发现任何问题，可以到QQ群<router-link to="/community">{{ platformContent?.communities.find(item => item.id === 'salasasa_qq')?.number || '社群' }}</router-link>反馈，也可以直接联系测试群群主及开发者Q1448826180。
                   </p>
                 </li>
               </ol>
@@ -156,8 +173,10 @@
                   </p>
                 </li>
                 <li>
-                  <p>房间配置中可开关战术鸣牌。关闭时走「等待最高优先级操作执行完成」的原始流程。开启时，首次询问仍使用房间步时加剩余局时；只有有效申请后的抢断再询问使用独立5秒，不扣普通局时。</p>
+                  <p><span>国标麻将</span> · <span>房间配置中可开关战术鸣牌。关闭时走「等待最高优先级操作执行完成」的原始流程。开启时，首次询问仍使用房间步时加剩余局时；只有有效申请后的抢断再询问使用独立5秒，不扣普通局时。</span></p>
                   <p>推倒和（MIL 2024）按规则书第六节允许升级申请：B 吃、C 碰后，B 仍可改报和牌；本张牌主动选择“放弃”则退出竞争。纯真人新房默认开启，有机器人时自动关闭；鸣牌保护是另一项功能。</p>
+                  <p>南昌麻将（MIL 2026）和南昌麻将（标准）的新房默认开启战术鸣牌。A 报吃后，B 报碰，只要 A 原本能和这张弃牌，系统就会再问 A 是否改和。再问限时 3 秒。“取消”只跳过本次询问，“放弃”则退出对这张弃牌的竞争。</p>
+                  <p>下家报精吊后先暗扣一张精牌。除出牌者和报吊者外的两家，仍可对刚才的弃牌报碰、杠或和。无人响应时，报吊者等满 3 秒才摸牌。关闭普通战术鸣牌的房间也保留这次精吊询问。</p>
                 </li>
               </ol>
             </template>
@@ -410,40 +429,13 @@
 
             <template v-else-if="sec.id === 'thanks'">
               <ul class="thanks-list">
-                <li>
-                  <span class="k">开发团队</span>
-                  <span data-no-translate>{{ creditLine("Xelnaga(主程)  雪枫XueFun9(牌面提供者)  Zoe(随机种子设计)  Natsuki(新编MCR编著者)  坏狗影子(表情包提供者)  GitHub/baisebaoma(高性能罗伯特设计) troooobot(长沙麻将实现)  Zoe(台湾麻将实现)  二階堂 ヒロ(中心盘设计)  莫莫柴(青雀、2D桌面)  Shq、Zoe(bug修复)  salasasasa数据bot(PCX1078)  插件开发(新手求教)") }}</span>
-                </li>
-                <li>
-                  <span class="k">自定义规则设计</span>
-                  <span data-no-translate>{{ creditLine("莫莫柴(青雀)  关兆豪先生(中庸麻将)  Null(虹雀)  K神传说(K神麻将)  恋绘色(香港清章恋绘色魔改)  小林(国标小林改)  蓝十(国标蓝十改)  自恧(浪涌麻将)  南瓜饼(南雀)") }}</span>
-                </li>
-                <li>
-                  <span class="k">地方规则考据</span>
-                  <span data-no-translate>{{ creditLine("上海清混碰(何苏)  古典麻将(莫莫柴、何苏、古明地梦)  宜兴麻将(苦鱼)  Mil推广规则(MIL国际麻将联盟)") }}</span>
-                </li>
-                <li>
-                  <span class="k">直播宣传</span>
-                  <span data-no-translate>Cloud980Ti  轻轻的飘  等候1234  立直喵  Ce/Est1al  鬼头刀鱼fish  神源之心  方片杰克  Ni9e_9  大柠劳斯</span>
-                </li>
-                <li>
-                  <span class="k">赞助</span>
-                  <span data-no-translate>九曜、kiki、健哥、何苏、Null、莫莫柴、恋绘色、Zazaka、中山大学国标麻将同好会、东西喵、山东大学老年人活动中心、Sw123</span>
-                </li>
-                <li>
-                  <span class="k">特别感谢</span>
-                  <span data-no-translate>{{ creditLine("莫莫柴、码龙、Null、坏狗影子、何苏、FFMJ法国麻将协会(翻译支持)") }}</span>
-                </li>
-                <li>
-                  <span class="k">支持社团</span>
-                  <span data-no-translate>棋牌游戏研究院、立直麻雀研习社、柴の麻将群、雀渣玩家群、中山大学国标麻将同好会</span>
-                </li>
-                <li>
-                  <span class="k">早期测试</span>
-                  <span data-no-translate>夜色祢 chlorine 陪练的命运</span>
+                <li v-for="group in platformContent?.credits || []" :key="group.id">
+                  <span class="k">{{ group.title }}</span>
+                  <span data-no-translate>{{ creditLine(group.text) }}</span>
                 </li>
               </ul>
-              <p class="thanks-message">以及游玩salasasa平台的所有玩家！</p>
+              <p v-if="platformContent?.thanksClosing" class="thanks-message">{{ platformContent.thanksClosing }}</p>
+              <p v-if="platformContentError">{{ platformContentError }}</p>
             </template>
 
             <template v-else-if="sec.id === 'links'">
@@ -466,7 +458,7 @@
                 </li>
                 <li>
                   <span class="k"><span>交流测试群</span>：</span>
-                  <a href="https://qm.qq.com/q/MGGZV58hOO" target="_blank" rel="noopener noreferrer">906497522</a>
+                  <router-link to="/community">{{ platformContent?.communities.find(item => item.id === 'salasasa_qq')?.number || '社群' }}</router-link>
                 </li>
                 <li>
                   <span class="k"><span>OMU 开发群</span>：</span>
@@ -487,22 +479,6 @@
             </template>
           </section>
         </div>
-
-        <aside class="toc" aria-label="目录导航">
-          <div class="toc-sticky">
-            <div class="toc-title">导航</div>
-            <ul>
-              <li v-for="sec in sections" :key="sec.id">
-                <a
-                  :href="`#${sec.id}`"
-                  :class="{ active: activeId === sec.id }"
-                  @click.prevent="scrollTo(sec.id)"
-                >{{ sec.title }}</a>
-              </li>
-            </ul>
-            <a class="back-top" href="#top" @click.prevent="scrollToTop">返回顶部</a>
-          </div>
-        </aside>
       </div>
     </div>
     <el-dialog v-model="regulationsVisible" title="Salasasa-萨拉飒飒麻将平台账户规约"
@@ -513,23 +489,26 @@
       </template>
     </el-dialog>
   </div>
+  </PageShell>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import PageShell from '@/components/layout/PageShell.vue'
 import { locale, tr } from '@/i18n'
-import accountRegulations from '@/content/accountRegulations.txt?raw'
-import accountRegulationsFr from '@/content/accountRegulations.fr.txt?raw'
+import { accountRegulationsFor } from '@/content/accountRegulations'
+import { usePlatformContent } from '@/composables/usePlatformContent'
+const { content: platformContent, error: platformContentError } = usePlatformContent()
 
 const regulationsVisible = ref(false)
-const localizedRegulations = computed(() => locale.value === 'fr' ? accountRegulationsFr : accountRegulations)
+const localizedRegulations = computed(() => accountRegulationsFor(locale.value))
 const regulationsBody = computed(() => {
   const text = localizedRegulations.value
   return text.slice(text.indexOf('\n') + 1).trim()
 })
 
 function creditLine(source) {
-  if (locale.value !== 'fr') return source
+  if (locale.value === 'zh-CN') return source
   return source.replace(/\(([^)]+)\)/g, (_, role) => `(${tr(role)})`)
     .replace(/(^|\s)([^()\s]+)\(/g, (_, space, name) => {
       const label = ['上海清混碰', '古典麻将', '宜兴麻将', 'Mil推广规则', '插件开发'].includes(name) ? tr(name) : name
@@ -569,7 +548,7 @@ const seedCodeLabels = {
 }
 
 const seedExampleCode = computed(() => {
-  const labels = seedCodeLabels[locale.value] || seedCodeLabels['zh-CN']
+  const labels = seedCodeLabels[locale.value] || Object.fromEntries(Object.entries(seedCodeLabels['zh-CN']).map(([key, source]) => [key, tr(source)]))
   return `import hashlib
 import random
 
@@ -661,24 +640,30 @@ onUnmounted(() => {
 })
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
+@use '../styles/breakpoints' as bp;
+
 .usage-guide {
   --accent: #5470c6;
   --accent-deep: #3d5aad;
+  /* sticky 顶栏高度 + 呼吸空间：目录 sticky 与锚点滚动共用 */
+  --guide-nav-offset: calc(var(--app-nav-height) + var(--space-4));
+  min-width: 0;
   color: #333;
 }
 
 .page-banner {
   background: var(--accent);
   color: #fff;
-  padding: 22px 20px;
-  margin-bottom: 0;
+  /* 留白流式，不为 padding 加断点 */
+  padding: clamp(18px, 3.5vw, 22px) clamp(14px, 3.5vw, 20px);
 }
 
 .page-banner h1 {
   margin: 0 0 6px;
   font-size: 1.45rem;
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .page-banner p {
@@ -689,60 +674,74 @@ onUnmounted(() => {
 }
 
 .panel {
+  min-width: 0;
   background: #fff;
   border: 1px solid #e0e0e0;
   border-top: 0;
-  padding: 16px 20px 28px;
+  padding: clamp(14px, 3vw, 16px) clamp(14px, 3vw, 20px) clamp(20px, 4vw, 28px);
 }
 
+/* 图片不撑破页面（目前本页无图，防御性保留） */
+.usage-guide img {
+  max-width: 100%;
+  height: auto;
+}
+
+/*
+ * 默认单列（目录在上、正文在下）；
+ * “目录并排成侧栏”是拓扑变化，只在 large 档发生，见文件末尾。
+ */
 .guide-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 196px;
-  gap: 28px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
   align-items: start;
-}
-
-.guide-main {
   min-width: 0;
 }
 
+.guide-main {
+  grid-column: 1;
+  min-width: 0;
+}
+
+/* ---------- 目录 / 侧栏（堆叠时是换行 chip 列表） ---------- */
 .toc {
+  grid-column: 1;
+  min-width: 0;
   font-size: 13px;
-  position: sticky;
-  top: 72px;
-  align-self: start;
-  z-index: 20;
 }
 
 .toc-sticky {
-  padding: 10px 0 10px 14px;
-  border-left: 1px solid #e8e8e8;
-  max-height: calc(100vh - 88px);
-  overflow-y: auto;
+  min-width: 0;
+  padding: 0 0 var(--space-3);
+  border-bottom: 1px solid #eee;
 }
 
 .toc-title {
+  margin: 0 0 var(--space-2);
   font-size: 13px;
   font-weight: 700;
   color: #555;
-  margin-bottom: 10px;
 }
 
 .toc ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  min-width: 0;
 }
 
 .toc a {
+  display: inline-block;
+  padding-block: 4px;
   color: var(--accent-deep);
-  text-decoration: none;
   font-size: 13px;
   line-height: 1.45;
-  display: block;
+  text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
 .toc a:hover {
@@ -755,9 +754,11 @@ onUnmounted(() => {
 }
 
 .faq-section {
+  min-width: 0;
   padding: 18px 0 8px;
   border-bottom: 1px solid #eee;
-  scroll-margin-top: 72px;
+  /* sticky 顶栏 + 呼吸空间，锚点跳转后标题不被遮挡 */
+  scroll-margin-top: var(--guide-nav-offset);
 }
 
 .faq-section:last-of-type {
@@ -773,6 +774,8 @@ onUnmounted(() => {
   border-bottom: 2px solid var(--accent);
   display: inline-block;
   min-width: 8em;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .faq-list {
@@ -796,6 +799,7 @@ onUnmounted(() => {
   margin: 0;
   font-size: 14px;
   line-height: 1.7;
+  overflow-wrap: break-word;
 }
 
 .sponsor-text {
@@ -808,6 +812,7 @@ onUnmounted(() => {
 }
 
 .guide-text-button {
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
@@ -815,12 +820,15 @@ onUnmounted(() => {
   font: inherit;
   text-align: left;
   text-decoration: underline;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
 .regulations-body {
   max-height: 58vh;
+  max-height: 58dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 14px;
@@ -839,14 +847,21 @@ onUnmounted(() => {
 
 .sub-list li {
   margin-bottom: 4px;
+  overflow-wrap: break-word;
 }
 
+/* 长代码只在自己的容器里横向滚动，页面永远不跟着滚 */
 .code-block {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
   margin: 10px 0 0;
   padding: 12px 14px;
   background: #f6f8fa;
   border: 1px solid #e8e8e8;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   font-size: 12px;
   line-height: 1.55;
   color: #333;
@@ -863,6 +878,7 @@ onUnmounted(() => {
   background: #f0f2f5;
   padding: 1px 5px;
   border-radius: 2px;
+  overflow-wrap: anywhere;
 }
 
 .thanks-list,
@@ -870,6 +886,7 @@ onUnmounted(() => {
   margin: 0;
   padding: 0;
   list-style: none;
+  min-width: 0;
 }
 
 .thanks-list,
@@ -892,19 +909,17 @@ onUnmounted(() => {
   color: #444;
 }
 
+/* phone 单列：标签在上、内容在下；tablet+ 恢复两列（见文件末尾） */
 .thanks-list li,
 .link-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  align-items: start;
+  padding: 6px 0;
   font-size: 14px;
   line-height: 1.7;
-  padding: 4px 0;
   color: #444;
-}
-
-.thanks-list li {
-  display: grid;
-  grid-template-columns: 7.5em minmax(0, 1fr);
-  column-gap: 8px;
-  align-items: start;
 }
 
 .thanks-list .k {
@@ -917,24 +932,10 @@ onUnmounted(() => {
 }
 
 .link-list .k {
-  display: inline-block;
-  min-width: 7.5em;
-  color: #666;
-  font-weight: 600;
-  margin-right: 8px;
-}
-
-.link-list li {
-  display: grid;
-  grid-template-columns: 7.5em minmax(0, 1fr);
-  gap: 2px 12px;
-  align-items: baseline;
-  padding: 6px 0;
-}
-
-.link-list .k {
   min-width: 0;
   margin: 0;
+  color: #666;
+  font-weight: 600;
 }
 
 .link-list a {
@@ -947,9 +948,8 @@ onUnmounted(() => {
 
 .back-top {
   display: inline-block;
-  margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px solid #eee;
+  margin-top: var(--space-2);
+  padding-block: 4px;
   font-size: 12px;
   color: #888;
   text-decoration: none;
@@ -960,56 +960,70 @@ onUnmounted(() => {
   text-decoration: underline;
 }
 
-@media (max-width: 860px) {
+/*
+ * 断点只用于拓扑变化，且只来自 breakpoints.scss：
+ * - tablet：鸣谢/链接列表从单列恢复成「标签 + 内容」两列；
+ * - large：目录从顶部换行 chip 变成右侧 sticky 侧栏。
+ * 其余尺寸全部交给 % / auto-fit / clamp / flex-wrap。
+ */
+@include bp.up(tablet) {
+  .thanks-list li,
+  .link-list li {
+    grid-template-columns: minmax(6.5em, 7.5em) minmax(0, 1fr);
+    column-gap: 12px;
+  }
+
+  .link-list li {
+    align-items: baseline;
+  }
+}
+
+@include bp.up(large) {
   .guide-body {
-    grid-template-columns: 1fr;
-    gap: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(180px, 220px);
+    gap: 28px;
+  }
+
+  .guide-main {
+    grid-column: 1;
+    grid-row: 1;
   }
 
   .toc {
-    order: -1;
-    margin-bottom: 12px;
-    position: static;
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    position: sticky;
+    top: var(--guide-nav-offset);
+    z-index: 20;
   }
 
   .toc-sticky {
-    padding: 0 0 14px;
-    border-left: 0;
-    border-bottom: 1px solid #eee;
-    max-height: none;
-    overflow: visible;
+    padding: 10px 0 10px 14px;
+    border-bottom: 0;
+    border-left: 1px solid #e8e8e8;
+    max-height: calc(100vh - var(--guide-nav-offset) - var(--space-4));
+    max-height: calc(100dvh - var(--guide-nav-offset) - var(--space-4));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .toc ul {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 6px 14px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 6px;
   }
 
   .toc a {
-    display: inline;
+    display: block;
+    padding-block: 2px;
   }
 
   .back-top {
     display: block;
-    margin-top: 10px;
-    padding-top: 0;
-    border-top: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .panel {
-    padding: 14px 14px 24px;
-  }
-
-  .thanks-list li {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .link-list li {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 8px 0;
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px solid #eee;
   }
 }
 </style>

@@ -45,7 +45,7 @@ from server.gamestate.game_taiwan.action_check import (
     check_action_jiagang,
     strict_kuikae_forbidden,
 )
-from server.gamestate.game_taiwan.boardcast import (
+from server.gamestate.game_taiwan.broadcast import (
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
     broadcast_do_action,
@@ -54,6 +54,7 @@ from server.gamestate.game_taiwan.init_tiles import init_taiwan_tiles
 from server.gamestate.game_taiwan.wait_action import (
     _build_ask_deadlines,
     _collect_responses,
+    close_superseded_claims,
     wait_action,
 )
 from server.gamestate.public.ai.auto_cut_ai import auto_cut_action
@@ -2276,7 +2277,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         state.pending_winners = []
         state.pending_cuohe = None
         state.jiagang_tile = None
-        state.tiles_list = [22] * 16 + [21]
+        state.tiles_list = [22] * 15 + [21, 22]
         state.dead_wall_count = 16
         state.replacement_wall_remaining = 16
         state.player_list = [DummyPlayer(i) for i in range(4)]
@@ -3020,7 +3021,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
             "independent-id",
         )
 
-        self.assertEqual(TaiwanGameState.__bases__, (object,))
+        self.assertNotIn("GuobiaoGameState", [base.__name__ for base in TaiwanGameState.__mro__])
         self.assertTrue(all(isinstance(player, TaiwanPlayer) for player in state.player_list))
         self.assertTrue(all(hasattr(player, "water") for player in state.player_list))
         self.assertTrue(all(not hasattr(player, "guobiao_rank") for player in state.player_list))
@@ -3208,7 +3209,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
     def test_last_flower_replacement_is_marked_as_last_draw(self):
         state = object.__new__(TaiwanGameState)
         state.dead_wall_count = 16
-        state.tiles_list = [11] * 16 + [21]
+        state.tiles_list = [11] * 15 + [21, 11]
         state.player_list = [DummyPlayer(i) for i in range(4)]
         state.last_draw_was_last = False
 
@@ -3227,7 +3228,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
     def test_non_dealer_opening_flower_replacement_does_not_create_a_draw_slot(self):
         state = object.__new__(TaiwanGameState)
         state.dead_wall_count = 16
-        state.tiles_list = [11] * 16 + [21]
+        state.tiles_list = [11] * 15 + [21, 11]
         state.player_list = [DummyPlayer(i) for i in range(4)]
         state.last_draw_was_last = False
 
@@ -3248,7 +3249,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
     def test_dealer_opening_flower_replacement_keeps_the_last_draw_slot(self):
         state = object.__new__(TaiwanGameState)
         state.dead_wall_count = 16
-        state.tiles_list = [11] * 16 + [21]
+        state.tiles_list = [11] * 15 + [21, 11]
         state.player_list = [DummyPlayer(i) for i in range(4)]
         state.dealer_index = 0
         state.opening_dealer_action = True
@@ -3403,7 +3404,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         state.player_list = [player] + [DummyPlayer(i) for i in range(1, 4)]
         state.rules = TaiwanRules()
         state.dead_wall_count = 16
-        state.tiles_list = [11] * 16 + [21]
+        state.tiles_list = [11] * 15 + [21, 11]
         state.last_draw_was_last = False
         state.last_draw_after_kong = False
         state.supplement_win_allowed = True
@@ -3773,7 +3774,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         async def draw_replacement(player_index, *, opening):
             self.assertEqual(player_index, 0)
             self.assertFalse(opening)
-            tile = state.tiles_list.pop()
+            tile = state._pop_tail_upper_first()
             state.player_list[player_index].hand_tiles.append(tile)
             state.last_draw_was_last = not state.can_take_normal_tile()
             return tile
@@ -3812,7 +3813,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         state._transfer_flower_win(special)
 
         async def draw_replacement(player_index, *, opening):
-            tile = state.tiles_list.pop()
+            tile = state._pop_tail_upper_first()
             state.player_list[player_index].hand_tiles.append(tile)
             state.last_draw_was_last = not state.can_take_normal_tile()
             return tile
@@ -5318,6 +5319,21 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         responses, _ = asyncio.run(run_case())
         self.assertEqual(responses[1]["action_type"], "pass")
 
+    def test_multi_win_waits_for_other_ron_but_skips_unanswered_pung(self):
+        state = SimpleNamespace(game_status="waiting_action_after_cut", rules=TaiwanRules())
+        allowed = {1: ["hu_first", "pass"], 2: ["hu_second", "pass"], 3: ["peng", "pass"]}
+        responses = {1: {"action_type": "hu_first"}}
+        self.assertFalse(close_superseded_claims(state, responses, {2, 3}, allowed))
+        responses[2] = {"action_type": "hu_second"}
+        self.assertTrue(close_superseded_claims(state, responses, {3}, allowed))
+        self.assertEqual(set(allowed), {1, 2})
+
+    def test_pung_blocked_by_passing_a_win_keeps_other_chow_open(self):
+        state = SimpleNamespace(game_status="waiting_action_after_cut", result_dict={},
+                                rules=TaiwanRules(missed_win_blocks_claims=True))
+        allowed = {1: ["chi_right", "pass"], 2: ["hu_first", "peng", "pass"]}
+        self.assertFalse(close_superseded_claims(state, {2: {"action_type": "peng"}}, {1}, allowed))
+
     def test_response_time_is_charged_per_player(self):
         async def run_case():
             events = [asyncio.Event() for _ in range(4)]
@@ -5442,19 +5458,19 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
     def test_taiwan_uses_rule_local_broadcast_module(self):
         self.assertEqual(
             TaiwanGameState.broadcast_game_start.__module__,
-            "server.gamestate.game_taiwan.boardcast",
+            "server.gamestate.game_taiwan.broadcast",
         )
         self.assertEqual(
             TaiwanGameState.broadcast_do_action.__module__,
-            "server.gamestate.game_taiwan.boardcast",
+            "server.gamestate.game_taiwan.broadcast",
         )
         self.assertEqual(
             TaiwanGameState.reconnected_send_pending_ask.__module__,
-            "server.gamestate.game_taiwan.boardcast",
+            "server.gamestate.game_taiwan.broadcast",
         )
         self.assertEqual(
             TaiwanGameState.send_realtime_spectator_snapshot.__module__,
-            "server.gamestate.game_taiwan.boardcast",
+            "server.gamestate.game_taiwan.broadcast",
         )
 
     def test_hand_ask_broadcast_keeps_private_info_and_delivery_timing(self):
@@ -5708,7 +5724,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         spectator_ticks = []
         state.spectator_manager = SimpleNamespace(
             enabled=True,
-            record_tick=lambda tick: spectator_ticks.append(tick),
+            record_tick=lambda tick, *, timestamp: spectator_ticks.append(tick),
         )
 
         state._record_ready_state(0)
@@ -5738,7 +5754,7 @@ class TaiwanActionAndRoomTest(unittest.TestCase):
         spectator_ticks = []
         state.spectator_manager = SimpleNamespace(
             enabled=True,
-            record_tick=lambda tick: spectator_ticks.append(tick),
+            record_tick=lambda tick, *, timestamp: spectator_ticks.append(tick),
         )
 
         state.enter_water(0)

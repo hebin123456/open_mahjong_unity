@@ -12,6 +12,35 @@ WINDS = (41, 42, 43, 44)
 TILES = NUMBERS + WINDS
 FLOWERS = (45, 46, 47, 51, 52, 53, 54, 55, 56, 57, 58)
 SUB_RULE = "shanghai/qiaoma"
+QING3_HUN2_PENG2 = "qing3_hun2_peng2"
+ENABLE_TIAN_QIAO = "enable_tian_qiao"
+FORBID_LAJIHE_DADIAO = "forbid_lajihe_dadiao"
+
+
+def normalize_room_config(config=None, sub_rule=SUB_RULE, *, hepai_limit=0):
+    if config is None:
+        config = {}
+    if not isinstance(config, dict) or set(config) - {QING3_HUN2_PENG2, ENABLE_TIAN_QIAO, FORBID_LAJIHE_DADIAO}:
+        raise ValueError("不支持的上海敲麻细则")
+    values = {}
+    for key, label in ((QING3_HUN2_PENG2, "清三混二碰二"), (ENABLE_TIAN_QIAO, "开启天敲"),
+                       (FORBID_LAJIHE_DADIAO, "禁止垃圾和/大吊")):
+        enabled = config.get(key, False)
+        if type(enabled) is not bool:
+            raise ValueError(f"{label}配置必须为布尔值")
+        if sub_rule != SUB_RULE and enabled:
+            raise ValueError(f"{label}仅适用于上海敲麻")
+        if key == FORBID_LAJIHE_DADIAO and enabled and hepai_limit != 1:
+            raise ValueError("禁止垃圾和/大吊仅在开启一番和时可用")
+        values[key] = enabled
+    return values if sub_rule == SUB_RULE else None
+
+
+def display_fan_names(names, qing3_hun2_peng2=False):
+    """结算与牌谱携带番值，统计仍使用原来的番种名。"""
+    values = {"清一色": 3, "混一色": 2, "碰碰和": 2} if qing3_hun2_peng2 else {}
+    values["天敲"] = 2
+    return [f"{name}（{values[name]}番）" if name in values else name for name in names]
 
 
 def meld_tiles(code):
@@ -27,26 +56,6 @@ def meld_tiles(code):
     return (tile,) * (4 if code[0] in "gG" else 3)
 
 
-@lru_cache(maxsize=32768)
-def _sets(tiles):
-    if not tiles:
-        return ((),)
-    first = tiles[0]
-    count = Counter(tiles)
-    result = []
-    if count[first] >= 3:
-        rest = list(tiles)
-        for _ in range(3):
-            rest.remove(first)
-        result.extend((f"k{first}",) + tail for tail in _sets(tuple(rest)))
-    if first in NUMBERS and first % 10 <= 7 and count[first + 1] and count[first + 2]:
-        rest = list(tiles)
-        for tile in (first, first + 1, first + 2):
-            rest.remove(tile)
-        result.extend((f"s{first + 1}",) + tail for tail in _sets(tuple(rest)))
-    return tuple(result)
-
-
 def decompositions(hand, melds=()):
     """返回 (雀头, 暗手面子)；拒绝花牌、第五张牌与特殊牌型。"""
     if len(hand) + 3 * len(melds) != 14 or len(melds) > 4:
@@ -59,21 +68,39 @@ def decompositions(hand, melds=()):
         return ()
     if any(count > 4 for count in Counter(all_tiles).values()):
         return ()
+    from ..standard_solver import standard_decompositions
     result = []
-    for pair, count in sorted(Counter(hand).items()):
-        if count < 2:
-            continue
-        rest = sorted(hand)
-        rest.remove(pair)
-        rest.remove(pair)
-        result.extend((pair, sets) for sets in _sets(tuple(rest)))
+    for pair, melds_part in standard_decompositions(hand):
+        sets = tuple(f"{'s' if kind else 'k'}{tile}" for kind, tile in melds_part)
+        result.append((pair, sets))
     return tuple(result)
+
+
+@lru_cache(maxsize=16384)
+def _waits_cached(hand, melds):
+    if len(hand) + 3 * len(melds) != 13 or len(melds) > 4:
+        return frozenset()
+    if any(type(tile) is not int or tile not in TILES for tile in hand):
+        return frozenset()
+    try:
+        all_tiles = list(hand) + [t for code in melds for t in meld_tiles(code)]
+    except (ValueError, TypeError):
+        return frozenset()
+    counts = Counter(all_tiles)
+    if any(count > 4 for count in counts.values()):
+        return frozenset()
+    from ..standard_solver import standard_waiting_tiles
+    valid_set = set(TILES)
+    return frozenset(
+        tile for tile in standard_waiting_tiles(hand, allow_fifth_copy=False)
+        if tile in valid_set and counts[tile] < 4
+    )
 
 
 def waits(hand, melds=()):
     if len(hand) + 3 * len(melds) != 13:
         return set()
-    return {tile for tile in TILES if decompositions(list(hand) + [tile], melds)}
+    return set(_waits_cached(tuple(sorted(hand)), tuple(melds)))
 
 
 def physical_flower_count(flowers, melds=(), concealed_sets=()):
@@ -89,22 +116,26 @@ def physical_flower_count(flowers, melds=(), concealed_sets=()):
 
 
 def score(hand, melds=(), flowers=(), *, declared_ready=False, self_draw=False,
-          replacement=False, rob_kong=False, min_fan=0):
+          replacement=False, rob_kong=False, min_fan=0, qing3_hun2_peng2=False, tian_qiao=False,
+          forbid_lajihe_dadiao=False):
     if not declared_ready:
         return None
     candidates = []
     for pair, sets in decompositions(hand, melds):
         fans = []
-        if not any(code[0] != "G" for code in melds):
+        if not tian_qiao and not any(code[0] != "G" for code in melds):
             fans.append(("门清", 1))
         if len(hand) == 2:
             fans.append(("大吊车", 1))
         all_tiles = list(hand) + [t for code in melds for t in meld_tiles(code)]
         suits = {t // 10 for t in all_tiles if t in NUMBERS}
         if len(suits) == 1:
-            fans.append(("混一色", 1) if any(t in WINDS for t in all_tiles) else ("清一色", 2))
+            fans.append(("混一色", 2 if qing3_hun2_peng2 else 1) if any(t in WINDS for t in all_tiles)
+                        else ("清一色", 3 if qing3_hun2_peng2 else 2))
         if all(code[0] in "kgG" for code in tuple(melds) + sets):
-            fans.append(("碰碰和", 1))
+            fans.append(("碰碰和", 2 if qing3_hun2_peng2 else 1))
+        if tian_qiao:
+            fans.append(("天敲", 2))
         regular_fan = sum(value for _, value in fans)
         flower_count = physical_flower_count(flowers, melds, sets)
         no_flowers = flower_count == 0
@@ -117,6 +148,9 @@ def score(hand, melds=(), flowers=(), *, declared_ready=False, self_draw=False,
         if rob_kong:
             fans.append(("抢杠", 1))
         fan = sum(value for _, value in fans)
+        # 垃圾牌型按常规番识别；杠开、抢杠不能绕过禁和设置。
+        if min_fan == 1 and forbid_lajihe_dadiao and (regular_fan == 0 or len(hand) == 2):
+            continue
         if fan < min_fan:
             continue
         capped = min(fan, 3)

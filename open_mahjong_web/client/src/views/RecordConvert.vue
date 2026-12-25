@@ -1,5 +1,6 @@
 <template>
-  <div class="record-convert">
+  <PageShell>
+    <div class="record-convert">
     <header class="page-heading">
       <h1>牌谱格式转换</h1>
     </header>
@@ -127,10 +128,13 @@
         </div>
       </section>
     </template>
-  </div>
+    </div>
+  </PageShell>
 </template>
 
 <script setup>
+import PageShell from '@/components/layout/PageShell.vue'
+import { parseReplayJSON } from '@/utils/browserRecordMigration.js'
 import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
@@ -336,7 +340,7 @@ onBeforeUnmount(() => { sharedRequest += 1; revision += 1 })
 
 function openIn2d() {
   try {
-    const gameId = saveLocalReplayRecord(JSON.parse(outputText.value))
+    const gameId = saveLocalReplayRecord(parseReplayJSON(outputText.value))
     router.push(`/2d/record/${encodeURIComponent(gameId)}`)
   } catch (cause) {
     ElMessage.error(cause?.message || '无法打开 2D 牌谱')
@@ -345,7 +349,7 @@ function openIn2d() {
 
 function openIn3d() {
   try {
-    saveLocalReplayRecord(JSON.parse(outputText.value))
+    saveLocalReplayRecord(parseReplayJSON(outputText.value))
     window.location.assign(`/game-unity?recordId=${encodeURIComponent(UNITY_LOCAL_REPLAY_ID)}`)
   } catch (cause) {
     ElMessage.error(cause?.message || '无法打开 3D 牌谱')
@@ -363,7 +367,9 @@ function downloadOut() {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
+@use '../styles/breakpoints' as bp;
+
 .record-convert {
   max-width: 1040px;
   margin: 0 auto;
@@ -571,7 +577,7 @@ function downloadOut() {
   line-height: 1.5;
 }
 
-@media (max-width: 760px) {
+@include bp.down(tablet) {
   .page-heading h1 {
     font-size: 25px;
   }

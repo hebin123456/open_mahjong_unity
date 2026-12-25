@@ -81,7 +81,7 @@ TIER_MIN_RANK_INDEX = {
     "beginner": 0,       # 所有人
     "intermediate": 9,   # 1级（index 9）
     "advanced": 13,      # 四段（index 13）
-    "mcrpl": 0,          # MCRPL 由 is_mcrpl_qualified 控制，不用段位限制
+    "mcrpl": 16,         # 七段及以上，或由 is_mcrpl_qualified 单独放行
 }
 
 # 场次最高准入段位（上限不包含在内）。中级场仅开放至六段，达到七段后不可继续对局。
@@ -105,11 +105,11 @@ def can_play_tier(
     """判断段位是否有资格进入指定场次。
 
     初级/中级/高级的特许标志只突破最低段位，不突破最高段位上限。
-    MCRPL 仅凭 is_mcrpl_qualified 进入，与赞助状态无关。
+    MCRPL 七段及以上可进入，也可以由 is_mcrpl_qualified 单独放行。
     """
-    if tier == "mcrpl":
-        return is_mcrpl_qualified
     rank_idx = get_rank_index(rank_name)
+    if tier == "mcrpl":
+        return is_mcrpl_qualified or rank_idx >= TIER_MIN_RANK_INDEX["mcrpl"]
     max_rank_idx = TIER_MAX_RANK_INDEX.get(tier)
     if max_rank_idx is not None and rank_idx >= max_rank_idx:
         return False
@@ -211,9 +211,10 @@ def parse_queue_type(queue_type: str) -> Optional[Tuple[str, str]]:
 
 def queue_type_to_game_round(queue_type: str) -> int:
     """队列类型转游戏局数"""
-    from .rating_rules import QUEUES
-    if queue_type in QUEUES:
-        return QUEUES[queue_type].rounds
+    from .rating_rules import get_ranked_queue
+    spec = get_ranked_queue(queue_type)
+    if spec:
+        return spec.rounds
     parsed = parse_queue_type(queue_type)
     if not parsed:
         return 4
@@ -224,18 +225,20 @@ def queue_type_to_game_round(queue_type: str) -> int:
 def queue_type_to_match_type(queue_type: str) -> str:
     """队列类型转统计 mode（如 1/4_rank）"""
     game_round = queue_type_to_game_round(queue_type)
-    from .rating_rules import QUEUES
-    spec = QUEUES.get(queue_type)
-    return f"{game_round}/4" + ("_sanma" if spec and spec.player_count == 3 else "") + "_rank"
+    from .rating_rules import get_ranked_queue
+    spec = get_ranked_queue(queue_type)
+    return f"{'unlimited' if spec and spec.unlimited_rounds else game_round}/{spec.player_count if spec else 4}_rank"
 
 
 def queue_type_to_display_name(queue_type: str) -> str:
     """队列类型转显示名"""
-    from .rating_rules import QUEUES, RULES
-    spec = QUEUES.get(queue_type)
+    from .rating_rules import get_ranked_queue, RULES
+    spec = get_ranked_queue(queue_type)
     if spec and spec.rule != 'guobiao':
         tier = {'beginner':'初级场','intermediate':'中级场','advanced':'高级场','elo':'Elo 匹配'}[spec.tier]
-        mode = {'dongfeng':'东风战','banzhuang':'半庄战','quanzhuang':'全庄战','xuezhan':'血战到底'}[spec.mode]
+        mode = {'dongfeng':'东风战','banzhuang':'半庄战','quanzhuang':'全庄战','xuezhan':'血战到底','unlimited':'无固定时限'}[spec.mode]
+        if spec.rule == 'hongque':
+            mode = f'{spec.rounds}局战'
         return f'{RULES[spec.rating_rule]} · {tier} · {mode}'
     parsed = parse_queue_type(queue_type)
     if not parsed:
@@ -255,9 +258,16 @@ def queue_type_to_room_config(queue_type: str) -> dict:
         config.update(room_rule=spec.rule, sub_rule=spec.sub_rule or f'{spec.rule}/standard', game_round=spec.rounds,
                       match_tier=spec.tier, hepai_limit=0 if spec.rule == 'sichuan' else 1, open_cuohe=False,
                       step_timer=8 if spec.tier=='intermediate' else 5,
-                      tactical_call=False, tips=spec.tier in ('beginner','elo'), pointer_tips=True)
+                      tactical_call=spec.rule == 'sichuan', tips=spec.tier in ('beginner','elo'), pointer_tips=True)
+        if spec.sub_rule in ('sichuan/doubles', 'sichuan/xueliu_doubles'):
+            config.update(round_timer=30, step_timer=10)
         if spec.sub_rule == 'sichuan/xueliu_exchange':
             config.update(blood_battle=False, detailed_config={'xueliu_exchange_scoring': True})
+        if spec.rule == 'qingque':
+            config.update(unlimited_rounds=spec.unlimited_rounds, rating_algorithm=spec.elo_algorithm, tactical_call=True)
+        if spec.rule == 'hongque':
+            # 虹雀队列、状态和统计均使用实际局数。
+            config.update(tactical_call=True)
         if spec.rule == 'riichi':
             from ..game_calculation.riichi.rule_config import preset_room_config
             config.update(preset_room_config('sanma_tenhou' if spec.player_count == 3 else 'mleague'))

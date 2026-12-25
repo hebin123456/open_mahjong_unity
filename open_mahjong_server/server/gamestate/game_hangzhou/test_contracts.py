@@ -19,7 +19,8 @@ def test_private_joker_waits_do_not_leak_to_other_viewers_and_are_versioned():
     s = turn(FLOAT, tips=True)
     snapshot = s.build_game_start_payload(0)["game_info"]
     assert snapshot["hangzhou_info"]["source_hand_tiles"] == FLOAT
-    assert snapshot["hangzhou_info"]["waiting_by_discard"][46]
+    assert 46 in snapshot["hangzhou_info"]["local_request"]["cuts"]
+    assert "waiting_by_discard" not in snapshot["hangzhou_info"]
     assert snapshot["self_has_draw_slot"]
     for viewer in range(4):
         data = s.build_game_start_payload(viewer)["game_info"]
@@ -56,21 +57,40 @@ def test_absolute_replay_scores_never_undo_an_already_recorded_win():
     assert running == [29, -6, -14, -9]
 
 
-def test_draw_concealed_kong_and_burn_are_hidden_in_every_live_view():
+def test_concealed_kong_exposes_middle_tiles_but_draw_and_burn_stay_private():
     s = turn([11] * 4 + PLAIN[4:], wall_tail=[45, 47])
     act(s, 0, "angang", target_tile=11)
+    mask = [2, 11, 0, 11, 0, 11, 2, 11]
+    assert s.player_list[0].combination_mask == [mask]
     for viewer in range(4):
         info = s.build_game_start_payload(viewer)["game_info"]
         own = viewer == 0
-        assert info["players_info"][0]["combination_tiles"] == ["G11" if own else "G0"]
-        assert info["players_info"][0]["combination_mask"] == [[2, 11 if own else 0] * 4]
+        assert info["players_info"][0]["combination_tiles"] == ["G11"]
+        assert info["players_info"][0]["combination_mask"] == [mask]
+        assert all((p["hand_tiles"] is not None) == (i == viewer)
+                   for i, p in enumerate(info["players_info"]))
         kong = next(p for p in s.outbound_payloads if p.get("player_index") == viewer and p.get("action") == "angang")
         draw = next(p for p in s.outbound_payloads if p.get("player_index") == viewer and p.get("action") == "deal_gang_tile")
         burn = next(p for p in s.outbound_payloads if p.get("player_index") == viewer and p.get("action") == "hangzhou_tail_burn")
-        assert kong["tile"] == (11 if own else 0)
+        assert kong["tile"] == 11 and kong["meld_code"] == "G11"
+        assert kong["do_action_info"]["combination_target"] == "G11"
+        assert kong["do_action_info"]["combination_mask"] == mask
         assert draw["tile"] == (47 if own else None)
         assert burn["tile"] == 0 and burn["do_action_info"]["hangzhou_burn_count"] == 1
         assert info["hangzhou_info"]["ledger"] is None
+        restored = s.restore_payloads(viewer)[0]["game_info"]["players_info"][0]
+        assert restored["combination_tiles"] == ["G11"]
+        assert restored["combination_mask"] == [mask]
+
+    async def check_spectator():
+        ws = SimpleNamespace(send_json=AsyncMock())
+        s.game_server = SimpleNamespace(user_id_to_connection={999: SimpleNamespace(websocket=ws)})
+        await s.send_realtime_spectator_snapshot(999, 1)
+        snapshot = ws.send_json.call_args_list[0].args[0]["game_info"]
+        assert snapshot["players_info"][0]["combination_tiles"] == ["G11"]
+        assert snapshot["players_info"][0]["combination_mask"] == [mask]
+        assert snapshot["players_info"][0]["hand_tiles"] is None
+    asyncio.run(check_spectator())
 
 
 def test_added_kong_targets_old_pung_and_forced_cut_is_draw_identity():
@@ -128,7 +148,11 @@ def test_reconnect_and_selected_spectator_restore_identical_authoritative_views(
         ws = SimpleNamespace(send_json=AsyncMock())
         s.game_server = SimpleNamespace(user_id_to_connection={999: SimpleNamespace(websocket=ws)})
         await s.send_realtime_spectator_snapshot(999, 1)
-        assert [call.args[0] for call in ws.send_json.call_args_list] == s.restore_payloads(1)
+        packets = [call.args[0] for call in ws.send_json.call_args_list]
+        assert packets[0]["settlement_sync"]["gamestate_id"] == s.gamestate_id
+        assert packets[0]["settlement_sync"]["phase"] == "playing"
+        assert all(p["gamestate_id"] == s.gamestate_id for p in packets)
+        assert [{k: v for k, v in p.items() if k not in ("settlement_sync", "gamestate_id")} for p in packets] == s.restore_payloads(1)
         count = ws.send_json.call_count
         await s.send_realtime_spectator_snapshot(999, -1)
         await s.send_realtime_spectator_snapshot(998, 1)
@@ -215,7 +239,8 @@ def test_all_room_options_roundtrip(rounds, switch):
 
 def fake_room_manager():
     connection = SimpleNamespace(user_id=101, username="tester", current_room_id=None)
-    manager = SimpleNamespace(game_server=SimpleNamespace(players={"c": connection}, db_manager=SimpleNamespace(
+    manager = SimpleNamespace(game_server=SimpleNamespace(players={"c": connection},
+        gamestate_manager=SimpleNamespace(sichuan_duplicate_matches={}), db_manager=SimpleNamespace(
         get_user_settings=Mock(return_value={"username": "tester", "voice_id": 2}))),
         _reject_room_entry_conflicts=Mock(return_value=None), _normalize_event_id=lambda x: x,
         _validate_event_for_room=Mock(return_value=None), _generate_room_id=lambda: 123456,
@@ -223,7 +248,7 @@ def fake_room_manager():
     return manager, connection
 
 
-def test_room_creation_and_all_guard_failures_are_non_destructive():
+def test_room_creation_and_all_guard_failures_are_non_destructive(monkeypatch):
     async def run():
         manager, connection = fake_room_manager()
         assert not (await create_hangzhou_room(manager, "missing", room_name="x")).success
@@ -247,9 +272,11 @@ def test_room_creation_and_all_guard_failures_are_non_destructive():
         assert manager.rooms[123456]["sub_rule"] == SUB_RULE
         assert manager.room_passwords[123456] == "test"
         ws = SimpleNamespace(send_json=AsyncMock())
-        server = SimpleNamespace(room_manager=SimpleNamespace(create_Hangzhou_room=AsyncMock(return_value=result)))
+        call = AsyncMock(return_value=result)
+        server = SimpleNamespace(room_manager=SimpleNamespace())
+        monkeypatch.setattr("server.room.hangzhou_room.create_hangzhou_room", call)
         await handle_create_hangzhou_room(server, "c", dict(roomname="x", use_flowers=False), ws)
-        assert server.room_manager.create_Hangzhou_room.call_args.kwargs["gameround"] == 4
+        assert call.call_args.kwargs["gameround"] == 4
         assert ws.send_json.call_args.args[0]["success"]
         manager, connection = fake_room_manager()
         result = await create_hangzhou_room(manager,"c",room_name="no-password",use_flowers=False,

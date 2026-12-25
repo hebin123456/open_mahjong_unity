@@ -45,7 +45,7 @@ HU_CLAIM_ACTIONS = frozenset({"hu", "hu_first", "hu_second", "hu_third"})
 
 
 # Only these engines implement the discard visibility protocol.
-CLAIM_PROTECTION_RULES = frozenset({"guobiao", "qingque", "changsha", "sichuan", "zhongyong", "nanque", "jiandan", "riichi"})
+CLAIM_PROTECTION_RULES = frozenset({"guobiao", "qingque", "changsha", "sichuan", "zhongyong", "riichi"})
 
 
 def supports_claim_protection(rule) -> bool:
@@ -262,7 +262,8 @@ async def flush_protected_cut(game_state, send_fn) -> bool:
 
     sent: set[int] = set()
     duplicate_flush_done = None
-    if getattr(game_state, "duplicate_key", None):
+    from .duplicate_wall import uses_duplicate_wall
+    if uses_duplicate_wall(game_state):
         # A duplicate terminal broadcast must wait for all viewers of this
         # flush, including viewers whose send has not entered their pipe yet.
         duplicate_flush_done = asyncio.get_running_loop().create_future()

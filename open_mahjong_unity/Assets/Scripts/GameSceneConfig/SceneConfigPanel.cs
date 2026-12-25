@@ -23,11 +23,21 @@ public partial class SceneConfigPanel : MonoBehaviour
     [SerializeField] private Button ShowCardFaceBgPanelButton;
     [SerializeField] private Button ShowCenterDisplayPanelButton;
     [SerializeField] private Button HideAllPanelButton;
+    [SerializeField] private Button ShowCardRotationPanelButton;
 
     private string nowPage = "";
     private bool panelVisible;
     private bool navigationBound;
     private void OnEnable() { Card3DPresetLibrary.Instance?.BeginEditing(); }
+    private void OnDisable() {
+        if (tableClothPanel != null) tableClothPanel.ReleaseGalleryPreviews();
+        if (tableEdgePanel != null) tableEdgePanel.ReleaseGalleryPreviews();
+        cardDesignTabs?.TrimPreviewPools();
+        // Leaving the whole appearance editor is the safe boundary for the
+        // remaining shared Resources references. Individual selections use
+        // targeted release and do not request this scan.
+        SceneAppearanceMemory.RequestGlobalCleanup();
+    }
 
     private void Awake() {
         BindNavigation();
@@ -41,13 +51,16 @@ public partial class SceneConfigPanel : MonoBehaviour
         navigationBound = true;
         ShowTableClothPanelButton.onClick.AddListener(() => TogglePage("TableCloth", ShowTableClothPanel));
         ShowTableEdgePanelButton.onClick.AddListener(() => TogglePage("TableEdge", ShowTableEdgePanel));
-        ShowCharacterPanelButton.onClick.AddListener(() => TogglePage("Character", ShowCharacterPanel));
+        if (ShowCharacterPanelButton != null)
+            ShowCharacterPanelButton.onClick.AddListener(() => TogglePage("Character", ShowCharacterPanel));
         ShowCardBackPanelButton.onClick.AddListener(() => TogglePage(cardDesignTabs != null ? "CardDesign" : "CardBack", RestoreCardDesign));
         ShowCardEdgePanelButton.onClick.AddListener(() => TogglePage(cardDesignTabs != null ? "CardDesign" : "CardEdge", ShowCardEdgePanel));
         ShowCardFacePanelButton.onClick.AddListener(() => TogglePage(cardDesignTabs != null ? "FaceDesign" : "CardFace", RestoreFaceDesign));
         ShowCardFaceBgPanelButton.onClick.AddListener(() => TogglePage(cardDesignTabs != null ? "FaceDesign" : "CardFaceBg", ShowCardFaceBgPanel));
         if (ShowCenterDisplayPanelButton != null)
             ShowCenterDisplayPanelButton.onClick.AddListener(() => TogglePage("CenterDisplay", ShowCenterDisplayPanel));
+        if (ShowCardRotationPanelButton != null)
+            ShowCardRotationPanelButton.onClick.AddListener(() => TogglePage("CardRotation", ShowCardRotationPanel));
         HideAllPanelButton.onClick.AddListener(TogglePanelVisibility);
         if (cardDesignTabs != null) cardDesignTabs.PanelShown += OnCardPanelShown;
         UpdateVisibilityLabel();
@@ -72,10 +85,6 @@ public partial class SceneConfigPanel : MonoBehaviour
         string label = panelVisible ? "隐藏面板" : "显示面板";
         var text = HideAllPanelButton.GetComponentInChildren<TMP_Text>(true);
         if (text != null) text.text = label;
-        else {
-            var legacyText = HideAllPanelButton.GetComponentInChildren<Text>(true);
-            if (legacyText != null) legacyText.text = label;
-        }
     }
 
     private void OnCardPanelShown(bool isFaceDesign) {
@@ -99,7 +108,14 @@ public partial class SceneConfigPanel : MonoBehaviour
         cardDesignTabs.ShowCard(cardDesignTabs.SelectedCardTab);
     }
 
+    public void ShowCardRotationPanel() {
+        RestoreCardDesign();
+        cardPresets.OpenRotationPage();
+        SetCurrentPage("CardDesign");
+    }
+
     private void HideContentPanels() {
+        cardPresets?.HidePages();
         if (cardDesignTabs != null) cardDesignTabs.HidePanels();
         SetActive(tableClothPanel, false);
         SetActive(tableEdgePanel, false);
@@ -200,6 +216,7 @@ public partial class SceneConfigPanel : MonoBehaviour
             case "CenterDisplay": ShowCenterDisplayPanel(); break;
             case "FaceDesign": RestoreFaceDesign(); break;
             case "CardDesign": RestoreCardDesign(); break;
+            case "CardRotation": ShowCardRotationPanel(); break;
             case "CardBack": ShowCardBackPanel(); break;
             case "CardEdge": ShowCardEdgePanel(); break;
             case "CardFace": ShowCardFacePanel(); break;
@@ -211,11 +228,16 @@ public partial class SceneConfigPanel : MonoBehaviour
     public void RefreshPage() {
         // Upload callbacks may complete after the user has hidden the panel.
         if (!panelVisible) return;
+        if (nowPage == "CardDesign" && cardPresets != null && cardPresets.IsRotationOpen) {
+            cardPresets.RefreshRotationPage(); return;
+        }
         if (cardDesignTabs != null && (nowPage == "FaceDesign" || nowPage == "CardDesign")) {
             cardDesignTabs.RefreshPanel();
             return;
         }
-        if (nowPage == "TableCloth") {
+        if (nowPage == "CardRotation") {
+            cardPresets.RefreshRotationPage();
+        } else if (nowPage == "TableCloth") {
             tableClothPanel.LoadTablecloths();
         } else if (nowPage == "TableEdge") {
             tableEdgePanel.LoadTableEdges();

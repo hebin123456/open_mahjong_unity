@@ -1,3 +1,4 @@
+import { SettlementSync } from './settlementSync.js'
 import { hasMeldStacks, isMeldStack } from '../lib/meldStack.js'
 import type {
   ActiveSessionSnapshot,
@@ -21,10 +22,16 @@ import type {
 } from './types'
 import type { WaitInfoData } from '../game/scene/WaitDisplay'
 import { buildLocalWaitData, type WaitInfoData as LocalWaitInfoData } from '../calc/guobiao/waitTips'
+import { acceptFourJokersSnapshot } from '../calc/guobiao/fourJokers'
 
 /** Salasasa/server tile ids: 45中 46白 47发 → mmcr honor ranks z5/z6/z7 (same order). */
+export function duocaiTileToMmcr(tile:number):number {
+  return tile>=1000&&tile<5040?0x10000+tile:salasasaTileToMmcr(tile)
+}
 export function salasasaTileToMmcr(tile: number | null | undefined): number {
   if (!tile || tile < 0) return 0
+  if ([105, 205, 305].includes(tile) || (tile >= 7011 && tile <= 8047)) return 0x10000 + tile
+  if ([61,62,63,64,71,72,73,74,81].includes(tile)) return 0x100 + tile
   const normalized = tile === 105 ? 15 : tile === 205 ? 25 : tile === 305 ? 35 : tile
   const suit = Math.floor(normalized / 10)
   const rank = normalized % 10
@@ -32,12 +39,14 @@ export function salasasaTileToMmcr(tile: number | null | undefined): number {
   if (suit === 2 && rank >= 1 && rank <= 9) return 0x60 | rank
   if (suit === 3 && rank >= 1 && rank <= 9) return 0xc0 | rank
   if (suit === 4 && rank >= 1 && rank <= 7) return 0xa0 | rank
-  if (suit === 5 && rank >= 1 && rank <= 8) return 0xe0 | rank
+  if (suit === 5 && rank >= 1 && rank <= 9) return 0xe0 | rank
   return 0
 }
 
 export function mmcrTileToSalasasa(tile: number | null | undefined): number {
   if (!tile) return 0
+  if(tile>=0x10000)return tile-0x10000
+  if ([61,62,63,64,71,72,73,74,81].includes(tile - 0x100)) return tile - 0x100
   const suit = tile & 0xe0
   const rank = tile & 0x0f
   if (suit === 0x40) return 10 + rank
@@ -48,7 +57,7 @@ export function mmcrTileToSalasasa(tile: number | null | undefined): number {
   return 0
 }
 
-function parseMeld(target: string, mask: number[] | undefined, ownerSeat: number): MeldSnapshot | null {
+export function parseMeld(target: string, mask: number[] | undefined, ownerSeat: number): MeldSnapshot | null {
   if (!target) return null
   const prefix = target[0]
   const rawTile = Number(target.slice(1))
@@ -57,8 +66,8 @@ function parseMeld(target: string, mask: number[] | undefined, ownerSeat: number
   const horizontalTilePosition = reserved && horizontalPairIndex >= 0
     ? mask!.slice(0, horizontalPairIndex).filter((value, index) => index % 2 === 0 && !isMeldStack(value) && value !== 3 && value !== 4).length
     : horizontalPairIndex >= 0 ? Math.floor(horizontalPairIndex / 2) : 0
-  const presentation = reserved
-    ? { physical_mask: mask!.map((value, index) => index % 2 ? salasasaTileToMmcr(value) : value) } : {}
+  const presentation = reserved || target === "G51"
+    ? { physical_mask: (mask ?? []).map((value, index) => index % 2 ? salasasaTileToMmcr(value) : value) } : {}
   const meldFromRel = ([1, 2, 3][horizontalTilePosition] ?? 1) as number
   void ownerSeat
   if (prefix.toLowerCase() === 's') {
@@ -179,7 +188,9 @@ function viewerActions(
   robKong = false,
 ): ViewerAction[] {
   const mapped: ViewerAction[] = []
-  for (const action of actions) {
+  // The server repeats angang/jiagang for each eligible tile. Each word below
+  // already expands the full candidate list, so expand each action only once.
+  for (const action of new Set(actions)) {
     switch (action) {
       case 'cut': mapped.push({ kind: 'discard_tile' }); break
       case 'pass': mapped.push({ kind: 'pass' }); break
@@ -261,17 +272,30 @@ export class SalasasaGameAdapter {
   get gameInfo(): SalasasaGameInfo | null { return this.gameInfoValue }
   get gamestateId(): string | null { return this.gameInfoValue?.gamestate_id ?? null }
 
+  readonly settlement = new SettlementSync()
+
   accept(message: SalasasaResponse): {
     snapshot?: ActiveSessionSnapshot
     event?: GameEventPayload
     events?: GameEventPayload[]
+    restored?: boolean
+    sync?: SalasasaResponse["settlement_sync"]
     result?: SalasasaResultInfo
     ready?: SalasasaReadyStatusInfo
     ended?: SalasasaGameEndInfo
   } | null {
+    const isSnapshot = message.type === 'gamestate/guobiao/game_start'
+    if (!this.settlement.accept(message.settlement_sync, isSnapshot, message.received_monotonic_ms)) return null
     switch (message.type) {
-      case 'gamestate/guobiao/game_start':
-        return message.game_info ? { snapshot: this.fromGameInfo(message.game_info) } : null
+      case 'gamestate/guobiao/game_start': {
+        if (!message.game_info) return null
+        const snapshot = this.fromGameInfo(message.game_info)
+        const restored = message.settlement_restore?.at(-1)
+        if (restored?.show_result_info && this.settlement.present(restored.settlement_sync, true)) {
+          return { snapshot, result: this.withWinningTile(restored.show_result_info), restored: true, sync: restored.settlement_sync }
+        }
+        return { snapshot, sync: message.settlement_sync }
+      }
       case 'gamestate/guobiao/broadcast_hand_action':
         return message.ask_hand_action_info ? { event: this.fromHandPrompt(message.ask_hand_action_info) } : null
       case 'gamestate/guobiao/ask_other_action': {
@@ -282,29 +306,27 @@ export class SalasasaGameAdapter {
       case 'gamestate/guobiao/do_action':
         return message.do_action_info ? { events: this.fromActions(message.do_action_info) } : null
       case 'gamestate/guobiao/show_result':
-        if (!message.show_result_info) return null
+        if (!message.show_result_info || !this.settlement.present(message.settlement_sync, Boolean(message.settlement_sync?.restore))) return null
         {
           const isRobKong = this.pendingRobKongSeat != null
-          const result = {
-            ...message.show_result_info,
-            hepai_tile: message.show_result_info.hu_class === 'hu_self'
-              ? message.show_result_info.hepai_player_hand?.at(-1)
-              : (isRobKong ? this.lastAddedKongTile : this.lastDiscardTile),
-          }
+          const result = this.withWinningTile(message.show_result_info,
+            isRobKong ? this.lastAddedKongTile : this.lastDiscardTile)
           const event = this.fromResult(result, isRobKong)
           this.clearPendingRobKong()
-          return { event, result }
+          return { event: message.settlement_sync?.restore ? undefined : event, result,
+            restored: Boolean(message.settlement_sync?.restore), sync: message.settlement_sync }
         }
       case 'gamestate/guobiao/game_end':
         return message.game_end_info ? { event: this.fromEnd(message.game_end_info), ended: message.game_end_info } : null
       case 'gamestate/guobiao/ready_status':
-        return message.ready_status_info ? { ready: message.ready_status_info } : null
+        return message.ready_status_info ? { ready: message.ready_status_info, sync: message.settlement_sync } : null
       default:
         return null
     }
   }
 
   private fromGameInfo(game: SalasasaGameInfo): ActiveSessionSnapshot {
+    acceptFourJokersSnapshot(game.four_jokers_hints)
     if (game.room_rule !== 'guobiao') throw new Error('2D 客户端仅支持国标对局')
     const playersInfo = normalizePlayersInfo(game.players_info, this.userId)
     const normalizedGame = { ...game, players_info: playersInfo }
@@ -325,6 +347,7 @@ export class SalasasaGameAdapter {
       this.seatCombinations[seat] = [...(player.combination_tiles ?? [])]
     }
     const snapshot: ActiveSessionSnapshot = {
+      hand_joker_tiles: game.sub_rule === 'guobiao/huahun' ? [51,52,53,54].map(salasasaTileToMmcr) : game.sub_rule === 'guobiao/four_jokers' ? [salasasaTileToMmcr(59)] : [],
       phase: 'active',
       session_id: game.room_id,
       state: {
@@ -407,6 +430,8 @@ export class SalasasaGameAdapter {
         playerIndex: this.selfSeat,
         currentRound: Number(this.gameInfoValue.current_round ?? 1),
         hepaiLimit: Number(this.gameInfoValue.hepai_limit ?? 8),
+        jokerMultiWait: !!this.gameInfoValue.joker_multi_wait,
+        noJokerBonus: this.gameInfoValue.no_joker_bonus, blackFlowerProgressive: this.gameInfoValue.black_flower_progressive,
         subRule: this.gameInfoValue.sub_rule ?? 'guobiao/standard',
         seatDiscards: this.seatDiscards.map((list) => [...list]),
         seatCombinations,
@@ -417,13 +442,16 @@ export class SalasasaGameAdapter {
   }
 
   private fromHandPrompt(info: SalasasaAskHandInfo): GameEventPayload {
+    acceptFourJokersSnapshot(info.four_jokers_hints)
     const snapshot = this.ensureSnapshot()
     snapshot.state.remaining_tile_count = info.remain_tiles
     // ask_hand 会同步给四家，但只有当前座位能得到操作按钮。
     const ownActions = info.player_index === this.selfSeat ? info.action_list : []
+    const forbidden = info.forbidden_cut_tiles ?? []
     const viewer: ViewerSnapshot = {
       seat_index: snapshot.viewer.seat_index,
       pending: ownActions.length ? 'decision' : 'none',
+      forbidden_discard_tiles: forbidden.map(salasasaTileToMmcr),
       decision_timer_ms: ownActions.length
         ? this.decisionTimerMs(info.remaining_time, false, info.step_remaining, info.remaining_time_ms, info.step_remaining_ms)
         : null,
@@ -706,6 +734,7 @@ export class SalasasaGameAdapter {
         : undefined,
       use_drawn_tile: info.cut_class ?? info.is_mo_gang ?? info.is_mo_buhua ?? false,
       ui64_value: ui64Value,
+      ...(info.combination_target === "G51" ? { physical_tiles: [51,52,53,54].map(salasasaTileToMmcr), concealed_face_down: [false,false,false,false] } : {}),
       silent: Boolean(info.silent),
     })
   }
@@ -715,7 +744,9 @@ export class SalasasaGameAdapter {
     for (const tile of this.selfHandRaw.filter((value) => value > 0 && value < 50)) {
       counts.set(tile, (counts.get(tile) ?? 0) + 1)
     }
-    return [...counts.entries()].filter(([, count]) => count >= 4).map(([tile]) => tile)
+    const result = [...counts.entries()].filter(([, count]) => count >= 4).map(([tile]) => tile)
+    if (this.gameInfoValue?.sub_rule === "guobiao/huahun" && [51,52,53,54].every(t=>this.selfHandRaw.includes(t))) result.push(51)
+    return result
   }
 
   private addedKongCandidates(): number[] {
@@ -727,7 +758,7 @@ export class SalasasaGameAdapter {
   }
 
   private flowerCandidates(): number[] {
-    return this.selfHandRaw.filter((tile) => tile >= 51 && tile <= 58)
+    return this.selfHandRaw.filter((tile) => tile >= (this.gameInfoValue?.sub_rule === "guobiao/huahun" ? 55 : 51) && tile <= 58)
   }
 
   private removeSelfTile(tile: number, count = 1): void {
@@ -763,7 +794,8 @@ export class SalasasaGameAdapter {
           break
         case 'angang': {
           const tile = Number(info.combination_target?.slice(1))
-          this.removeSelfTile(tile, 4)
+          if (this.gameInfoValue?.sub_rule === "guobiao/huahun" && tile === 51) [51,52,53,54].forEach(t=>this.removeSelfTile(t))
+          else this.removeSelfTile(tile, 4)
           if (info.combination_target) this.selfMeldTargets.push(info.combination_target)
           break
         }
@@ -792,6 +824,14 @@ export class SalasasaGameAdapter {
         default: break
       }
     }
+  }
+
+  private withWinningTile(info: SalasasaResultInfo, fallback?: number | null): SalasasaResultInfo {
+    // The server's complete reveal always ends with the winning tile for both
+    // ron and tsumo. A newly joined/reconnected observer may have missed the
+    // source discard, or still remember one from the preceding snapshot.
+    const tile = info.hepai_tile || info.hepai_player_hand?.at(-1) || fallback
+    return tile != null && tile > 0 ? { ...info, hepai_tile: tile } : info
   }
 
   private fromResult(info: SalasasaResultInfo, isRobKong = false): GameEventPayload {
@@ -858,6 +898,9 @@ export class SalasasaGameAdapter {
     const kind = String(payload.kind ?? '')
     const stageCounter = Number(payload.stage_counter ?? this.snapshotValue?.state.stage_counter ?? 0)
     if (kind === 'discard_tile') {
+      const tile = mmcrTileToSalasasa(Number(payload.tile))
+      if (this.gameInfoValue?.sub_rule === 'guobiao/huahun' && [51,52,53,54].includes(tile)
+        && (!payload.use_drawn_tile || (this.snapshotValue?.viewer.forbidden_discard_tiles ?? []).includes(Number(payload.tile)))) return null
       return {
         type: 'gamestate/GB/cut_tile',
         cutClass: Boolean(payload.use_drawn_tile),
@@ -900,6 +943,7 @@ export class SalasasaGameAdapter {
       type: 'gamestate/GB/send_action',
       gamestate_id: this.gamestateId,
       action: 'ready',
+      settlement_id: this.settlement.current?.result_id || undefined,
       targetTile: 0,
       chiComboIndex: 0,
       action_tick: this.snapshotValue?.state.stage_counter ?? 0,

@@ -1,8 +1,23 @@
-export function isGuangdongMilRecord(detail) {
-  return (detail?.sub_rule || detail?.record?.game_title?.sub_rule) === 'guangdong/mil2023'
+export function isGuangdongDoublesRecord(detail) {
+  return (detail?.record?.game_title?.sub_rule ?? detail?.sub_rule) === 'guangdong/mil2023-doubles'
 }
 
-/** Metadata is explanatory. Scores are applied only by hu/kong_score/refund_kongs. */
+export function isGuangdongMilRecord(detail) {
+  return ['guangdong/mil2023', 'guangdong/mil2023-doubles'].includes(detail?.sub_rule || detail?.record?.game_title?.sub_rule)
+}
+
+export function isGuangdongStandardRecord(detail) {
+  return (detail?.sub_rule || detail?.record?.game_title?.sub_rule) === 'guangdong/standard'
+}
+
+export function usesGuangdongLedger(detail) {
+  return isGuangdongMilRecord(detail) || isGuangdongStandardRecord(detail)
+}
+
+export function guangdongScoreChanges(tick) {
+  return tick?.[0] === 'guangdong' && ['kong_score', 'refund_kongs', 'penalty'].includes(tick[1]) ? tick[2] : null
+}
+
 export function guangdongInfoAt(round, node) {
   const info = { ghost_discard_counts: [0, 0, 0, 0], horses: null, result: null, tips: {}, kongs: [] }
   for (const tick of (round?.action_ticks || []).slice(0, node)) {
@@ -20,7 +35,7 @@ export function guangdongInfoAt(round, node) {
 export function parseGuangdongFan(value) {
   const fields = String(value || '').split('|')
   if (fields.length !== 4 || fields[0] !== 'GD') return null
-  return { id: fields[1], name: fields[3], value: /^[×x]/.test(fields[2]) ? fields[2] : `${fields[2]}番` }
+  return { id: fields[1], name: fields[3], value: fields[1] === 'chicken' ? '' : /^[×x]/.test(fields[2]) ? fields[2] : `${fields[2]}番` }
 }
 
 export function guangdongTileName(tile) {

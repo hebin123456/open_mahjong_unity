@@ -3,9 +3,96 @@
 using System.Collections.Generic;
 using Newtonsoft.Json;
 
+[System.Serializable]
+public sealed class RegionalTurnInfo {
+    public float transfer_seconds;
+    public bool self_has_draw_slot;
+    public bool opening_action_taken;
+    public int[][] dealings, buried, revealed, first_waits_by_player, kong_reveals;
+    public int[] transfer, passed, sent_kong, natural_draws, first_waits, declared_ready;
+    public int[] ready_discards, passed_fan_by_player;
+    public Dictionary<int, int[]> ready_hands;
+    public int[][] passed_by_player;
+    public bool[] after_kong;
+    public bool discard_after_kong;
+    public string phase;
+    public int? payer, claim_tile, dealer;
+}
+
+[System.Serializable]
+public sealed class FourJokersHintSnapshot {
+    public string sub_rule = "guobiao/four_jokers";
+    public int[] hand, waits;
+    public string[] melds;
+    public Dictionary<int, int[]> discard_waits;
+}
+
+public class WashizuHandLayout {
+    public int round_index;
+    public int revision;
+    public int[] tiles;
+    public int[] keys;
+    public int drawn_key;
+    public bool draw_pinned;
+}
+
+public class DuplicateMatchInfo {
+    public bool? sync_mode;
+    public string waiting_for;
+    public int? comparison_remaining_ms;
+    public int current_board;
+    public int table_completed_boards;
+    public string id;
+    public string status;
+    public string table;
+    public bool waiting;
+    public string scoring;
+    public int planned_boards;
+    public int completed_boards;
+    public int[] scores;
+    public int[] small_scores;
+    public int[] imp_scores;
+    public string[] waiting_tables;
+    public List<DuplicateBoardResult> boards;
+}
+public class DuplicateTableResult { public int[] delta; }
+public class DuplicateBoardResult {
+    public Dictionary<string, DuplicateTableResult> tables;
+    public int number;
+    public int[] raw_difference;
+    public int[] scores;
+    public int[] small_scores;
+    public int[] imp_scores;
+}
+
+public class SichuanDuplicateLobbyInfo {
+    public int version;
+    public int[] waiting;
+    public bool can_edit;
+}
+
 public class RoomInfo {
+    public bool real_time;
+    public int tactical_grace_seconds = 5;
+    public string wall_source;
+    public SichuanDuplicateLobbyInfo duplicate_lobby;
+    public bool unlimited_rounds;
+    public string duplicate_match_id;
+    public string duplicate_table;
+    public string duplicate_peer_room_id;
+    public string duplicate_status;
+    public string duplicate_scoring;
+    public bool? duplicate_sync_mode;
+    public int[] team_by_seat;
+    public int[] team_role_by_seat;
+    public int roster_revision;
     public bool? use_flowers; // 旧消息缺省含花，蓝十始终无花
+    public bool joker_multi_wait;
+    public string no_joker_bonus = "add8";
+    public bool black_flower_progressive = true;
     public bool tian_di_ren_he;
+    public bool jinluo_mode;
+    public string jinluo_weather = "dragon_pairs";
     public bool is_duplicate;
     public int duplicate_round_count;
     public string duplicate_wall_type;
@@ -27,6 +114,7 @@ public class RoomInfo {
     public bool tips;
     public bool count_tips;
     public bool pointer_tips = true;
+    public bool dora_tips = true;
     public string host_name;
     public int host_user_id; // 空赛事房可为 0（无房主）；服务端勿再发 null
     public string room_name;
@@ -40,6 +128,7 @@ public class RoomInfo {
     public bool open_cuohe; // 是否开启错和
     public int cuohe_type; // 国标/台湾错和形式，由房间列表返回
     public bool show_moqie_hint; // 手摸切灰显（河牌摸切灰、手切正常）
+    public bool hide_moqie; // 川麻血战复式：不区分手摸切，所有出牌按手切处理
     public bool tactical_call; // 战术鸣牌（国标/青雀）
     public bool claim_protection; // 鸣牌保护（国标/青雀）
     public bool? red_dora;  // 立直麻将专属：是否启用赤宝牌
@@ -63,6 +152,7 @@ public class RoomInfo {
     public bool small_hu_self_draw_only;
     public string score_cap_type = "none";
     public int score_cap_value;
+    public int? exchange_round_count;
     public bool wall_wan;
     public bool wall_tong;
     public bool wall_suo;
@@ -81,6 +171,7 @@ public class ChangshaRuleSettings {
     public int[] open_kong_wall_positions;
     public int? open_kong_player;
     public int[] open_kong_tiles;
+    public int? exchange_round_count;
 
     public static ChangshaRuleSettings FromGameInfo(GameInfo info) {
         return info?.detailed_config == null ? new ChangshaRuleSettings()
@@ -89,12 +180,16 @@ public class ChangshaRuleSettings {
 }
 
 public class EventListEntry {
+    public string team_icon_url;
     public string event_id;
     public string name;
     public string status;
     public string role;
     public string kind;
     public string description;
+    public string created_at, planned_start_at, planned_end_at;
+    public int? member_count;
+    public bool is_registered;
     public EventEntrySummary entry_summary;
 }
 
@@ -145,7 +240,9 @@ public class EventReadyPlayer {
 }
 
 public class EventDetailInfo {
+    public string team_icon_url;
     public string event_id;
+    public int created_by;
     public string name;
     public string description;
     public string status;
@@ -163,7 +260,9 @@ public class EventDetailInfo {
     public EventAnnouncementInfo[] announcements;
 }
 
-public class GameEndInfo { // 显示游戏结束结果
+public class GameEndInfo {
+    public SichuanMatchSettlementInfo sichuan_match; // 显示游戏结束结果
+    public DuplicateMatchInfo duplicate_match;
     public bool is_duplicate;
     public int duplicate_round_count;
     public string duplicate_wall_type;
@@ -176,22 +275,48 @@ public class GameEndInfo { // 显示游戏结束结果
 }
 
 public class ShowResultInfo {
+    public bool sichuan_grouped_endgame;
+    public SichuanBoardSettlementInfo sichuan_settlement;
+    public SingaporeInfo singapore_info;
+    public WuhanInfo wuhan_info;
+    public WuhanHints wuhan_hints;
     public HangzhouInfo hangzhou_info;
     public string hangzhou_win_source;
     public Newtonsoft.Json.Linq.JObject hangzhou_fan_details;
     public HongzhongInfo hongzhong_info;
+    public GuangdongTips guangdong_tips;
+    public bool? guangdong_chicken;
     public GuangdongResult guangdong_result;
+    public ShenyangInfo shenyang;
     public ChangchunInfo changchun;
     public Dictionary<int, int[]> revealed_hands;
     public GuizhouInfo guizhou_info;
     public YixingInfo yixing_info;
+    public MalaysiaInfo malaysia_info;
+    public MalaysiaHints malaysia_hints;
+    public NanjingInfo nanjing_info;
+    public FuzhouInfo fuzhou_info;
+    public FuzhouHints fuzhou_hints;
+    public NanjingHints nanjing_hints;
     public WenzhouInfo wenzhou_info;
+    public NanchangInfo nanchang_info;
+    public ShangraoInfo shangrao_info;
+    public BeijingInfo beijing_info;
+    public DuocaiInfo duocai_info;
     public Dictionary<int,int> guizhou_round_changes;
     public Dictionary<int,int[]> guizhou_end_hands;
     public Dictionary<int,int[]> wenzhou_end_hands;
+    public Dictionary<int,int[]> nanchang_end_hands;
+    public Dictionary<int,int[]> shangrao_end_hands;
+    public Dictionary<int,int[]> beijing_end_hands;
+    public ShowResultInfo[] beijing_settlements;
+    public Dictionary<int,int[]> duocai_end_hands;
     public GuizhouFan[] guizhou_fan_details;
     public YixingScoreInfo yixing_fan_details;
     public Dictionary<int,int> yixing_round_changes;
+    public Dictionary<int,int> nanjing_round_changes;
+    public FilipinoInfo filipino_info;
+    public VietnameseInfo vietnamese_info;
     public HongKongInfo hongkong_info;
     public string hongkong_flower_win;
     public Dictionary<int,int> hongkong_round_changes;
@@ -201,7 +326,7 @@ public class ShowResultInfo {
     public Dictionary<int, int> blood_round_changes; // 显示结算结果
     public int hepai_player_index; // 和牌玩家索引
     public Dictionary<int, int> player_to_score; // 所有玩家分数
-    public int hu_score; // 和牌分数
+    public double hu_score; // 和牌分数
     public string[] hu_fan; // 和牌番种
     public string hu_class; // 和牌类别
     public int[] hepai_player_hand; // 和牌玩家手牌
@@ -239,6 +364,10 @@ public class ShowResultInfo {
     // 浪涌麻将：和牌基础点乘倍数后的收分（不含本场/供托）；倍数已含浪潮 +1
     public int? langyong_multiplier;
     public int? langyong_scored_points;
+    // 立直责任支付说明：大明杠岭上包付时为责任者座位及原因。
+    public int? pao_liable_player_index;
+    public string pao_type;
+    public int[] kansai_chips;
     // 四川麻将：定缺完成广播携带的各家定缺花色 {player_index: suit(1万/2饼/3条)}
     public Dictionary<int, int> player_to_dingque;
     // 四川麻将·血战到底：本盘是否继续（多家和牌逐次结算）、本次和牌玩家、是否自摸
@@ -285,15 +414,61 @@ public class ShowShuheWeiInfo { // 数和尾结算信息
     public string next_status;
 }
 
+
+public sealed class SbrExchangeWindow {
+    public int tile;
+    public bool draw, kong, robbing, last, heaven, earth;
+}
+
+public class XueliuExchangeInfo {
+    public int[] outgoing_tiles;
+    public int[] dice;
+    public bool cards_face_down;
+    public int direction;
+    public int stage;
+    public int[] active_players;
+    public bool selection_done;
+    public int teammate_suit;
+    public int outgoing_suit;
+    public bool animating;
+    public float animation_seconds;
+}
+
 public class AskHandActionGBInfo {
+    public SbrExchangeWindow sbr_window;
+    public DuocaiChoice[] duocai_choices;
+    public int[] riichi_cut_tiles;
+    public bool? opening_buhua_complete;
+    public Dictionary<string,int[]> fuzhou_declaration_candidates;
+    public FourJokersHintSnapshot four_jokers_hints;
+    public WuhanInfo wuhan_info;
+    public WuhanHints wuhan_hints;
+    public bool? lajihe_passed_win;
+    public XueliuExchangeInfo xueliu_exchange;
     public HangzhouInfo hangzhou_info;
+    public JiujiangInfo jiujiang_info;
+    public SingaporeInfo singapore_info;
+    public JiujiangHints jiujiang_hints;
+    public SingaporeHints singapore_hints;
+    public Newtonsoft.Json.Linq.JObject exchange_six_info;
     public HongzhongHints hongzhong_hints;
     public GuangdongTips guangdong_tips;
+    public ShenyangInfo shenyang;
     public ChangchunInfo changchun;
     public Dictionary<string, int[]> kong_candidates; // 询问手牌操作
     public GuizhouInfo guizhou_info;
     public YixingInfo yixing_info;
+    public MalaysiaInfo malaysia_info;
+    public MalaysiaHints malaysia_hints;
+    public NanjingInfo nanjing_info;
+    public FuzhouInfo fuzhou_info;
+    public FuzhouHints fuzhou_hints;
+    public NanjingHints nanjing_hints;
     public WenzhouInfo wenzhou_info;
+    public NanchangInfo nanchang_info;
+    public ShangraoInfo shangrao_info;
+    public BeijingInfo beijing_info;
+    public DuocaiInfo duocai_info;
     public Dictionary<string,int[]> guizhou_kong_tiles;
     public string[] action_list; // 操作列表
     public int remaining_time; // 剩余局时
@@ -313,7 +488,11 @@ public class AskHandActionGBInfo {
     public string ready_qualification;
 }
 
-public class AskOtherActionGBInfo { // 询问切牌后操作
+public class AskOtherActionGBInfo {
+    public SbrExchangeWindow sbr_window;
+    public GuangdongTips guangdong_tips;
+    public DuocaiChoice[] duocai_choices;
+    public Dictionary<string,int[]> fuzhou_declaration_candidates; // 询问切牌后操作
     public string[] action_list; // 操作列表
     public int remaining_time; // 剩余局时
     public int? step_remaining; // 重连补发的剩余步时；缺省则叠房间完整步时
@@ -325,18 +504,44 @@ public class AskOtherActionGBInfo { // 询问切牌后操作
     public System.Collections.Generic.Dictionary<string, int[][]> chi_candidates;
     // 战术鸣牌：True 时表示申请阶段对更高优先级行为的再次询问；倒计时仍用 remaining_time
     public bool? is_tactical_recheck;
+    public Newtonsoft.Json.Linq.JObject exchange_six_info;
+    // 川麻复式：real_time 为独立短等待，waiting_draw 为已结束但仍可鸣牌；缺省保持原计时。
+    public string claim_wait_mode;
+    public double? claim_seconds_remaining;
     public int? player_index; // 询问/关闭通知对应的座位
 }
 
 public class DoActionInfo {
+    public int? duocai_meld_index,duocai_wall_position;
+    public int? shangrao_burnt_tile;
+    public Dictionary<int, WashizuHandLayout> washizu_layouts;
+    public MalaysiaInfo malaysia_info;
+    public MalaysiaHints malaysia_hints;
+    public int? malaysia_meld_index, malaysia_redeemed_tile;
+    public WuhanInfo wuhan_info;
+    public WuhanHints wuhan_hints;
+    public int? draw_from_seat;
+    public Dictionary<int, int[]> washizu_hands; // public projection: glass IDs and zero for opaque copies
+    public bool? lajihe_passed_win;
     public HangzhouInfo hangzhou_info;
+    public JiujiangInfo jiujiang_info;
+    public SingaporeInfo singapore_info;
+    public JiujiangHints jiujiang_hints;
+    public SingaporeHints singapore_hints;
+    public Newtonsoft.Json.Linq.JObject exchange_six_info;
     public HongzhongHints hongzhong_hints; // 执行操作
     public WenzhouInfo wenzhou_info;
+    public NanchangInfo nanchang_info;
+    public ShangraoInfo shangrao_info;
+    public BeijingInfo beijing_info;
+    public DuocaiInfo duocai_info;
     public GuangdongPublicState guangdong_state;
     public GuangdongTips guangdong_tips;
+    public ShenyangInfo shenyang;
     public ChangchunInfo changchun;
     public string[] action_list;
     public int[] duplicate_remaining_tiles; // 非复式省略；0 表示该家牌山已摸完
+    public int[] sichuan_wall_masks; // 四面 3D 牌墙占位；原始东南西北，低 14 位，不含牌面
     public int action_player;
     public int action_tick;
     public int? cut_from_player;      // 鸣牌（吃/碰/明杠）必填：被认走的打牌者座位索引；切牌等其它动作可空
@@ -350,6 +555,8 @@ public class DoActionInfo {
     public bool? is_timeout_action; // 服务端等待超时后代为执行的切牌
     public int? deal_tile;          // 可空类型
     public bool transfer_face_down; // 自由模式暗面转移；未知牌值为 0，旧服务端默认为明面。
+    public int[] transfer_slots;
+    public bool free_face_down;
     public int[] deal_tiles;
     public int? buhua_tile;         // 可空类型
     public string combination_target; // 可空类型
@@ -373,6 +580,13 @@ public class DoActionInfo {
 }
 
 public class PlayerInfo {
+    public DuocaiMeld[] duocai_melds;
+    public int[] duocai_hand_backs;
+    public int[][] duocai_meld_backs;
+    public int duocai_riichi;
+    public bool? has_draw_slot;
+    public int? team_id;
+    public string team_role;
     public int[] known_concealed_discards; // 房间信息中单个玩家信息
     public string username;             // 玩家名
     public int user_id;                  // 玩家uid
@@ -399,10 +613,12 @@ public class PlayerInfo {
     public string[] tag_list;           // 标签列表
     public string[] initial_hu_types;   // 长沙麻将起手胡类型
     public bool[] discard_riichi_flags; // 立直规则：与 discard_tiles 同序的横置标记，重连/牌谱重建时还原横置弃牌
+    public bool[] discard_moqie_flags; // 与 discard_tiles 同序的摸切标记，重连时还原河牌摸切灰显
     public bool? riichi_accepted;        // 宣言牌响应结束且已付供托，重连时据此还原立直棒
     public int dingque_suit;            // 四川麻将：定缺花色（1万/2饼/3条，0=未定缺），重连/初始同步
     public int? hu_order;
     public int? blood_hu_tile;
+    public int? blood_hu_source;
     public bool? blood_hu_zimo;
     public bool? blood_hu_multi;
     public bool? is_hu;                 // 四川麻将·血战到底：该玩家本盘是否已和牌退场
@@ -410,32 +626,84 @@ public class PlayerInfo {
     public int? win_count;
     public bool? post_hu_lock;          // 血流：和后仅允许摸切
     public int[] xueliu_throw_tiles;    // 血流：开局甩掉的三张
+    public int[] sbr_received_tiles;
+}
+
+public class WashizuDoublesInfo {
+    public int[] team_by_player_index;
+    public string[] team_role_by_player_index;
+    public Dictionary<int, int> captain_scores;
 }
 
 public class GameInfo {
+    public RegionalTurnInfo regional_turn;
+    public NewChineseInfo new_chinese;
+    public SanhuaInfo sanhua;
+    public bool real_time;
+    public int tactical_grace_seconds = 5;
+    public bool unlimited_rounds;
+    public UnlimitedRoundInfo unlimited_info;
+    public WashizuDoublesInfo washizu_doubles;
+    public FourJokersHintSnapshot four_jokers_hints;
+    public Dictionary<int, WashizuHandLayout> washizu_layouts;
+    public WuhanInfo wuhan_info;
+    public WuhanHints wuhan_hints;
+    public DuplicateMatchInfo duplicate_match;
+    public Dictionary<int, int[]> washizu_hands; // public projection: glass IDs and zero for opaque copies
+    public bool? lajihe_passed_win;
+    public SichuanTeamsInfo sichuan_teams;
     public HangzhouInfo hangzhou_info;
     public HongzhongInfo hongzhong_info;
+    public JiujiangInfo jiujiang_info;
+    public SingaporeInfo singapore_info;
+    public JiujiangHints jiujiang_hints;
+    public SingaporeHints singapore_hints;
+    public Newtonsoft.Json.Linq.JObject exchange_six_info;
     public HongzhongHints hongzhong_hints; // 游戏开始时传递房间信息
     public GuangdongPublicState guangdong_state;
     public GuangdongTips guangdong_tips;
+    public ShenyangInfo shenyang;
     public ChangchunInfo changchun;
     public GuizhouInfo guizhou_info;
     public YixingInfo yixing_info;
+    public MalaysiaInfo malaysia_info;
+    public MalaysiaHints malaysia_hints;
+    public NanjingInfo nanjing_info;
+    public FuzhouInfo fuzhou_info;
+    public FuzhouHints fuzhou_hints;
+    public NanjingHints nanjing_hints;
     public WenzhouInfo wenzhou_info;
+    public NanchangInfo nanchang_info;
+    public ShangraoInfo shangrao_info;
+    public BeijingInfo beijing_info;
+    public DuocaiInfo duocai_info;
+    public FilipinoInfo filipino_info;
+    public VietnameseInfo vietnamese_info;
     public HongKongInfo hongkong_info;
     public Dictionary<string,HongKongWait[]> hongkong_waits;
     public Dictionary<string,WenzhouWait[]> wenzhou_waits;
+    public Dictionary<string,NanchangWait[]> nanchang_hints;
+    public ShangraoHints shangrao_hints;
+    public BeijingHints beijing_hints;
+    public DuocaiHints duocai_hints;
     public bool? use_flowers;
+    public bool joker_multi_wait;
+    public string no_joker_bonus = "add8";
+    public bool black_flower_progressive = true;
     public bool tian_di_ren_he;
+    public bool jinluo_mode;
+    public string jinluo_weather = "dragon_pairs";
     public bool is_duplicate;
     public int duplicate_round_count;
     public string duplicate_wall_type;
     public int[] duplicate_remaining_tiles; // 开局/重连的个人牌山余牌，按原始座位 0..3 排列
+    public int[] sichuan_wall_masks;
     public int room_id;                 // 房间ID
     public string gamestate_id;         // 游戏状态ID（用于发送游戏操作请求）
     public bool tips;                   // 是否提示
     public bool count_tips;
     public bool pointer_tips = true;
+    public bool dora_tips = true;
     public int current_player_index;    // 当前玩家索引
     public int action_tick;             // 操作帧
     public int max_round;               // 最大局数
@@ -445,12 +713,15 @@ public class GameInfo {
     public int current_round;           // 当前轮数
     public int step_time;               // 步时
     public int round_time;              // 局时
+    public string match_queue_type;     // 当前牌桌的匹配队列；旧数据允许缺省
+    public string match_tier;
     public string room_type;            // 房间类型（custom/match等）
     public string room_rule;            // 房间规则（guobiao/qingque等）
     public string sub_rule;             // 子规则（如 guobiao/standard、guobiao/xiaolin），用于番表显示
     public int? hepai_limit;           // 起和番限制
     public bool open_cuohe;             // 是否开启错和
     public bool show_moqie_hint;        // 手摸切灰显
+    public bool hide_moqie;             // 川麻血战复式：不区分手摸切
     public bool tactical_call;          // 战术鸣牌（国标/青雀）
     public bool claim_protection;       // 鸣牌保护（国标/青雀）
     public bool isPlayerSetRandomSeed;  // 是否设置随机种子
@@ -470,6 +741,8 @@ public class GameInfo {
     public ShowResultInfo blood_battle_result;
     public bool? blood_battle;          // 四川麻将：是否开启血战到底
     public Dictionary<string, object> xueliu_rule_profile;
+    public int sbr_exchange_direction;
+    public float? exchange_receipt_seconds;
     public int? open_kong_replacement_count;
     public bool? initial_hu_si_xi;
     public bool? initial_hu_ban_ban_hu;
@@ -491,6 +764,7 @@ public class SwitchSeatInfo { // 换位信息
 public class RefreshPlayerTagListInfo { // 刷新玩家标签列表信息
     public Dictionary<int, string[]> player_to_tag_list; // 玩家索引到标签列表的映射 {player_index: tag_list}
     // 宣告只播放语音；成立时同步立直棒和绝对分数。
+    public GuangdongTips guangdong_tips;
     public int? riichi_declared_player_index;
     public int? riichi_accepted_player_index;
     public Dictionary<int, int> player_to_score;
@@ -501,17 +775,30 @@ public class ReadyStatusInfo {
     public HangzhouInfo hangzhou_info; // 准备状态信息
     public GuizhouInfo guizhou_info;
     public YixingInfo yixing_info;
+    public MalaysiaInfo malaysia_info;
+    public MalaysiaHints malaysia_hints;
+    public NanjingInfo nanjing_info;
+    public FuzhouInfo fuzhou_info;
+    public FuzhouHints fuzhou_hints;
+    public NanjingHints nanjing_hints;
     public WenzhouInfo wenzhou_info;
+    public NanchangInfo nanchang_info;
+    public ShangraoInfo shangrao_info;
+    public BeijingInfo beijing_info;
+    public DuocaiInfo duocai_info;
     public int action_tick;
+    public FilipinoInfo filipino_info;
+    public VietnameseInfo vietnamese_info;
     public HongKongInfo hongkong_info;
     public bool can_cut_pull;
     public Dictionary<int, bool> player_to_ready; // 玩家索引到准备状态的映射 {player_index: ready}
 }
 public class PlayerRecordInfo { // 玩家对局记录信息
+    public string table_id;            // 复式比赛中的开室或闭室
     public int user_id;                 // 用户ID
     public string username;            // 用户名
-    public int score;                   // 玩家分数
-    public int rank;                    // 排名（1-4）
+    public int? score;                  // 旧牌谱可能没有结算分数
+    public int? rank;                   // 旧牌谱可能没有名次
     public int? original_player_index;  // 开局原始风位 0东1南2西3北
     public int? title_used;             // 使用的称号ID（可为空）
     public int? character_used;        // 使用的角色ID（可为空）
@@ -520,25 +807,32 @@ public class PlayerRecordInfo { // 玩家对局记录信息
     public int? voice_used;            // 使用的音色ID（可为空）
 }
 
-public class RecordInfo { // 游戏记录元数据（按游戏分组，包含4个玩家，不含完整牌谱）
+public class RecordInfo {
+    [Newtonsoft.Json.JsonIgnore] public Newtonsoft.Json.Linq.JObject metadata;
+    public Newtonsoft.Json.Linq.JObject match_summary;
     public string game_id;              // 对局ID（base62字符串）
     public string rule;                 // 规则类型（GB/JP）
     public string sub_rule;             // 子规则（如 guobiao/standard、guobiao/xiaolin、qingque/standard）
     public string match_type;           // 局数类型（如 1/4、2/4、4/4_rank），用于区分全庄战、半庄战、天梯等
     public string match_queue_type;     // 排位队列（如 beginner_quanzhuang），可选
     public string created_at;           // 创建时间
-    public PlayerRecordInfo[] players;  // 该游戏的4个玩家信息（按排名排序）
+    public PlayerRecordInfo[] players;  // 对局玩家信息
     public bool is_favorite;            // 当前用户是否收藏
+    public string note;                 // 当前用户的牌谱备注
 }
 
 public class RecordDetail { // 完整的游戏牌谱记录（按ID查询时返回）
+    public Newtonsoft.Json.Linq.JObject local_table_metadata;
+    public string selected_table_id;
+    public Newtonsoft.Json.Linq.JObject legacy_cursor_map;
+    public string wall_source;
     public bool is_duplicate;
     public string duplicate_key;
     public string game_id;              // 对局ID（base62字符串）
     public bool cloud_saved;            // 服务端确认已保存云端；旧牌谱缺少字段时默认 false
     public string rule;                 // 规则类型（GB/JP）
     public string sub_rule;             // 子规则（如 guobiao/standard、guobiao/xiaolin、qingque/standard）
-    public Dictionary<string, object> record; // 完整的牌谱记录
+    public Newtonsoft.Json.Linq.JObject record; // 完整的比赛牌谱
     public string created_at;           // 创建时间
     public PlayerRecordInfo[] players;  // 该游戏的4个玩家信息（按排名排序）
     public string match_type;           // 局数类型（本地牌谱用）
@@ -548,6 +842,7 @@ public class RecordDetail { // 完整的游戏牌谱记录（按ID查询时返�
 public static class DuplicateWallDisplay {
     public static string TypeName(string wallType) {
         switch (wallType) {
+            case "training": return "训练牌山";
             case "manual": return "手动牌山";
             case "seed": return "复现牌山";
             case "key": return "密钥牌山";
@@ -667,16 +962,22 @@ public class LoginInfo { // 登录信息
 public class MessageInfo { // 消息信息
     public string title;    // 消息标题
     public string content;  // 消息内容
+    public int required_release_version; // 旧服务器未提供时为 0
+    public int required_base_version;
 }
 
 public class ServerStatsInfo { // 服务器统计信息
     public int online_players;  // 在线人数
     public int waiting_rooms;   // 等待房间数（自定义房间）
+    public int venue_waiting_rooms = -1; // 旧服务器未提供时显示未知
     public int playing_rooms;   // 进行房间数（自定义房间）
     public int match_playing_games;  // 进行中的排位匹配对局数
 }
 
 public class SpectatorInfo { // 观战信息
+    public string match_id;
+    public string table_id;
+    [Newtonsoft.Json.JsonIgnore] public SpectatorInfo[] paired_tables;
     public string rule;         // 规则类型（guobiao/qingque）
     public string sub_rule;     // 子规则类型（guobiao/standard等）
     public string player1_name; // 玩家1 用户名
@@ -685,6 +986,12 @@ public class SpectatorInfo { // 观战信息
     public string player4_name; // 玩家4 用户名
     public string gamestate_id; // 游戏状态ID
     public string event_id;
+    public string room_type;
+    public string match_queue_type;
+    public string match_tier;
+    public int[] team_by_player_index;
+    public int? current_round;  // 圈内局号，连庄不递增
+    public int? total_rounds;   // 计划总副数；0 表示不限局数，null 表示未知
 }
 
 public class FriendInfo { // 好友 / 关注信息
@@ -725,12 +1032,13 @@ public class StickerInfo {
     public string sticker;
 }
 
-public class VoteInfo { // 房间对局投票暂停/结束状态同步
+public class VoteInfo {
+    public string exchange_vote_id; // 换六张和掉或提前看鸟
     public string phase;            // idle/voting/pause_pending/paused/resume_countdown/end_countdown
     public string vote_type;        // "pause" / "end"
-    public int agree;               // 同意人数（仅真人）
+    public int agree;               // 换六张专属投票包含机器人
     public int refuse;              // 拒绝人数（仅真人）
-    public int total;               // 真人玩家数
+    public int total;               // 所需票数
     public int countdown;           // 当阶段倒计时初值（秒），客户端本地递减
     public Dictionary<string, string> votes; // {player_index: "agree"/"refuse"/"none"/"bot"}
     public string reason;           // 取消原因等提示
@@ -752,6 +1060,19 @@ public class HongqueCandidateInfo {
     public string[] hand_tiles;
     public int priority;
     public int meld_index;
+    public string[][] groups;
+    public int @base;
+    public int fan_total;
+    public int points;
+    public HongqueFanInfo[] fans;
+    public HongqueKongStepInfo[] kong_steps;
+}
+
+[System.Serializable]
+public class HongqueKongStepInfo {
+    public int meld_index;
+    public string[] hand_tiles;
+    public string[] tiles;
 }
 
 [System.Serializable]
@@ -794,8 +1115,15 @@ public class HongqueFanInfo {
 
 [System.Serializable]
 public class HongqueWinnerResultInfo {
+    public Dictionary<int, int> score_changes;
     public int player;
     public string[] hand;
+    private string winningTile;
+    [JsonIgnore] public bool HasWinningTile { get; private set; }
+    public string winning_tile {
+        get => winningTile;
+        set { winningTile = value; HasWinningTile = true; }
+    }
     public string[][] partition;
     public string[][] groups;
     public int @base;
@@ -807,12 +1135,21 @@ public class HongqueWinnerResultInfo {
 
 [System.Serializable]
 public class HongqueScoreHintInfo {
+    public string status_label;
     public string tile;
     public int @base;
     public int fan_total;
     public int points;
     public HongqueFanInfo[] fans;
     public bool self_draw_only; // 只能自摸和（杠和听牌），客户端据此黄色叠底
+}
+
+[System.Serializable]
+public class HongqueWinHintContext {
+    public string tile;
+    public bool self_draw;
+    public bool before_first_discard;
+    public bool wall_empty;
 }
 
 [System.Serializable]
@@ -838,8 +1175,18 @@ public class HongquePlayerInfo {
 
 [System.Serializable]
 public class HongqueStateInfo {
+    public string sub_rule = "hongque/v1.6";
+    public bool hongque_colourless = true;
+    public int hongque_min_fan;
+    public int hongque_min_points;
+    public string match_queue_type;
+    public string match_tier;
+    public bool pointer_tips = true;
+    public HongqueEventInfo pending_draw;
+    public HongqueEventInfo last_discard;
     public string sync_mode;
     public int room_id;
+    public string room_type;
     public string phase;
     public int round;
     public int max_round;
@@ -861,12 +1208,17 @@ public class HongqueStateInfo {
     public string[] legal_actions;
     public HongqueCandidateInfo[] candidates;
     public HongqueScoreHintInfo win_hint;
+    public HongqueWinHintContext local_win_context;
     public string[] waiting_tiles;
     public HongqueScoreHintInfo[] waiting_hints;
     public HongquePlayerInfo[] players;
 }
 
 public class FreeTableInfo {
+    public FreeTransferTileInfo[] transfer_tiles;
+    public Dictionary<string, int> hand_counts;
+    public Dictionary<string, int[]> river_tokens;
+    public Dictionary<string, int[]> flower_tokens;
     public Dictionary<string, string> votes;
     public int? transfer_tile;
     public bool transfer_face_down;
@@ -879,6 +1231,13 @@ public class FreeTableInfo {
     public int[] revealed_hand;
     public int? last_river_player;
     public int? last_river_tile;
+}
+
+public class FreeTransferTileInfo {
+    public int slot;
+    public int tile;
+    public bool face_down;
+    public int token;
 }
 
 public class RecentPlacement {
@@ -915,10 +1274,69 @@ public class PlayerRecentRecordsResponse {
     public Dictionary<string, Dictionary<string, PlayerRecentCategory>> rules;
 }
 
-public class Response { // 所有后端的返回数据都由Response类接收
+[System.Serializable]
+public sealed class DealerChoiceInfo {
+    public int dealer_index;
+    public string selected;
+    public double available_in_ms, remaining_ms;
+}
+
+[System.Serializable]
+public sealed class SettlementSyncInfo {
+    public DealerChoiceInfo dealer_choice;
+    public string gamestate_id, round_id, result_id, phase;
+    public int sequence, revision;
+    public bool restore;
+    public double? remaining_ms, deadline_ms;
+    public double server_time_ms;
+    public Dictionary<int, bool> player_to_ready;
+}
+
+public class Response {
+    private static readonly Newtonsoft.Json.JsonSerializerSettings LosslessRecordSettings = new Newtonsoft.Json.JsonSerializerSettings {
+        DateParseHandling = Newtonsoft.Json.DateParseHandling.None
+    };
+
+    public static string ReadMessageType(string json) => ReadEnvelopeString(json, "type");
+
+    public static string ReadEnvelopeString(string json, string property) {
+        using (var reader = new Newtonsoft.Json.JsonTextReader(new System.IO.StringReader(json))) {
+            while (reader.Read()) {
+                if (reader.TokenType != Newtonsoft.Json.JsonToken.PropertyName || reader.Depth != 1) continue;
+                bool matches = (string)reader.Value == property;
+                if (!reader.Read()) break;
+                if (matches) return reader.Value as string;
+                reader.Skip();
+            }
+        }
+        return null;
+    }
+
+    public static Response Decode(string json) =>
+        Newtonsoft.Json.JsonConvert.DeserializeObject<Response>(json, LosslessRecordSettings);
+
+    public static Response Decode(string json, string type) => Decode(json);
+
+    public string table_epoch, table_sync_id;
+    public long table_seq;
+    public bool table_needs_baseline;
+    public int table_sync_version;
+    public Newtonsoft.Json.Linq.JObject[] table_events;
+    public LobbyParty party;
+    public LobbyFriendInvite party_invite; // 所有后端的返回数据都由Response类接收
+    public bool? timeout_auto_moqie;
+    public bool? active;
+    public SettlementSyncInfo settlement_sync;
+    public Response[] settlement_restore;
+    public Dictionary<int, WashizuHandLayout> washizu_layouts;
+    public int? hand_order_request_id;
+    public DuplicateMatchInfo duplicate_match_info;
     [Newtonsoft.Json.JsonIgnore]
     public double? received_monotonic; // 本机收件时间，禁止从网络字段赋值
     public string rating_rule, data_request_id;
+    public string invite_request_id;
+    public RoomInviteInfo invite_info;
+    public Newtonsoft.Json.Linq.JObject exchange_six_event;
     // 消息头
     public string type; // 消息类型
     public bool success; // 消息是否成功
@@ -952,11 +1370,25 @@ public class Response { // 所有后端的返回数据都由Response类接收
     public LoginInfo login_info; // 返回登录信息
     public UserSettings user_settings; // 返回用户设置信息
     public string request_id;
+    public bool allow_live;
     public TitleState title_state;
+    public RewardReceipt reward_receipt;
+    public bool reward_retryable;
     public InventoryState inventory_state;
+    public WalletState wallet_state;
+    public ShopOffer[] shop_offers;
+    public WalletEntry[] wallet_entries;
+    public bool commerce_retryable;
+    public int commerce_status;
+    public string order_id;
+    public long total_minor;
     public InventoryItem[] inventory_catalog;
     public InventoryAppearance[] inventory_appearances;
     public bool inventory_retryable;
+    public MailEntry[] mails;
+    public MailEntry mail;
+    public int unread_count;
+    public bool mail_retryable;
     public TitleDefinition[] title_catalog;
     public TitleChange[] title_changes;
     public UserConfig user_config; // 返回用户游戏配置信息
@@ -988,7 +1420,9 @@ public class Response { // 所有后端的返回数据都由Response类接收
     public int[] dora_indicators; // update_dora 顶层字段：初始宝牌指示牌
     public int[] kan_dora_indicators; // update_dora 顶层字段：杠宝牌指示牌
     public LeaderboardEntry[] leaderboard_list; // 国标段位排行榜
+    public int leaderboard_self_position;
     public StickerInfo sticker_info; // 对局表情包广播
+    public UnlimitedRoundInfo unlimited_info;
     public VoteInfo vote_info; // 房间对局投票暂停/结束状态同步
     public HongqueStateInfo hongque_state; // 虹雀开局/重连数据或实时增量
     public FreeTableInfo free_table_info; // 自由模式桌面附加状态
@@ -996,4 +1430,19 @@ public class Response { // 所有后端的返回数据都由Response类接收
     public EventDetailInfo event_detail;
     public EventReadyPlayer[] ready_players;
     public EventRegistrationInfo[] registration_list;
+}
+
+public class UnlimitedRoundPlayer {
+    public int user_id;
+    public string username;
+}
+
+public class UnlimitedRoundInfo {
+    public int revision;
+    public bool enabled;
+    public bool finishing;
+    public int current_round;
+    public List<UnlimitedRoundPlayer> withdrawn_players;
+    public UnlimitedRoundPlayer returned_player;
+    public float countdown;
 }

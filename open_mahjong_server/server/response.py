@@ -12,7 +12,7 @@ def public_room_data(value):
     if isinstance(value, list):
         return [public_room_data(child) for child in value]
     if isinstance(value, dict):
-        result = {key: public_room_data(child) for key, child in value.items() if key != 'duplicate_key'}
+        result = {key: public_room_data(child) for key, child in value.items() if key not in ('duplicate_key', 'duplicate_game_id')}
         if value.get('room_rule'):
             from .gamestate.public.claim_protection import supports_claim_protection, room_claim_protection_enabled
             if supports_claim_protection(value['room_rule']):
@@ -24,6 +24,8 @@ def public_room_data(value):
 
 
 class PlayerInfo(BaseModel):
+    team_role: Optional[str] = None
+    team_id: Optional[int] = None
     user_id: int  # 用户ID
     username: str  # 用户名（用于显示）
     hand_tiles_count: int
@@ -51,11 +53,13 @@ class PlayerInfo(BaseModel):
     tag_list: Optional[List[str]] = None  # 标签列表
     initial_hu_types: Optional[List[str]] = None  # 长沙麻将起手胡类型
     discard_riichi_flags: Optional[List[bool]] = None  # 立直规则：与 discard_tiles 同序的横置标记，重连/牌谱重建时还原横置弃牌
+    discard_moqie_flags: Optional[List[bool]] = None  # 与 discard_tiles 同序的摸切标记，重连时还原河牌摸切灰显
     riichi_accepted: Optional[bool] = None  # 宣言牌响应结束且已付供托，重连时据此还原立直棒
     # 四川麻将（血战到底）专用
     dingque_suit: Optional[int] = None  # 定缺花色：1=万 2=饼 3=条，0/None=未定缺
     hu_order: Optional[int] = None
     blood_hu_tile: Optional[int] = None
+    blood_hu_source: Optional[int] = None
     blood_hu_zimo: Optional[bool] = None
     blood_hu_multi: Optional[bool] = None
     is_hu: Optional[bool] = None  # 血战：本盘是否已和牌退场
@@ -63,25 +67,54 @@ class PlayerInfo(BaseModel):
     win_count: Optional[int] = None
     post_hu_lock: Optional[bool] = None  # 血流：和后仅允许摸切
     xueliu_throw_tiles: Optional[List[int]] = None  # 血流：开局甩掉的三张
+    sbr_received_tiles: Optional[List[int]] = None
 
 class GameInfo(BaseModel):
+    wall_source: Optional[str] = None
+    unlimited_rounds: bool = False
+    unlimited_info: Optional[dict] = None
+    washizu_doubles: Optional[dict] = None
+    washizu_layouts: Optional[Dict[int, dict]] = None
+    wuhan_info: Optional[dict] = None
+    malaysia_info: Optional[dict] = None
+    malaysia_hints: Optional[dict] = None
+    wuhan_hints: Optional[dict] = None
+    duplicate_match: Optional[dict] = None
+    washizu_hands: Optional[Dict[int, List[int]]] = None  # 仅公开透明牌；不透明牌用 0 占位
+    lajihe_passed_win: Optional[bool] = None
+    sichuan_teams: Optional[dict] = None
     hongzhong_info: Optional[dict] = None  # MIL 红中：仅本人或获准视角的实体摸牌槽快照
-    hongzhong_hints: Optional[dict] = None  # 按物理手牌与副露匹配的权威听牌快照
-    hangzhou_info: Optional[dict] = None  # MIL 2025 state; hints scoped to recipient
+    jiujiang_info: Optional[dict] = None
+    singapore_info: Optional[dict] = None
+    singapore_hints: Optional[dict] = None
+    jiujiang_hints: Optional[dict] = None
+    hongzhong_hints: Optional[dict] = None  # 本地计算输入，不包含提示结果
+    hangzhou_info: Optional[dict] = None  # MIL 2025 state; local calculation inputs scoped to recipient
     guangdong_state: Optional[Dict[str, object]] = None  # MIL 广东：公共出鬼/杠账快照
-    guangdong_tips: Optional[Dict[str, object]] = None  # 仅本人或授权视角的权威听牌提示
+    guangdong_tips: Optional[Dict[str, object]] = None  # 仅本人或授权视角的本地计算输入
+    nanchang_info: Optional[dict] = None
+    nanchang_hints: Optional[dict] = None
+    shenyang: Optional[Dict[str, object]] = None
     changchun: Optional[Dict[str, object]] = None  # 长春宝牌严格按接收者资格生成
     use_flowers: Optional[bool] = None  # 国标花牌开关；蓝十改固定关闭
     tian_di_ren_he: bool = False  # 标准国标/三人国标/血战：天地人和各加计 8 番
+    jinluo_mode: bool = False
+    jinluo_weather: str = "dragon_pairs"
+    exchange_six_info: Optional[dict] = None  # 长沙换六张：仅开局/重连/观战恢复持久态
+    joker_multi_wait: bool = False
+    no_joker_bonus: str = "add8"
+    black_flower_progressive: bool = True
     is_duplicate: bool = False
     duplicate_round_count: Optional[int] = None
     duplicate_wall_type: Optional[str] = None
     duplicate_remaining_tiles: Optional[List[int]] = None  # 复式各原始座位 0..3 的个人牌山余张
+    sichuan_wall_masks: Optional[List[int]] = None  # 川麻复式四面实体墙的占位位图；仅公开位置，不含牌面
     room_id: int
     gamestate_id: str  # 游戏状态ID（用于客户端发送游戏操作请求）
     tips: bool
     count_tips: bool = False
     pointer_tips: bool = True
+    dora_tips: bool = True
     current_player_index: int
     action_tick: int
     max_round: int
@@ -94,11 +127,16 @@ class GameInfo(BaseModel):
     round_time: int
     room_type: str
     room_rule: str
+    match_queue_type: Optional[str] = None  # Current table metadata, also used after reconnect.
+    match_tier: Optional[str] = None
     sub_rule: Optional[str] = None  # 子规则（如 guobiao/standard、guobiao/xiaolin），用于番表显示
     hepai_limit: Optional[int] = None  # 起和番限制
     open_cuohe: Optional[bool] = False  # 是否开启错和（默认为False）
     show_moqie_hint: Optional[bool] = False  # 是否显示手摸切灰显（河牌摸切灰、手切正常，默认关）
+    hide_moqie: Optional[bool] = None  # 仅川麻血战复式：不区分手摸切，所有出牌按手切处理
     tactical_call: Optional[bool] = False  # 是否开启战术鸣牌（国标/青雀有效）
+    real_time: Optional[bool] = None  # 仅川麻两种复式子规则
+    tactical_grace_seconds: Optional[int] = None
     claim_protection: Optional[bool] = True  # 实际鸣牌保护状态；含机器人的对局关闭
     isPlayerSetRandomSeed: Optional[bool] = False  # 是否玩家设置了随机种子（默认为False）
     player_entry_order: Optional[List[int]] = None  # shuffle 前对局入场顺序 user_id[4]
@@ -130,6 +168,8 @@ class GameInfo(BaseModel):
     blood_battle_result: Optional[Dict[str, object]] = None
     blood_battle: Optional[bool] = None  # 是否开启血战到底（关=一家和牌即结束本盘）
     xueliu_rule_profile: Optional[Dict[str, object]] = None
+    sbr_exchange_direction: Optional[int] = None
+    exchange_receipt_seconds: Optional[float] = None
 
     # 在 Pydantic Model 中将 hex 字段序列化为十六进制字符串
     @field_serializer('master_seed', when_used='unless-none')
@@ -140,10 +180,25 @@ class GameInfo(BaseModel):
         return str(v)
 
 class Ask_hand_action_info(BaseModel):
-    hongzhong_hints: Optional[dict] = None  # 按物理手牌与副露匹配的权威听牌快照
-    hangzhou_info: Optional[dict] = None  # MIL 2025 state; hints scoped to recipient
+    sbr_window: Optional[dict] = None
+    wuhan_info: Optional[dict] = None
+    malaysia_info: Optional[dict] = None
+    malaysia_hints: Optional[dict] = None
+    wuhan_hints: Optional[dict] = None
+    lajihe_passed_win: Optional[bool] = None
+    xueliu_exchange: Optional[dict] = None  # 两阶段换牌；仅接收视角可见队友换出花色
+    jiujiang_info: Optional[dict] = None
+    singapore_info: Optional[dict] = None
+    singapore_hints: Optional[dict] = None
+    jiujiang_hints: Optional[dict] = None
+    hongzhong_hints: Optional[dict] = None  # 本地计算输入，不包含提示结果
+    hangzhou_info: Optional[dict] = None  # MIL 2025 state; local calculation inputs scoped to recipient
     guangdong_tips: Optional[Dict[str, object]] = None
+    nanchang_info: Optional[dict] = None
+    nanchang_hints: Optional[dict] = None
+    shenyang: Optional[Dict[str, object]] = None
     changchun: Optional[Dict[str, object]] = None
+    exchange_six_info: Optional[dict] = None  # 长沙换六张：当前手牌询问窗口轻量上下文
     kong_candidates: Optional[Dict[str, List[int]]] = None  # 本次权威杠牌目标；省略时沿用客户端通用候选
     remaining_time: int
     # 重连补发时的剩余步时；缺省则客户端叠房间完整步时
@@ -167,6 +222,9 @@ class Ask_hand_action_info(BaseModel):
     ready_qualification: Optional[str] = None
 
 class Ask_other_action_info(BaseModel):
+    sbr_window: Optional[dict] = None
+    guangdong_tips: Optional[Dict[str, object]] = None
+    nanchang_chows: Optional[Dict[str, List[int]]] = None
     remaining_time: int
     # 重连补发时的剩余步时；缺省则客户端叠房间完整步时
     step_remaining: Optional[int] = None
@@ -181,15 +239,36 @@ class Ask_other_action_info(BaseModel):
     chi_candidates: Optional[Dict[str, List[List[int]]]] = None
     # 战术鸣牌（国标/青雀）：当前正处于战术鸣牌打断阶段，仅对当前申请的更高优先级行为再次询问
     is_tactical_recheck: Optional[bool] = None
+    # 川麻复式：独立短时；到期转 waiting_draw，操作权保留至本张弃牌处理完毕。
+    claim_wait_mode: Optional[str] = None
+    claim_seconds_remaining: Optional[float] = None
+    exchange_six_info: Optional[dict] = None  # 长沙换六张：多人询问/鸣牌/换牌窗口轻量上下文
 
 class Do_action_info(BaseModel):
-    hongzhong_hints: Optional[dict] = None  # 按物理手牌与副露匹配的权威听牌快照
+    washizu_layouts: Optional[Dict[int, dict]] = None
+    wuhan_info: Optional[dict] = None
+    malaysia_info: Optional[dict] = None
+    malaysia_hints: Optional[dict] = None
+    wuhan_hints: Optional[dict] = None
+    draw_from_seat: Optional[int] = None
+    washizu_hands: Optional[Dict[int, List[int]]] = None  # 仅公开透明牌；不透明牌用 0 占位
+    lajihe_passed_win: Optional[bool] = None
+    jiujiang_info: Optional[dict] = None
+    singapore_info: Optional[dict] = None
+    singapore_hints: Optional[dict] = None
+    jiujiang_hints: Optional[dict] = None
+    hongzhong_hints: Optional[dict] = None  # 本地计算输入，不包含提示结果
     hangzhou_burn_count: Optional[int] = None
-    hangzhou_info: Optional[dict] = None  # MIL 2025 state; hints scoped to recipient
+    hangzhou_info: Optional[dict] = None  # MIL 2025 state; local calculation inputs scoped to recipient
     guangdong_state: Optional[Dict[str, object]] = None
     guangdong_tips: Optional[Dict[str, object]] = None
+    nanchang_info: Optional[dict] = None
+    nanchang_hints: Optional[dict] = None
+    shenyang: Optional[Dict[str, object]] = None
     changchun: Optional[Dict[str, object]] = None
+    exchange_six_info: Optional[dict] = None  # 长沙换六张：当前手牌询问窗口轻量上下文
     duplicate_remaining_tiles: Optional[List[int]] = None  # 动作生成时的余张快照，按原始座位 0..3
+    sichuan_wall_masks: Optional[List[int]] = None
     # 存储操作列表 包含 切牌 吃 碰 杠 胡 补花 [chi_left,chi_mid,chi_right,peng,gang,angang,hu,buhua,cut,deal_tile] 
     # 暗杠会表现为 [angang,deal_tile] 补花会表现为 [buhua,deal_buhua_tile]（is_mo_buhua 标注摸补/手补）
     action_list: List[str] 
@@ -231,12 +310,25 @@ class Do_action_info(BaseModel):
     ready_qualification: Optional[str] = None
 
 class Show_result_info(BaseModel):
+    nanchang_end_hands: Optional[Dict[int, List[int]]] = None
+    wuhan_info: Optional[dict] = None
+    malaysia_info: Optional[dict] = None
+    malaysia_hints: Optional[dict] = None
+    wuhan_hints: Optional[dict] = None
+    jiujiang_payments: Optional[List[dict]] = None
+    singapore_info: Optional[dict] = None
     hangzhou_win_source: Optional[str] = None
     hangzhou_fan_details: Optional[dict] = None
     hangzhou_round_changes: Optional[Dict[int, int]] = None
-    hangzhou_info: Optional[dict] = None  # MIL 2025 state; hints scoped to recipient
+    hangzhou_info: Optional[dict] = None  # MIL 2025 state; local calculation inputs scoped to recipient
+    guangdong_tips: Optional[dict] = None
+    guangdong_chicken: Optional[bool] = None
     guangdong_result: Optional[Dict[str, object]] = None  # MIL 广东：替代见证、系数、奖马和杠账
+    nanchang_info: Optional[dict] = None
+    nanchang_hints: Optional[dict] = None
+    shenyang: Optional[Dict[str, object]] = None
     changchun: Optional[Dict[str, object]] = None
+    exchange_six_info: Optional[dict] = None  # 长沙换六张：当前手牌询问窗口轻量上下文
     hongzhong_info: Optional[dict] = None  # MIL 红中：扎鸟、计分替代及杠账快照
     revealed_hands: Optional[Dict[int, List[int]]] = None  # 规则要求的终局公开手牌；局中不发送
     blood_battle_step: Optional[str] = None
@@ -245,7 +337,7 @@ class Show_result_info(BaseModel):
     blood_round_changes: Optional[Dict[int, int]] = None
     hepai_player_index: Optional[int] = None  # 和牌玩家索引
     player_to_score: Optional[Dict[int, int]] = None  # 所有玩家分数
-    hu_score: Optional[int] = None  # 和牌分数
+    hu_score: Optional[float] = None  # 规则计分值（青雀为小数番）；实际分变在 score_changes
     hu_fan: Optional[List[str]] = None  # 和牌番种
     hu_class: str  # 和牌类别
     hepai_player_hand: Optional[List[int]] = None  # 和牌玩家手牌
@@ -279,6 +371,10 @@ class Show_result_info(BaseModel):
     # 浪涌麻将：和牌基础点乘倍数后的收分（不含本场/供托）；倍数已含浪潮 +1
     langyong_multiplier: Optional[int] = None
     langyong_scored_points: Optional[int] = None
+    # 立直责任支付说明：大明杠岭上包付时为责任者座位及原因。
+    pao_liable_player_index: Optional[int] = None
+    pao_type: Optional[str] = None
+    kansai_chips: Optional[List[int]] = None
     # 四川麻将（血战到底）专用
     player_to_dingque: Optional[Dict[int, int]] = None  # 定缺完成广播：{player_index: suit(1万/2饼/3条)}
     round_continues: Optional[bool] = None  # 血战：本盘是否继续（True=还有玩家未和且牌墙未空）
@@ -303,6 +399,8 @@ class Show_result_info(BaseModel):
     tenpai_tiles_sichuan: Optional[Dict[int, List[int]]] = None  # 各家听牌张（流局亮牌用）
     liuju_status: Optional[Dict[int, str]] = None  # 流局未和家展示状态 {player_index: "ting"/"no_ting"/"hua_zhu_passive"/"hua_zhu_active"}
     liuju_hands: Optional[Dict[int, List[int]]] = None  # 流局未和家手牌（亮牌+状态面板用）
+    sichuan_grouped_endgame: Optional[bool] = None
+    sichuan_settlement: Optional[dict] = None
     liuju_step: Optional[str] = None  # 流局/终局演出：reveal_hu/settle_hu/chajiao/final（cha_refund 已并入 chajiao）
     liuju_status_final: Optional[bool] = None  # 流局逐家状态面板是否为最后一条（客户端在此条应用最终分数）
     liuju_refund: Optional[bool] = None  # 该查叫面板内含刮风下雨退税（客户端加“退税”标签并多停 0.5s）
@@ -328,11 +426,26 @@ class Show_shuhewei_info(BaseModel):
     next_status: Optional[str] = None  # "round_continue" | "round_end_by_ready" | "match_end"
 
 class Player_final_data(BaseModel):
+    team_role: Optional[str] = None
+    competition_points: Optional[float] = None
+    team_id: Optional[int] = None
+    team_score: Optional[int] = None
+    team_small_score: Optional[int] = None
+    team_imp_score: Optional[int] = None
+    team_match_points: Optional[float] = None
+    team_result_reason: Optional[str] = None
     user_id: Optional[int] = None
     rating_rule: Optional[str] = None
     rating_system: Optional[str] = None
     rating_pt: Optional[float] = None
     rating_algorithm: Optional[str] = None
+    rating_completed_hands: Optional[int] = None
+    rating_net_points: Optional[int] = None
+    rating_average_points: Optional[float] = None
+    rating_expected_average: Optional[float] = None
+    rating_base_delta: Optional[float] = None
+    rating_protection_bonus: Optional[float] = None
+    rating_k: Optional[float] = None
     rating_match_points: Optional[float] = None
     rating_game_multiplier: Optional[float] = None
     rating_tier_multiplier: Optional[float] = None
@@ -352,14 +465,18 @@ class Player_final_data(BaseModel):
     score_after: Optional[float] = None  # 对局后段位分数
 
 class Game_end_info(BaseModel):
+    wall_source: Optional[str] = None
+    sichuan_match: Optional[dict] = None
+    duplicate_match: Optional[dict] = None
+    team_result: Optional[dict] = None
     is_duplicate: bool = False
     duplicate_round_count: Optional[int] = None
     duplicate_wall_type: Optional[str] = None
     duplicate_remaining_tiles: Optional[List[int]] = None  # 终局个人牌山余张，包含耗尽座位的 0
     """游戏结束信息"""
     master_seed: Optional[int] = None  # 复式不公开主种子
-    commitment: int  # 承诺值
-    salt: str  # 盐字符串
+    commitment: Optional[int] = None  # 复式不公开种子承诺字段
+    salt: Optional[str] = None
     player_final_data: Dict[str, Player_final_data]  # 玩家最终数据，键为顺位 "1"～"4"
     # 终局附带完整牌谱。旧客户端 GameEndInfo 无此字段，Newtonsoft 默认忽略未知 JSON 成员。
     record_detail: Optional["Record_detail"] = None
@@ -380,22 +497,26 @@ class Refresh_player_tag_list_info(BaseModel):
     """刷新玩家标签列表信息"""
     player_to_tag_list: Dict[int, List[str]]  # 玩家索引到标签列表的映射 {player_index: tag_list}
     # 立直宣告只播放语音；成立广播在宣言牌无人荣和后同步供托与绝对分数。
+    guangdong_tips: Optional[dict] = None
     riichi_declared_player_index: Optional[int] = None
     riichi_accepted_player_index: Optional[int] = None
     player_to_score: Optional[Dict[int, int]] = None  # 当局座位 player_index -> score
     riichi_sticks: Optional[int] = None
 
 class Ready_status_info(BaseModel):
-    hangzhou_info: Optional[dict] = None  # MIL 2025 state; hints scoped to recipient
+    action_tick: Optional[int] = None
+    nanchang_info: Optional[dict] = None
+    hangzhou_info: Optional[dict] = None  # MIL 2025 state; local calculation inputs scoped to recipient
     """准备状态信息"""
     player_to_ready: Dict[int, bool]  # 玩家索引到准备状态的映射 {player_index: ready}
 
 class Player_record_info(BaseModel):
-    """玩家对局记录信息"""
+    """一桌内的玩家，历史未记录的结算字段可为空。"""
+    table_id: Optional[str] = None
     user_id: int  # 用户ID
-    username: str  # 用户名
-    score: int  # 玩家分数
-    rank: int  # 排名（1-4）
+    username: Optional[str] = None  # 用户名
+    score: Optional[int] = None  # 玩家分数
+    rank: Optional[int] = None  # 排名（1-4）
     original_player_index: Optional[int] = None  # 开局原始风位 0东1南2西3北
     title_used: Optional[int] = None  # 使用的称号ID
     character_used: Optional[int] = None  # 使用的角色ID
@@ -404,14 +525,15 @@ class Player_record_info(BaseModel):
     voice_used: Optional[int] = None  # 使用的音色ID
 
 class Record_info(BaseModel):
-    """游戏记录元数据（按游戏分组，包含4个玩家，不含完整牌谱）"""
+    match_summary: Optional[Dict] = None
+    """游戏记录元数据（按对局分组，包含可见桌玩家，不含完整牌谱）"""
     game_id: str  # 对局ID（base62字符串）
     rule: str  # 规则类型（GB/JP）
     sub_rule: Optional[str] = None  # 子规则（如 guobiao/standard、guobiao/xiaolin、qingque/standard）
     match_type: Optional[str] = None  # 局数类型（如 1/4、2/4、4/4_rank），用于区分全庄战、半庄战、天梯等
     match_queue_type: Optional[str] = None  # 排位队列（如 beginner_quanzhuang），来自牌谱 game_title
     created_at: str  # 创建时间
-    players: List[Player_record_info]  # 该游戏的4个玩家信息（按排名排序）
+    players: List[Player_record_info]  # 该场对局的玩家信息（按桌区分）
     is_favorite: Optional[bool] = False  # 当前用户是否收藏该牌谱
     note: Optional[str] = None  # 当前用户对该牌谱的备注
 
@@ -423,8 +545,11 @@ class Record_detail(BaseModel):
     sub_rule: Optional[str] = None  # 子规则（如 guobiao/standard、guobiao/xiaolin、qingque/standard）
     record: Dict  # 完整的牌谱记录（JSONB）
     created_at: str  # 创建时间
-    players: List[Player_record_info]  # 该游戏的4个玩家信息（按排名排序）
+    players: List[Player_record_info]  # 该场对局的玩家信息（按桌区分）
     match_type: Optional[str] = None  # 局数类型；旧客户端反序列化时忽略多余字段
+    selected_table_id: Optional[str] = None
+    legacy_cursor_map: Optional[Dict] = None
+    room_type: Optional[str] = None
 
 Game_end_info.model_rebuild()
 
@@ -514,11 +639,14 @@ class ServerStatsInfo(BaseModel):
     """服务器统计信息"""
     online_players: int  # 在线人数
     waiting_rooms: int  # 等待房间数（自定义房间）
+    venue_waiting_rooms: int = 0  # 基地和赛事中的等待房间数
     playing_rooms: int  # 进行房间数（自定义房间）
     match_playing_games: int = 0  # 进行中的排位匹配对局数
 
 class SpectatorInfo(BaseModel):
     """观战信息"""
+    match_id: Optional[str] = None
+    table_id: Optional[str] = None
     rule: str  # 规则类型（guobiao/qingque）
     sub_rule: str  # 子规则类型（guobiao/standard 等）
     player1_name: str  # 玩家1 用户名
@@ -527,6 +655,12 @@ class SpectatorInfo(BaseModel):
     player4_name: str  # 玩家4 用户名
     gamestate_id: str  # 游戏状态ID
     event_id: Optional[str] = None
+    room_type: str = "custom"
+    match_queue_type: Optional[str] = None
+    match_tier: Optional[str] = None
+    team_by_player_index: Optional[List[int]] = None
+    current_round: Optional[int] = None  # 圈内局号，连庄不递增
+    total_rounds: Optional[int] = None  # 计划总副数；0 表示不限局数，None 表示未知
 
 class FriendInfo(BaseModel):
     """好友/关注信息"""
@@ -581,6 +715,8 @@ class MessageInfo(BaseModel):
     """消息信息"""
     title: str  # 消息标题
     content: str  # 消息内容
+    required_release_version: Optional[int] = None  # 安卓更新需匹配的游戏协议版本
+    required_base_version: Optional[int] = None  # 仅安卓热更新框架使用；旧客户端可忽略
 
 class Sticker_info(BaseModel):
     """对局表情包广播"""
@@ -623,8 +759,19 @@ class Player_recent_records_response(BaseModel):
 
 
 class Response(BaseModel):
+    party: Optional[dict] = None
+    party_invite: Optional[dict] = None
+    party_invites: Optional[List[dict]] = None
+    settlement_sync: Optional[dict] = None
+    settlement_restore: Optional[List[dict]] = None
+    washizu_layouts: Optional[Dict[int, dict]] = None
+    hand_order_request_id: Optional[int] = None
+    duplicate_match_info: Optional[dict] = None
     rating_rule: Optional[str] = None
     data_request_id: Optional[str] = None
+    invite_request_id: Optional[str] = None
+    invite_info: Optional[dict] = None
+    exchange_six_event: Optional[dict] = None  # 长沙换六张：轻量增量专属事件（掷骰/换牌/声明/开杠公开等）
     @field_validator('room_info', 'room_list', 'event_detail', 'event_list', mode='before')
     @classmethod
     def hide_duplicate_room_keys(cls, value):
@@ -679,8 +826,10 @@ class Response(BaseModel):
     friend_count: Optional[int] = None
     friend_max: Optional[int] = None
     leaderboard_list: Optional[List[LeaderboardEntry]] = None
+    leaderboard_self_position: Optional[int] = None
     sticker_info: Optional[Sticker_info] = None
     # 房间对局投票暂停/结束：投票状态同步（phase/vote_type/agree/refuse/total/countdown/votes/reason）
+    unlimited_info: Optional[dict] = None
     vote_info: Optional[Dict] = None
     # 赛事：当前用户可管理的 active 赛事列表 [{event_id, name, status, role}, ...]
     event_list: Optional[List[Dict]] = None

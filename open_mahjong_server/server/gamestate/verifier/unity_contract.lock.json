@@ -1,70 +1,127 @@
 {
-  "git_head": "e1789d78bb66ef8122b08b2d8476ce9985487a55",
-  "sim_client_version": 2,
+  "git_head": "7dad0bc4721b26d951d586dc66feaebaf99142f3",
+  "sim_client_version": 7,
+  "protocol_sha256": "8a82a146f747ac77686bfbbcb80e694ac58b77c934f56b60350c3369a60b50ea",
   "files": {
     "open_mahjong_unity/Assets/Scripts/Network/Serialize/Response.cs": {
-      "sha256": "9750aaeb52cac23c1525f0ea53a248948bf0fdee71e708b0c33750e483a2218b",
-      "size": 44657
+      "sha256": "8a832d08d3cfe72fee3839d35a7e7ee1ae49e6f695540b6953e79b298de70b6b",
+      "size": 60259
     },
     "open_mahjong_unity/Assets/Scripts/Network/GameStateNetworkManager.cs": {
-      "sha256": "39471f6b5e424254d499c915f63d7d99dbcbf41e64c0be2e784a86801bec7d9c",
-      "size": 15369
+      "sha256": "4fe180d9f1140c5b1e8d81d2fcbda3adda144ccf5af5dc4b7fb88f706ac18107",
+      "size": 22598
+    },
+    "open_mahjong_unity/Assets/Scripts/Network/NetworkManager.MatchSpectator.cs": {
+      "sha256": "fb2e7447ae5dcdb39a638717e990d2a1e002af8d126802a40afcc13ad113f146",
+      "size": 9773
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchRecordCodec.cs": {
+      "sha256": "0b3c9ffb393ad60a5cf88db1967df80cf934d1a3e501b7247cd122a4b242d704",
+      "size": 9410
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchRecordSession.cs": {
+      "sha256": "f132f752a5c7ca9cf1fce0a97c6253169633d768a924f57afdfe0d036b3a57dd",
+      "size": 34120
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/MatchReplayProjection.cs": {
+      "sha256": "2a6182b41df76b4df2c1f0861532c7849c6716df00fdf30ece4d9e155e5379b6",
+      "size": 5572
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.Match.cs": {
+      "sha256": "3d41d224f92c753ff04f9c6453a8142d8770ae9ae2ae2b594505028b4bb47328",
+      "size": 16989
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Core/TurnClock.cs": {
+      "sha256": "a02c4f5503b5dc51b4ea86a13d2be268d5195174c024e14e57419e44bbd1e144",
+      "size": 13483
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanClaimWaitClock.cs": {
+      "sha256": "3457dbf81f3f9f8932278d0bc1e433a0bae7e770a6a07b6bda26bc9a86e9ec33",
+      "size": 1931
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Shanghai/ShanghaiReplay.cs": {
+      "sha256": "24fe17d151deedfa748b97496650ae7e8db6be8e6884ce9807c826b5a606f0bd",
+      "size": 4040
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Hongque/HongqueReplayKong.cs": {
+      "sha256": "eface98c2591d8f2258f7b6cfb4c4bfdbbf9137944e6ecd93cc6f6b7e30fb44a",
+      "size": 1040
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Hongque/HongqueDisplayOrder.cs": {
+      "sha256": "72dce32b6808ecc4d9318f3d8a8a7e941159f3efff336de86a21296aa7b27c57",
+      "size": 6536
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/GameStateManager/NormalGameStateManager.Actions.cs": {
-      "sha256": "a6893adc47fa9b0d7bf515783f8daaf58fc0023e02fc491e2edb6d2fe2204c1f",
-      "size": 5371
+      "sha256": "2f786adf3a4bc82233dfbed89e67d157ef7033027dc56d87bce3c7e418ac7300",
+      "size": 5485
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/CanvasManager/GameCanvas_ActionButton.cs": {
-      "sha256": "aa5a22878b6e14c9075414aaef6f8a0568445f33f1cc4ebea33351814b70de3e",
-      "size": 22334
+      "sha256": "13a3172ed11fd63fc1aac4392ff3b4dc418e7c88288a5f19231890c23f90f434",
+      "size": 21861
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/GameSceneUI/Result/Panels/EndResultPanel.cs": {
-      "sha256": "0fe74d46f4de4b33079e0a777dd4a15e0cc590f44aaeee180f15e14a45f64f03",
-      "size": 68691
+      "sha256": "d18ecd2a7e93644fed3c8c0e06b5a1a54c22f7a9410c935d40a3f5b5ab8e764e",
+      "size": 69006
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordJsonDecoder.cs": {
-      "sha256": "781c101353bf4daa6789f394d0182121e574a05379d372d947d59ce3528b6d90",
-      "size": 17808
+      "sha256": "e66c77987d0277208123df7e234990a522b1370e929d3fc99494cdc6a58bd23e",
+      "size": 16444
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordData.cs": {
-      "sha256": "649a7d7fb09745cedad23e94eaea8f2f2092737addf4ee4a0f963e342c93fa5b",
-      "size": 3278
+      "sha256": "7529b190ef157a89c3f1634ff11d00347abd50dc06579fbed699c6d0efd5e5fd",
+      "size": 4224
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordMeldCodec.cs": {
-      "sha256": "3fcd93e95a59294115aaa9f76a0cec0174acbe69d03a05960b29a72dbb1852ce",
-      "size": 11626
+      "sha256": "4e2c9a91e6eaa15aa041698211a900053e8db2650900005d1243046900157693",
+      "size": 14246
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/MeldStackLayout.cs": {
       "sha256": "41629288786ba072965fbac073d4450218411e35dbe32921bf7340a1d3d78ae9",
       "size": 2121
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/RecordHuHandBuilder.cs": {
-      "sha256": "a92106d7434b79aedb149ee621a575d0a7c2fe314297415fe34e504af44e8d75",
-      "size": 4711
+      "sha256": "05bc4915573b85f1a942637f0a4d81fd11a855fc9e45c840bfb492fc19a88d46",
+      "size": 4692
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.GotoAction.cs": {
-      "sha256": "5dd319665bfb2567cc26697108d7e35abf133c901faf59483650da41ecc801cc",
-      "size": 19198
+      "sha256": "e9f88fe5fc6f71847e7e66f8ec3a5e060013b2e8d6ce841a7e0abae8d37839e6",
+      "size": 22859
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.RuleModule.cs": {
+      "sha256": "7ea41feaac2e480c615351fb93784198573f298a53161f1c7b369c5c84873a17",
+      "size": 6373
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Contracts/RuleReplayModule.cs": {
+      "sha256": "6afa5aaf21c4cf26db8bf8c5d9b5ad2756fbc49ba8063939dd4e4dd79b8921c9",
+      "size": 3886
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Core/TableMirror.cs": {
+      "sha256": "5943f4bf6514fe79b08574ebb65372a48bbf83a212dacd9180f43c5a0767690e",
+      "size": 13979
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Shanghai/ShanghaiRuleBootstrap.cs": {
+      "sha256": "dba9321ab3743838bfdb5d78ee4c35e5187640c679beaf69945e01feddd100fa",
+      "size": 11172
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanGameState.cs": {
-      "sha256": "53fec488eee163737f68579e9e529e814c9ddc390b57b55fff4da2e17883bbd9",
-      "size": 21199
+      "sha256": "d2f212f16620be68747223addb6a0083b80bea897559c45f06c03d0d734e2a27",
+      "size": 35898
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/GameCanvas.Sichuan.cs": {
-      "sha256": "fa5aa2e05e6691c606796abcd020c447669c723eb50469b30cdefbc063f4eb56",
-      "size": 13911
+      "sha256": "3453926c4b11f88eb20c2b3f1d82804bf5f04d74759998a9f291a9b1f3bd0abd",
+      "size": 20476
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Sichuan/SichuanReplay.cs": {
-      "sha256": "f89df0bba069012580aab88bba75ff55350733d77e7a788cc56464285f3d6ece",
-      "size": 23611
+      "sha256": "222021ed0b4375708bff94932c6ff92d3518f3c7ec1471d68fe9d7ae8869ef28",
+      "size": 31758
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.cs": {
-      "sha256": "31cc4b7a4b4073c794b6a262e099c1afdd5df1648b9100ded061b68dea8755ca",
-      "size": 124913
+      "sha256": "41c6f35e1018fd52ca1301043ff592fbbe0c9042bfe2f732ac0aaf87415bfb2b",
+      "size": 136559
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Record/GameRecordManager.ChongHint.cs": {
-      "sha256": "d9407f6686863d2488de9441e05d04540423e4c16cd7ccd9b0d5a7734c6688cd",
-      "size": 6874
+      "sha256": "5a632e7977843d4cdf50596f65ff67e483dd4cce975b3540147712d49c6dbe2f",
+      "size": 6208
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Zhongyong/ZhongyongGameState.cs": {
       "sha256": "eeaf179c485954ab1338d87d23e2bcb674531679ae0b845364178f47c3a909d5",
@@ -75,12 +132,80 @@
       "size": 4883
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guobiao/GuobiaoBloodBattleReplay.cs": {
-      "sha256": "c61884265d454c00afd5f153ac8cb768c34763577cad91b055aa448d9c1d92e1",
-      "size": 2472
+      "sha256": "f4fd885884b121c1aa914c3ed61087d24cbf96ed3be3fc364d652da67d1e66a1",
+      "size": 3499
+    },
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/GuangdongProtocol.cs": {
+      "sha256": "c1e3c974f7c48706b5b7a702ecc072b562e86111b0a1802aeb3b279160312223",
+      "size": 1567
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guangdong/GuangdongMilGameState.cs": {
+      "sha256": "2e2b303134c0f13c2b4d6d56f2d07e07f15d3f202c184bdf1d9d8cd7fc44ef43",
+      "size": 12398
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Guangdong/GuangdongMilReplay.cs": {
+      "sha256": "d0780548888f2f8156b50e8c17b886bf99881bdf7eb3635991d91687451fc668",
+      "size": 6755
     },
     "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Taiwan/TaiwanReplay.cs": {
-      "sha256": "1c1328f5a7acb351197dfe3c242e07fe8da292a1b0e2bad8ffe19df35f836ea2",
-      "size": 12323
+      "sha256": "c0a6221367fa2564e891de0f1383e1b03d724e9f1c370ed79dbb71017ddfd930",
+      "size": 8638
+    },
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/MalaysiaProtocol.cs": {
+      "sha256": "37e9a6b5a4c02113913dc6e8bcf4c57e71637899e8cc88c8f715af4357bb6ee9",
+      "size": 1331
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaGameState.cs": {
+      "sha256": "d778c9d01704a64bc62f6e294e5aa97bfeb15a5bcc7c45c48caacecaefeaf1db",
+      "size": 8037
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaRuleBootstrap.cs": {
+      "sha256": "14551f0a908ed52df16394175f7c191e95362ea18d041e3917fbd06d3bd83e2d",
+      "size": 5052
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Malaysia/MalaysiaReplay.cs": {
+      "sha256": "4029a609aed872098a8ecd8909577971f582a1f6e73d61637f1b8671e7371197",
+      "size": 4241
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoGameState.cs": {
+      "sha256": "39196d37855320a2200cc670fd1bd35589e86f7c249b79d124bd82bf8674ac8b",
+      "size": 2287
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoReplay.cs": {
+      "sha256": "af414c42ff6ba421f2982d25038c68f179b70f27ac4acda7a911e8daed0bf735",
+      "size": 2253
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoShape.cs": {
+      "sha256": "1cb44b6452b72f7c12ec2f649e437782cfbf6bcee167a364603ad3f69bcb45d1",
+      "size": 4002
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Filipino/FilipinoRuleBootstrap.cs": {
+      "sha256": "08ac56664c44e96177339ca127b54251f85c56564cbc78328f8224afd84b77bc",
+      "size": 2632
+    },
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/FilipinoProtocol.cs": {
+      "sha256": "d3250f3f7d2a788cb27b6f5a99571c077edfd7b39399af2388046b0f0c26cc04",
+      "size": 276
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseGameState.cs": {
+      "sha256": "45073891946149727d0a9684fe1bee510e6690b2fc3a7a0539d826adde450d32",
+      "size": 4350
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseReplay.cs": {
+      "sha256": "e565f2728615733b5a928a2ea8892080e893a2eb5f90184d9fb5f26dba802134",
+      "size": 4007
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseShape.cs": {
+      "sha256": "9ff169e742927f91300bb901e49e03ffd702549b8ee7a7fc5d2aa17aaf23fff6",
+      "size": 4536
+    },
+    "open_mahjong_unity/Assets/Scripts/GameScene/Rules/Vietnamese/VietnameseRuleBootstrap.cs": {
+      "sha256": "04e9c91eeb5aacea588db51904da870aadae2848fd6404ac8ea5be1ffb265e36",
+      "size": 7746
+    },
+    "open_mahjong_unity/Assets/Scripts/Network/Serialize/VietnameseProtocol.cs": {
+      "sha256": "d355c740bb6fbee478bbcbbec2cb082b5816da28426e50835655b807679a132c",
+      "size": 567
     }
   },
   "unity_hand_actions": [

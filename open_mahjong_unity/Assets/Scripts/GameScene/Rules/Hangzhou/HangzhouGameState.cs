@@ -3,6 +3,7 @@ using System.Linq;
 
 /// <summary>杭州 MIL 2025 的权威消息投影；动作合法性、财神和承包计分均由服务端负责。</summary>
 public sealed class HangzhouGameState : TurnBasedGameState {
+    protected override bool AskBudgetAlreadyProjected => true;
     public const string RuleId = "hangzhou";
     public const string SubRule = "hangzhou/mil2025";
     public const string RuleVersion = "mil-hangzhou-2025-om1";
@@ -14,22 +15,15 @@ public sealed class HangzhouGameState : TurnBasedGameState {
     public override bool IsSelfLocked => Info?.forced_draw_discard != null && Session.SelfIndex >= 0 && Session.SelfIndex < Info.forced_draw_discard.Length && Info.forced_draw_discard[Session.SelfIndex];
     private void Accept(HangzhouInfo info) {
         if (info == null) return;
-        Info = info; Hints.Accept(info); HangzhouStatePanel.Show(info);
+        Info = info; Hints.Accept(info);
+        GameCanvas.Instance?.SetHangzhouPlayerStatus(info, Mirror.IndexToPosition);
     }
     protected override void OnRoundStarted(GameInfo info) {
         BindClockRound(info);
         Info = null; Hints.Reset(); Accept(info?.hangzhou_info);
         // 萧山每副翻出的财神：以实体牌摆到桌面中心；杭州等不翻财规则不下发 indicator，不摆。
         Game3DManager.Instance?.ShowJokerIndicatorTile(Info?.joker_indicator ?? 0);
-        if (Info?.self_has_draw_slot == true && Mirror.SelfHandTiles.Count > 0) {
-            var hand = Mirror.SelfHandTiles.ToArray();
-            GameCanvas.Instance.ChangeHandCards("SyncHandCards", 0, hand.Take(hand.Length - 1).ToArray(), null);
-            GameCanvas.Instance.ChangeHandCards("GetCardNoAnimation", hand[hand.Length - 1], null, null);
-        } else {
-            // InitHandCards 在 InitializeGame 中先于本 Accept 执行，财标/排序键读的是上一副
-            // Info（第一副为 null）；庄家已由上面的 SyncHandCards 重建，闲家在此重算角标。
-            GameCanvas.Instance?.RefreshHandRuleBadges();
-        }
+        GameCanvas.Instance?.RefreshHandRuleBadges();
         // Restore player and spectator tips only after their authoritative cache is loaded.
         // A real draw is removed only from the query copy, never from the physical mirror.
         if (Session.Tips) {
@@ -112,6 +106,7 @@ public sealed class HangzhouGameState : TurnBasedGameState {
         var envelope = base.BuildEnvelope(info);
         if (info.hangzhou_win_source == "ten_winds") {
             envelope.SkipHandReveal = true;
+            envelope.HoldAfterHandReveal = true;
             envelope.WinTile = 0;
             envelope.AfterHandReveal = () => {
                 if (Active != this) return;
@@ -126,5 +121,8 @@ public sealed class HangzhouGameState : TurnBasedGameState {
         Clock.LastAskActionTick = response.ready_status_info.action_tick;
         Accept(response.ready_status_info.hangzhou_info); base.OnReadyStatus(response);
     }
-    public override void OnSessionReset() { askClock.Reset(); Info = null; Hints.Reset(); HangzhouStatePanel.Hide(); }
+    public override void OnSessionReset() {
+        askClock.Reset(); Info = null; Hints.Reset();
+        GameCanvas.Instance?.SetHangzhouPlayerStatus(null, null);
+    }
 }

@@ -1,9 +1,10 @@
 """Round setup, settlement and persistence using the common record format."""
+from ..public.settlement_sync import send_game_packet
 import asyncio
 import random
 
 from ...game_calculation.changchun import rules as book
-from ..game_taiwan.boardcast import broadcast_game_start, broadcast_game_end
+from ..game_taiwan.broadcast import broadcast_game_start, broadcast_game_end
 from ..game_tuidao.result import broadcast_result
 from ..game_guobiao.combination_mask_view import build_revealed_angang_masks
 from ..public.game_record_manager import (capture_player_entry_order,init_game_record,init_game_round,
@@ -30,7 +31,8 @@ class ChangchunLifecycle:
             player.has_draw_slot=player.player_index==0
             player.last_drawn_tile=player.hand_tiles[-1] if player.has_draw_slot else None
         self.tiles_list=wall
-        self.cc_wall_ids=list(range(len(wall)))
+        self.cc_wall_size = len(wall)
+        self.cc_wall_ids = list(range(self.cc_wall_size))
 
     def next_dealer(self):
         return 0 if not self.pending_winners or self.pending_winners[0]["index"]==0 else 1
@@ -39,7 +41,7 @@ class ChangchunLifecycle:
         await super().player_reconnect(user_id)
         connection=self.game_server.user_id_to_connection.get(user_id)
         if connection is not None and self._terminal_result is not None:
-            await connection.websocket.send_json(self._terminal_result)
+            await send_game_packet(self, connection.websocket, self._terminal_result)
 
     def spectator_record_tick(self,tick):
         # Delayed omniscient records still must not reveal an active secret

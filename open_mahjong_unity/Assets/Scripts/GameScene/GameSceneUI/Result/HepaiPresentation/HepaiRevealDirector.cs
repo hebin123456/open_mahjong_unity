@@ -13,7 +13,8 @@ public static partial class HepaiRevealDirector {
         string[] huFan,
         bool isQianggang = false,
         int? ronDiscarderIndex = null,
-        int hepaiTile = 0) {
+        int hepaiTile = 0,
+        bool keepDiscardForLaterWinner = false) {
         if (hepaiPlayerHand == null || hepaiPlayerHand.Length == 0) {
             yield break;
         }
@@ -28,23 +29,59 @@ public static partial class HepaiRevealDirector {
         }
         string discardPos = NormalGameStateManager.Instance.lastDiscardPlayerPosition;
         HepaiPresentationRequest request = BuildRequestCore(winnerPos, huClass, hepaiPlayerHand, huFan, ruleKey, discardPos);
+        ConfigureHongqueWinningTile(request, hepaiTile);
         ConfigureRuleSpecificRonRequest(request, ruleKey, isQianggang, ronDiscarderIndex, hepaiTile);
+        ConfigureScopedRonSource(request, isQianggang, keepDiscardForLaterWinner);
         ManifestOf(ruleKey)?.AdjustHepaiPresentation?.Invoke(request, isQianggang);
+        ConfigureLiveHandHandoff(request);
         yield return Game3DManager.Instance.PlayHepaiHandReveal(request);
         // 错和续局的手牌恢复在 ready 结束后由 NormalGameStateManager.TryResumeAfterCuoheContinue 统一处理
     }
 
-    public static IEnumerator PlayMany(Dictionary<int, int[]> playerHands, string huClass) {
+    public static IEnumerator PlayMany(Dictionary<int, int[]> playerHands, string huClass, bool isQianggang = false) {
         if (playerHands == null || playerHands.Count == 0) yield break;
         List<HepaiPresentationRequest> requests = new List<HepaiPresentationRequest>();
         foreach (KeyValuePair<int, int[]> item in playerHands) {
             if (item.Value == null || item.Value.Length == 0) continue;
             if (!NormalGameStateManager.Instance.indexToPosition.TryGetValue(item.Key, out string winnerPos)) continue;
-            requests.Add(BuildRequestCore(
-                winnerPos, huClass, item.Value, null, ResolveLiveRuleKey(),
-                NormalGameStateManager.Instance.lastDiscardPlayerPosition));
+            string ruleKey = ResolveLiveRuleKey();
+            var request = BuildRequestCore(winnerPos, huClass, item.Value, null, ruleKey,
+                NormalGameStateManager.Instance.lastDiscardPlayerPosition);
+            ManifestOf(ruleKey)?.AdjustHepaiPresentation?.Invoke(request, isQianggang);
+            ConfigureLiveHandHandoff(request);
+            requests.Add(request);
         }
         yield return Game3DManager.Instance.PlayMultipleHepaiHandReveals(requests);
+    }
+
+    private static void ConfigureLiveHandHandoff(HepaiPresentationRequest request) {
+        if (request.WinnerPosition == "self") {
+            request.OnHandReady = () => RoundEndPresentation.Instance?.HideSelfGameplayControl(false);
+        }
+    }
+
+    /// <summary>虹雀自摸张可以在宣和前入杠；剩余手牌没有该张时不能把其末张伪装成新摸入张。</summary>
+    internal static bool HongqueDrawWasConsumed(string rule, string huClass, int[] hand, int actualWinningTile) {
+        return actualWinningTile != 0 && huClass == "hu_self"
+            && string.Equals(ManifestOf(rule)?.RuleId, "hongque", System.StringComparison.OrdinalIgnoreCase)
+            && System.Array.IndexOf(hand ?? System.Array.Empty<int>(), actualWinningTile) < 0;
+    }
+
+    internal static void ConfigureHongqueWinningTile(HepaiPresentationRequest request, int actualWinningTile) {
+        if (request == null || request.HuClass != "hu_self" || actualWinningTile == 0
+            || !string.Equals(ManifestOf(request.RecordRule)?.RuleId, "hongque", System.StringComparison.OrdinalIgnoreCase)) return;
+        int index = System.Array.LastIndexOf(request.HepaiPlayerHand ?? System.Array.Empty<int>(), actualWinningTile);
+        request.HepaiTile = actualWinningTile;
+        if (HongqueDrawWasConsumed(request.RecordRule, request.HuClass, request.HepaiPlayerHand, actualWinningTile)) {
+            request.WinTileMode = HepaiWinTilePresentMode.WholeHandReveal;
+            return;
+        }
+        if (index != request.HepaiPlayerHand.Length - 1) {
+            var hand = new List<int>(request.HepaiPlayerHand);
+            hand.RemoveAt(index);
+            hand.Add(actualWinningTile);
+            request.HepaiPlayerHand = hand.ToArray();
+        }
     }
 
     public static HepaiPresentationRequest BuildRequest(string winnerPosition, string huClass, int[] hand, string[] huFan) {
@@ -61,11 +98,23 @@ public static partial class HepaiRevealDirector {
         string ruleKey,
         string discardPlayerPosition) {
         bool isCuohe = ContainsCuohe(huFan);
-        bool travelsFromRiver = ManifestOf(ruleKey)?.RonWinTileTravelsFromRiver == true;
+        bool travelsFromRiver = RonWinTileTravelsFromRiver(ruleKey);
         bool isSelfDraw = huClass == "hu_self";
 
         HepaiWinTilePresentMode mode;
-        if (isSelfDraw) {
+        var source = ManifestOf(ruleKey)?.SpecialWinTileSource?.Invoke(huFan) ?? RuleManifest.WinTileSource.Ordinary;
+        int hepaiTile = source != RuleManifest.WinTileSource.NoTile && hand != null && hand.Length > 0
+            ? hand[hand.Length - 1] : 0;
+        if (isSelfDraw && source != RuleManifest.WinTileSource.Ordinary) {
+            // 冲宝的结算快照末张是独立指示牌；桌面只推倒实际持有的牌。起手四飞的快照全是暗手。
+            if (source == RuleManifest.WinTileSource.Indicator && hand != null && hand.Length > 0)
+                System.Array.Resize(ref hand, hand.Length - 1);
+            mode = HepaiWinTilePresentMode.WholeHandReveal;
+        }
+        else if (ManifestOf(ruleKey)?.SettlementHasNoWinTile?.Invoke(huFan) == true) {
+            mode = HepaiWinTilePresentMode.RonInstantThenPause;
+        }
+        else if (isSelfDraw) {
             mode = HepaiWinTilePresentMode.TsumoTravel;
         }
         else if (travelsFromRiver && !isCuohe) {
@@ -74,8 +123,6 @@ public static partial class HepaiRevealDirector {
         else {
             mode = HepaiWinTilePresentMode.RonInstantThenPause;
         }
-
-        int hepaiTile = hand != null && hand.Length > 0 ? hand[hand.Length - 1] : 0;
 
         return new HepaiPresentationRequest {
             HepaiPlayerIndex = -1,
@@ -94,6 +141,12 @@ public static partial class HepaiRevealDirector {
     private static string ResolveLiveRuleKey() {
         var gsm = NormalGameStateManager.Instance;
         if (gsm == null) return "";
+        if (ManifestOf(gsm.roomRule)?.RonDiscardTravelSubRule != null) {
+            string subRule = gsm.subRule;
+            if (string.IsNullOrEmpty(subRule) && RuleRegistry.Current?.RuleId == gsm.roomRule)
+                subRule = RuleRegistry.CurrentSubRule;
+            if (ManifestOf(subRule)?.RuleId == gsm.roomRule) return subRule;
+        }
         if (!string.IsNullOrEmpty(gsm.roomRule)) return gsm.roomRule;
         return gsm.subRule ?? "";
     }
@@ -107,7 +160,20 @@ public static partial class HepaiRevealDirector {
 
     /// <summary>和牌张是否从河里飘回手（RuleManifest.RonWinTileTravelsFromRiver）。</summary>
     internal static bool RonWinTileTravelsFromRiver(string ruleKey) {
-        return ManifestOf(ruleKey)?.RonWinTileTravelsFromRiver == true;
+        var manifest = ManifestOf(ruleKey);
+        if (manifest == null) return false;
+        string subRule = ruleKey == manifest.RuleId ? manifest.DefaultSubRule : ruleKey;
+        return manifest.RonWinTileTravelsFromRiver
+            || (manifest.RonDiscardTravelSubRule != null && manifest.RonDiscardTravelSubRule == subRule);
+    }
+
+    internal static void ConfigureScopedRonSource(HepaiPresentationRequest request, bool isQianggang, bool keepDiscardForLaterWinner) {
+        if (request.WinTileMode != HepaiWinTilePresentMode.GuobiaoRonTravelFromRiver
+            || ManifestOf(request.RecordRule)?.RonDiscardTravelSubRule == null) return;
+        if (isQianggang || keepDiscardForLaterWinner) {
+            request.WinTileMode = HepaiWinTilePresentMode.RonInstantThenPause;
+            request.KeepRonDiscardForLaterWinner = !isQianggang && keepDiscardForLaterWinner;
+        }
     }
 
     private static bool ContainsCuohe(string[] huFan) {

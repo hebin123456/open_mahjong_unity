@@ -9,7 +9,11 @@ public class LoginRequest { // 登录请求
     public bool is_tourist; // 是否为游客登录
 }
 
-public class CreateGBRoomRequest { // 创建国标房间请求
+public class CreateGBRoomRequest {
+    public bool hongque_colourless = true;
+    public int hongque_min_fan;
+    public int hongque_min_points; // 创建国标房间请求
+    public bool unlimited_rounds;
     public bool claim_protection = true;
     public string type;
     public string rule;
@@ -24,7 +28,12 @@ public class CreateGBRoomRequest { // 创建国标房间请求
     public string password;
     public string duplicate_key; // 数据库中的复式牌墙密钥
     public bool use_flowers = true; // 国标花牌；复式由保存的牌墙覆盖
+    public bool joker_multi_wait;
+    public string no_joker_bonus = "add8";
+    public bool black_flower_progressive = true;
     public bool tian_di_ren_he; // 标准国标/三人国标/血战：天地人和各 8 番
+    public bool jinluo_mode;
+    public string jinluo_weather = "dragon_pairs";
     public string random_seed; // 场景复现主种子：64 位 hex 字符串，空或 "0" 表示关
     public bool open_cuohe; // 是否开启错和
     public int cuohe_type; // 错和形式：0=错和者-30/其余+10，1=错和者-40/其余+0（仅国标）
@@ -34,6 +43,10 @@ public class CreateGBRoomRequest { // 创建国标房间请求
     public bool tactical_call; // 战术鸣牌（国标/青雀）
     public string hepai_way; // 和牌方式 head_bump / multi_ron（虹雀使用）
     public string event_id; // 赛事房间：有则 room_type=events
+}
+
+public class CreateShanghaiRoomRequest : CreateGBRoomRequest {
+    public Dictionary<string, object> detailed_config;
 }
 
 public class CreateRiichiRoomRequest { // 创建立直麻将房间请求
@@ -49,6 +62,7 @@ public class CreateRiichiRoomRequest { // 创建立直麻将房间请求
     public bool tips;
     public bool count_tips;
     public bool pointer_tips = true;
+    public bool dora_tips = true;
     public string password;
     public string random_seed; // 场景复现主种子：64 位 hex 字符串，空或 "0" 表示关
     public bool open_cuohe; // 是否开启错和（日麻：向其余三家各赔 3000 并重打本局；国标：罚分后继续本局）
@@ -65,6 +79,17 @@ public class CreateRiichiRoomRequest { // 创建立直麻将房间请求
 }
 
 public class CreateSichuanRoomRequest { // 创建四川麻将（血战到底）房间请求
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public bool? real_time;
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public bool? hide_moqie;
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public int? tactical_grace_seconds;
+    public string wall_source;
+    public string duplicate_key;
+    public int? duplicate_round_count;
+    public bool duplicate_sync_mode;
+    public bool reuse_training_room;
     public bool claim_protection = true;
     public string type;
     public string rule;
@@ -76,6 +101,7 @@ public class CreateSichuanRoomRequest { // 创建四川麻将（血战到底）�
     public bool tips;
     public bool count_tips;
     public bool pointer_tips = true;
+    public bool show_moqie_hint;
     public string password;
     public string random_seed; // 场景复现主种子：64 位 hex 字符串，空或 "0" 表示关
     public bool tourist_limit;
@@ -87,6 +113,9 @@ public class CreateSichuanRoomRequest { // 创建四川麻将（血战到底）�
 }
 
 public class CreateChangshaRoomRequest { // 创建长沙麻将房间请求
+    public int exchange_selection_seconds = 30;
+    public int first_exchange_wait_seconds = 2;
+    public int? exchange_round_count;
     public bool claim_protection = true;
     public string type;
     public string rule;
@@ -149,10 +178,12 @@ public class GetRoomListRequest { // 获取房间列表请求
 
 public class SyncMyRoomRequest { // 同步当前玩家房间状态（重连后拉取权威房间信息）
     public string type;
+    public int duplicate_lobby_version = 1;
 }
 
 public class JoinRoomRequest { // 加入房间请求
     public string type;
+    public int duplicate_lobby_version = 1;
     public string room_id;
     public string password;
 }
@@ -163,6 +194,7 @@ public class LeaveRoomRequest { // 离开房间请求
 }
 
 public class StartGameRequest { // 开始游戏请求
+    public int? roster_revision;
     public string type;
     public string room_id;
 }
@@ -176,7 +208,9 @@ public class SendChineseGameTileRequest { // 发送国标游戏牌请求
     public int? action_tick; // 本次切牌所回应的询问帧；服务端用于丢弃过期提交
 }
 
-public class SendActionRequest { // 发送国标游戏操作请求
+public class SendActionRequest {
+    public string settlement_id;
+    public string choice_id; // 发送国标游戏操作请求
     public string type; // 消息类型 "send_action"
     public string action; // 操作类型 "cut" "chi_left" "chi_mid" "chi_right" "peng" "gang" "angang" "hu" "buhua"
     public int? targetTile; // 暗杠目标牌 加杠目标牌
@@ -207,12 +241,6 @@ public class UpdateRecordFavoriteRequest {
     public bool is_favorite;
 }
 
-public class GetRankRecordListRequest { // 获取全服最近天梯对局记录请求
-    public string rule = "guobiao", data_request_id;
-    public string type;
-    public int limit = 20;
-}
-
 public class GetLeaderboardRequest { // 获取国标段位排行榜请求
     public string rule = "guobiao", data_request_id;
     public string type;
@@ -241,15 +269,14 @@ public class GetQingqueStatsRequest { // 获取青雀统计数据请求
     public bool need_player_info; // 是否需要玩家信息（第一次加载时需要）
 }
 
-public class GetJiandanStatsRequest { // 获取南雀旧兼容统计数据请求
-    public string type;
-    public string userid;
-    public bool need_player_info;
-}
 
-public class SendReleaseVersionRequest { // 发送发布版本号请求
+
+public class SendReleaseVersionRequest {
+    public int table_sync_version = 1; // 发送发布版本号与发行版声明请求
     public string type;
     public int release_version;
+    public int base_version; // 非安卓端发送 0，不参与框架版本判断
+    public string version_declaration;
 }
 
 public class GetServerStatsRequest { // 获取服务器统计信息请求
@@ -258,6 +285,8 @@ public class GetServerStatsRequest { // 获取服务器统计信息请求
 
 public class PingRequest { // 心跳/延迟测量请求 服务器原样回传 client_ts
     public string type;
+    public string table_epoch;
+    public long table_seq;
     public long client_ts; // 客户端发送时刻(毫秒)
 }
 
@@ -280,6 +309,7 @@ public class KickPlayerFromRoomRequest { // 房主移除玩家请求
 }
 
 public class SetReadyRequest { // 设置准备状态请求
+    public int? roster_revision;
     public string type;
     public string room_id;
     public bool ready;
@@ -305,13 +335,15 @@ public class SendStickerRequest {
     public string sticker;
 }
 
-public class VoteStartRequest { // 发起投票暂停/结束对局
+public class VoteStartRequest {
+    public int? deal_id; // 和掉绑定实际发牌序号
     public string type;
     public string gamestate_id;
     public string vote_type; // "pause" / "end"
 }
 
-public class VoteResponseRequest { // 投票同意/拒绝
+public class VoteResponseRequest {
+    public string exchange_vote_id; // 换六张投票回传服务端标识
     public string type;
     public string gamestate_id;
     public string vote; // "agree" / "refuse"

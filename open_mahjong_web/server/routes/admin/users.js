@@ -6,7 +6,9 @@ const { hashPassword } = require('../../utils/password');
 const { writeAudit } = require('../../utils/audit');
 const { fetchUserStatsBundle } = require('../../services/playerStats');
 const { normalizeUsername, validateUsername } = require('../../utils/username');
-const { rewriteGameRecordSnapshots } = require('../../utils/gameRecordUsername');
+const { getAccountGeography } = require('../../services/accountGeography');
+const { RENAME_CARD_COLUMNS } = require('../../services/renameCards');
+const { grantSponsorTitles } = require('../../utils/titleTables');
 
 const GAME_SERVER_BASE_URL = config.calcServer.baseUrl.replace(/\/$/, '');
 const GAME_SERVER_TIMEOUT_MS = config.calcServer.timeoutMs;
@@ -42,23 +44,19 @@ async function fetchUserOnline(userId) {
   return { online: !!data.online, username: data.username || null };
 }
 
-const BAN_TYPES = new Set(['login', 'chat', 'match', 'full']);
-const LADDER_PASS_FIELDS = [
-  'is_beginner_qualified',
-  'is_intermediate_qualified',
-  'is_advanced_qualified',
-  'is_mcrpl_qualified',
-];
-const USER_LIST_COLUMNS = `u.user_id, u.username, u.email, u.email_verified_at, u.is_tourist, u.sponsor_expires_at,
+const { BAN_TYPES, ACTIVE_BAN } = require('../../utils/accountBans');
+const { LADDER_PASS_COLUMNS: LADDER_PASS_FIELDS } = require('../../utils/userLadderPass');
+const USER_LIST_COLUMNS = `u.user_id, u.username, u.email, u.email_verified_at, u.is_tourist, u.sponsor_expires_at, u.sponsor_amount, u.admin_note,
                 ${LADDER_PASS_FIELDS.map((field) => `u.${field}`).join(', ')},
                 u.ban_expires_at, u.ban_type, u.ban_reason,
                 u.created_at`;
-const USER_DETAIL_COLUMNS = `user_id, username, is_tourist, email, email_verified_at, rename_count, sponsor_expires_at,
+const USER_DETAIL_COLUMNS = `user_id, username, is_tourist, email, email_verified_at, ${RENAME_CARD_COLUMNS}, sponsor_expires_at, sponsor_amount, admin_note, has_special_settings,
               ${LADDER_PASS_FIELDS.join(', ')},
               ban_expires_at, ban_type, ban_reason, created_at`;
-const USER_PATCH_SELECT_COLUMNS = `user_id, username, sponsor_expires_at,
+const USER_PATCH_SELECT_COLUMNS = `user_id, username, sponsor_expires_at, sponsor_amount, admin_note, has_special_settings,
               ${LADDER_PASS_FIELDS.join(', ')},
               ban_expires_at, ban_type, ban_reason`;
+const SPONSOR_PLAYER_CONDITION = '(u.sponsor_expires_at IS NOT NULL OR COALESCE(u.sponsor_amount, 0) <> 0)';
 
 function parseBanExpiresAt(value) {
   if (value === null || value === undefined || value === '') {
@@ -77,52 +75,34 @@ function normalizeBanPayload({ ban_expires_at, ban_type, ban_reason }) {
   const hasBanReason = ban_reason !== undefined;
 
   if (!hasBanType && !hasBanExpires && !hasBanReason) {
-    return { updates: [] };
+    return { fields: {} };
   }
 
   if (ban_type === null || ban_type === '') {
-    return {
-      updates: [
-        'ban_type = NULL',
-        'ban_expires_at = NULL',
-        'ban_reason = NULL',
-      ],
-      params: [],
-    };
+    return { fields: { ban_type: null, ban_expires_at: null, ban_reason: null } };
   }
 
   const type = String(ban_type).trim();
-  if (!BAN_TYPES.has(type)) {
+  if (!BAN_TYPES.includes(type)) {
     return { error: '无效的封禁类型' };
   }
 
-  const updates = [`ban_type = $IDX_TYPE`];
-  const params = [type];
-  let idx = 2;
+  const fields = { ban_type: type };
 
   if (hasBanExpires) {
     const parsed = parseBanExpiresAt(ban_expires_at);
     if (parsed?.error) {
       return { error: parsed.error };
     }
-    if (parsed.value === null) {
-      updates.push('ban_expires_at = NULL');
-    } else {
-      updates.push(`ban_expires_at = $${idx++}`);
-      params.push(parsed.value);
-    }
+    fields.ban_expires_at = parsed.value;
   }
 
   if (hasBanReason) {
     const reason = String(ban_reason || '').trim();
-    updates.push(`ban_reason = $${idx++}`);
-    params.push(reason || null);
+    fields.ban_reason = reason || null;
   }
 
-  return {
-    updates: updates.map((line, i) => (i === 0 ? `ban_type = $1` : line)),
-    params,
-  };
+  return { fields };
 }
 
 router.get('/search', async (req, res) => {
@@ -173,6 +153,185 @@ router.get('/search', async (req, res) => {
   }
 });
 
+router.get('/sponsors', async (req, res) => {
+  const { group = 'sponsor' } = req.query;
+  if (group !== 'sponsor' && group !== 'special') {
+    return res.status(400).json({ success: false, message: '玩家分组无效' });
+  }
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+  const where = [group === 'sponsor' ? SPONSOR_PLAYER_CONDITION : 'u.has_special_settings'];
+  const params = [];
+  if (q) {
+    params.push(q);
+    const queryParam = `$${params.length}`;
+    where.push(`(u.user_id::text = ${queryParam} OR u.username ILIKE '%' || ${queryParam} || '%' OR COALESCE(u.email, '') ILIKE '%' || ${queryParam} || '%')`);
+  }
+  const condition = where.join(' AND ');
+  try {
+    const count = await pool.query(
+      `SELECT COUNT(*) FILTER (WHERE ${condition})::int AS total,
+              COUNT(*) FILTER (WHERE ${SPONSOR_PLAYER_CONDITION})::int AS sponsor,
+              COUNT(*) FILTER (WHERE u.has_special_settings)::int AS special,
+              COUNT(*) FILTER (WHERE ${SPONSOR_PLAYER_CONDITION} AND u.has_special_settings)::int AS overlap
+       FROM users u WHERE ${SPONSOR_PLAYER_CONDITION} OR u.has_special_settings`, params
+    );
+    const { total, ...totals } = count.rows[0];
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, totalPages);
+    const offset = (currentPage - 1) * limit;
+    const result = await pool.query(
+      `SELECT ${USER_LIST_COLUMNS}, u.has_special_settings, ${SPONSOR_PLAYER_CONDITION} AS has_sponsorship,
+              EXISTS(SELECT 1 FROM game_player_records g WHERE g.user_id = u.user_id) AS has_game_records
+       FROM users u
+       WHERE ${condition}
+       ORDER BY (COALESCE(u.sponsor_amount, 0) <> 0) DESC,
+                u.sponsor_expires_at DESC NULLS LAST,
+                u.user_id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
+    );
+    res.json({ success: true, data: { items: result.rows, total, totals, page: currentPage, limit } });
+  } catch (err) {
+    console.error('admin sponsor list:', err);
+    res.status(500).json({ success: false, message: '读取玩家分组失败' });
+  }
+});
+
+router.patch('/sponsors/permissions', async (req, res) => {
+  const {
+    is_beginner_qualified,
+    is_intermediate_qualified,
+    is_advanced_qualified,
+    is_mcrpl_qualified,
+    sync_special_settings = false,
+    reason,
+  } = req.body || {};
+  const permissions = {
+    is_beginner_qualified,
+    is_intermediate_qualified,
+    is_advanced_qualified,
+    is_mcrpl_qualified,
+  };
+  if (!reason || !String(reason).trim()) {
+    return res.status(400).json({ success: false, message: '请填写变更原因' });
+  }
+  if (Object.values(permissions).some((value) => typeof value !== 'boolean')) {
+    return res.status(400).json({ success: false, message: '请完整设置赞助玩家的入场特许' });
+  }
+  if (typeof sync_special_settings !== 'boolean') {
+    return res.status(400).json({ success: false, message: '同步特殊设定玩家必须为布尔值' });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const result = await client.query(
+      `UPDATE users AS u
+       SET ${LADDER_PASS_FIELDS.map((field, index) => `${field} = $${index + 1}`).join(', ')}
+       WHERE ${SPONSOR_PLAYER_CONDITION} AND ($${LADDER_PASS_FIELDS.length + 1}::boolean OR NOT u.has_special_settings)`,
+      [...LADDER_PASS_FIELDS.map((field) => permissions[field]), sync_special_settings]
+    );
+    await writeAudit({
+      adminUserId: req.admin.userId,
+      action: 'sponsor_players.permissions.update',
+      targetType: 'sponsor_players',
+      payload: { affected_count: result.rowCount, permissions, sync_special_settings },
+      reason: String(reason).trim(),
+    }, client);
+    await client.query('COMMIT');
+    res.json({ success: true, data: { affected_count: result.rowCount, permissions } });
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (_) {
+      // 保留原始错误并交给统一错误响应。
+    }
+    console.error('admin sponsor permissions patch:', err);
+    res.status(500).json({ success: false, message: '统一更新赞助玩家权限失败' });
+  } finally {
+    client?.release();
+  }
+});
+
+router.get('/bans', async (req, res) => {
+  const { type = '', status = 'active', q = '' } = req.query;
+  if ((type && !BAN_TYPES.includes(type)) || !['active', 'expired', 'all'].includes(status) || typeof q !== 'string') {
+    return res.status(400).json({ success: false, message: '名单筛选条件无效' });
+  }
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+  const where = [`ban_type = ANY($1::text[])`];
+  const params = [type ? [type] : BAN_TYPES];
+  if (status !== 'all') where.push(status === 'active' ? ACTIVE_BAN : `NOT ${ACTIVE_BAN}`);
+  if (q.trim()) {
+    where.push("(user_id::text = $2 OR strpos(lower(username), lower($2)) > 0)");
+    params.push(q.trim());
+  }
+  const from = `FROM users WHERE ${where.join(' AND ')}`;
+  try {
+    const count = await pool.query(`SELECT count(*)::int AS total ${from}`, params);
+    const total = count.rows[0].total;
+    const currentPage = Math.min(page, Math.max(1, Math.ceil(total / limit)));
+    const result = await pool.query(
+      `SELECT user_id, username, admin_note, ban_type, ban_reason, ban_expires_at, ${ACTIVE_BAN} AS active
+       ${from} ORDER BY ban_expires_at DESC NULLS FIRST, user_id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, (currentPage - 1) * limit]
+    );
+    res.json({ success: true, data: { items: result.rows, total, page: currentPage, limit } });
+  } catch (err) {
+    console.error('admin account ban list:', err);
+    res.status(500).json({ success: false, message: '读取封禁名单失败' });
+  }
+});
+
+router.get('/disconnect-scores', async (req, res) => {
+  const requestedPage = Number(req.query.page);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  try {
+    const result = await pool.query(
+      `WITH tally AS (
+         SELECT COUNT(*)::int AS total FROM player_reliability_scores WHERE score < 0
+       ), listing AS (
+         SELECT total, LEAST($1::bigint, GREATEST(1, CEIL(total::numeric / $2::int)))::int AS page
+         FROM tally
+       )
+       SELECT total, page, COALESCE(
+         jsonb_agg(to_jsonb(item) ORDER BY item.score, item.user_id::bigint)
+           FILTER (WHERE item.user_id IS NOT NULL), '[]'::jsonb
+       ) AS items
+       FROM listing
+       LEFT JOIN LATERAL (
+         SELECT u.user_id::text AS user_id, u.username, s.score, s.completed_games,
+                s.automatic_discards, s.updated_at
+         FROM player_reliability_scores s JOIN users u USING (user_id)
+         WHERE s.score < 0
+         ORDER BY s.score, s.user_id
+         LIMIT $2 OFFSET ((listing.page - 1)::bigint * $2)
+       ) item ON true
+       GROUP BY total, page`,
+      [page, limit]
+    );
+    res.json({ success: true, data: { ...result.rows[0], limit } });
+  } catch (err) {
+    console.error('admin negative disconnect score list:', err);
+    return res.status(503).json({ success: false, message: '暂时无法读取掉线异常名单' });
+  }
+});
+
+router.get('/geography', async (req, res) => {
+  try {
+    res.json({ success: true, data: await getAccountGeography().distribution() });
+  } catch (err) {
+    console.error('admin account geography:', err.message);
+    res.status(503).json({ success: false, message: '暂时无法读取账号分布，请稍后重试' });
+  }
+});
+
 router.get('/:userId', async (req, res) => {
   try {
     const userId = parseInt(req.params.userId, 10);
@@ -202,11 +361,10 @@ router.get('/:userId', async (req, res) => {
         [userId]
       ),
       pool.query(
-        `SELECT gpr.game_id, gr.created_at, gpr.room_type, gpr.rule, gpr.sub_rule, gpr.match_type
-         FROM game_player_records gpr
-         JOIN game_records gr ON gr.game_id = gpr.game_id
-         WHERE gpr.user_id = $1
-         ORDER BY gr.created_at DESC NULLS LAST, gpr.game_id DESC
+        `SELECT DISTINCT r.game_id, r.created_at,gpr.room_type,gpr.rule,gpr.sub_rule,gpr.match_type
+         FROM game_player_records gpr JOIN game_record_tables t USING(game_id)
+         JOIN game_replays r ON r.game_id=t.replay_id WHERE gpr.user_id=$1
+         ORDER BY r.created_at DESC NULLS LAST,r.game_id DESC
          LIMIT 10`,
         [userId]
       ),
@@ -223,7 +381,8 @@ router.get('/:userId', async (req, res) => {
     ]);
 
     const recordCount = await pool.query(
-      `SELECT COUNT(DISTINCT game_id)::int AS cnt FROM game_player_records WHERE user_id = $1`,
+      `SELECT COUNT(DISTINCT t.replay_id)::int AS cnt FROM game_player_records
+       JOIN game_record_tables t USING(game_id) WHERE user_id = $1`,
       [userId]
     );
 
@@ -235,7 +394,9 @@ router.get('/:userId', async (req, res) => {
         user_config: configRes.rows[0] || null,
         rank_data: rankRes.rows[0] || null,
         recent_games: recordsRes.rows,
-        recent_login_ips: loginIpsRes.rows,
+        recent_login_ips: await Promise.all(loginIpsRes.rows.map(async (row) => ({
+          ...row, ...await getAccountGeography().lookup(row.ip_address),
+        }))),
         online: onlineStatus.online,
         game_record_count: recordCount.rows[0].cnt,
         ...stats,
@@ -248,11 +409,16 @@ router.get('/:userId', async (req, res) => {
 });
 
 router.patch('/:userId', async (req, res) => {
+  let client;
+  let connectionError;
   try {
     const userId = parseInt(req.params.userId, 10);
     const {
       username,
       sponsor_expires_at,
+      sponsor_amount,
+      admin_note,
+      has_special_settings,
       is_beginner_qualified,
       is_intermediate_qualified,
       is_advanced_qualified,
@@ -268,17 +434,11 @@ router.patch('/:userId', async (req, res) => {
       is_advanced_qualified,
       is_mcrpl_qualified,
     };
+    if (has_special_settings !== undefined && typeof has_special_settings !== 'boolean') {
+      return res.status(400).json({ success: false, message: '特殊设定标记必须为布尔值' });
+    }
     if (!reason || !String(reason).trim()) {
       return res.status(400).json({ success: false, message: '请填写变更原因' });
-    }
-
-    const before = await pool.query(
-      `SELECT ${USER_PATCH_SELECT_COLUMNS}
-       FROM users WHERE user_id = $1`,
-      [userId]
-    );
-    if (before.rows.length === 0) {
-      return res.status(404).json({ success: false, message: '用户不存在' });
     }
 
     const updates = [];
@@ -306,6 +466,22 @@ router.patch('/:userId', async (req, res) => {
         params.push(parsed.toISOString());
       }
     }
+    if (sponsor_amount !== undefined) {
+      const rawAmount = sponsor_amount === null || sponsor_amount === '' ? '0' : String(sponsor_amount).trim();
+      if (!/^\d+(?:\.\d{1,2})?$/.test(rawAmount) || Number(rawAmount) > 9999999999.99) {
+        return res.status(400).json({ success: false, message: '赞助金额须为不超过两位小数的非负数字' });
+      }
+      updates.push(`sponsor_amount = $${idx++}::numeric`);
+      params.push(rawAmount);
+    }
+    if (admin_note !== undefined) {
+      const note = admin_note === null ? '' : String(admin_note);
+      if (note.length > 2000) {
+        return res.status(400).json({ success: false, message: '玩家注释最多 2000 字' });
+      }
+      updates.push(`admin_note = $${idx++}`);
+      params.push(note);
+    }
     for (const field of LADDER_PASS_FIELDS) {
       if (ladderPassPayload[field] !== undefined) {
         updates.push(`${field} = $${idx++}`);
@@ -317,40 +493,69 @@ router.patch('/:userId', async (req, res) => {
     if (banPatch.error) {
       return res.status(400).json({ success: false, message: banPatch.error });
     }
-    if (banPatch.updates?.length) {
-      for (const line of banPatch.updates) {
-        if (line.includes('$')) {
-          const match = line.match(/\$(\d+)/g);
-          if (match) {
-            const reindexed = line.replace(/\$\d+/g, () => `$${idx++}`);
-            updates.push(reindexed);
-          } else {
-            updates.push(line);
-          }
-        } else {
-          updates.push(line);
-        }
-      }
-      if (banPatch.params?.length) {
-        params.push(...banPatch.params);
-      }
+    for (const [column, value] of Object.entries(banPatch.fields)) {
+      const cast = column === 'ban_expires_at' ? '::timestamptz::timestamp' : '';
+      updates.push(`${column} = $${idx++}${cast}`);
+      params.push(value);
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && has_special_settings === undefined) {
       return res.status(400).json({ success: false, message: '没有可更新的字段' });
     }
 
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const before = await client.query(
+      `SELECT ${USER_PATCH_SELECT_COLUMNS} FROM users WHERE user_id = $1 FOR UPDATE`,
+      [userId]
+    );
+    if (!before.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: '用户不存在' });
+    }
+    const player = before.rows[0];
+    const expiresAt = sponsor_expires_at === undefined ? player.sponsor_expires_at : sponsor_expires_at;
+    const hasSponsorship = (expiresAt != null && expiresAt !== '')
+      || Number(sponsor_amount === undefined ? player.sponsor_amount : sponsor_amount) !== 0;
+    const changedPass = LADDER_PASS_FIELDS.some(field =>
+      ladderPassPayload[field] !== undefined && Boolean(ladderPassPayload[field]) !== Boolean(player[field])
+    );
+    const hasPass = LADDER_PASS_FIELDS.some(field =>
+      Boolean(ladderPassPayload[field] === undefined ? player[field] : ladderPassPayload[field])
+    );
+    if (!hasSponsorship && hasPass && has_special_settings === false) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: '非赞助玩家须先清空入场特许才能取消特殊设定' });
+    }
+    const special = has_special_settings ?? (player.has_special_settings || changedPass || (!hasSponsorship && hasPass));
+    if (has_special_settings !== undefined || special !== player.has_special_settings) {
+      updates.push(`has_special_settings = $${idx++}`);
+      params.push(special);
+    }
     params.push(userId);
-    await pool.query(
-      `UPDATE users SET ${updates.join(', ')} WHERE user_id = $${idx}`,
+    const after = await client.query(
+      `UPDATE users SET ${updates.join(', ')} WHERE user_id = $${idx} RETURNING ${USER_PATCH_SELECT_COLUMNS}`,
       params
     );
 
-    const after = await pool.query(
-      `SELECT ${USER_PATCH_SELECT_COLUMNS}
-       FROM users WHERE user_id = $1`,
-      [userId]
+    const sponsorAmount = after.rows[0].sponsor_amount;
+    const grantedSponsorTitles = await grantSponsorTitles(
+      client,
+      req.admin.userId,
+      userId,
+      sponsorAmount,
+      '根据赞助金额自动授予头衔'
     );
+    for (const grant of grantedSponsorTitles) {
+      await writeAudit({
+        adminUserId: req.admin.userId,
+        action: 'title.grant',
+        targetType: 'user',
+        targetId: userId,
+        payload: { title_id: grant.title_id, grant, automatic: true },
+        reason: '根据赞助金额自动授予头衔',
+      }, client);
+    }
 
     await writeAudit({
       adminUserId: req.admin.userId,
@@ -359,15 +564,25 @@ router.patch('/:userId', async (req, res) => {
       targetId: userId,
       payload: { before: before.rows[0], after: after.rows[0] },
       reason: String(reason).trim(),
-    });
+    }, client);
+    await client.query('COMMIT');
 
     res.json({ success: true, data: after.rows[0] });
   } catch (err) {
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        connectionError = rollbackError;
+      }
+    }
     if (err.code === '23505') {
       return res.status(409).json({ success: false, message: '用户名已存在' });
     }
     console.error('admin user patch:', err);
     res.status(500).json({ success: false, message: '服务器内部错误' });
+  } finally {
+    client?.release(connectionError);
   }
 });
 
@@ -511,7 +726,6 @@ router.post('/:userId/rename', async (req, res) => {
           [newName, userId]
         );
         syncedRecordCount = records.rowCount;
-        await rewriteGameRecordSnapshots(client, userId, { newUsername: newName });
       }
       await client.query('COMMIT');
     } catch (err) {
@@ -584,7 +798,6 @@ router.post('/:userId/history-username', async (req, res) => {
         await client.query('ROLLBACK');
         return res.status(404).json({ success: false, message: '用户不存在' });
       }
-      await rewriteGameRecordSnapshots(client, userId, { oldUsername: oldName, newUsername: newName });
       const records = await client.query(
         `UPDATE game_player_records SET username = $1 WHERE user_id = $2 AND username = $3`,
         [newName, userId, oldName]

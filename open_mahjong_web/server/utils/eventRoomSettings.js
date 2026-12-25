@@ -1,17 +1,37 @@
+const { normalizeHongqueRoomConfig } = require('./hongqueRoomSettings');
+const washizuCaptain = require('../../shared/washizuDoubles.json');
+const { normalizeSceneSeed, normalizeTaiwanDetails, normalizeShangraoRoomConfig } = require('./eventRoomExtensions');
+const { normalizeWuhanRoomConfig } = require('./wuhanRoomSettings');
 const { randomUUID, createHash } = require('node:crypto');
 const { normalizeGuizhouRoomConfig } = require('./guizhouRoomSettings');
 const { normalizeYixingRoomConfig } = require('./yixingRoomSettings');
+const { normalizeMalaysiaRoomConfig } = require('./malaysiaRoomSettings');
+const { normalizeShenyangRoomConfig } = require('./shenyangRoomSettings');
+const { normalizeNanjingRoomConfig } = require('./nanjingRoomSettings');
+const { normalizeFuzhouRoomConfig } = require('./fuzhouRoomSettings');
 const { normalizeWenzhouRoomConfig } = require('./wenzhouRoomSettings');
+const { normalizeNanchangRoomConfig } = require('./nanchangRoomSettings');
+const { normalizeDuocaiRoomConfig } = require('./duocaiRoomSettings');
+const { normalizeNewChineseRoomConfig } = require('./newChineseRoomSettings');
+const { normalizeBeijingRoomConfig } = require('./beijingRoomSettings');
 const { normalizeHangzhouRoomConfig } = require('./hangzhouRoomSettings');
+const { normalizeSingaporeRoomConfig } = require('./singaporeRoomSettings');
+const { normalizeJiujiangRoomConfig } = require('./jiujiangRoomSettings');
 const { normalizeHongzhongRoomConfig } = require('./hongzhongRoomSettings');
 const { normalizeGuangdongDetails, GUANGDONG_SUB_RULES } = require('./guangdongRoomSettings');
 
 const { normalizeChangchunRoomConfig } = require('./changchunRoomSettings');
+const kansai = require('../../shared/riichiKansai.json');
+const riichiRules = require('../../shared/riichiRuleOptions.json');
 
 const MAX_PRESETS = 50;
 // A v1 custom automatic setting may need one extra row during migration.
 const MAX_STORED_PRESETS = MAX_PRESETS + 1;
 const DEFAULT_SUB_RULES = Object.freeze({
+  hongque: 'hongque/v1.6',
+  new_chinese: 'new_chinese/standard',
+  beijing: 'beijing/chipengti',
+  duocai: 'duocai/guobiao',
   guobiao: 'guobiao/standard',
   qingque: 'qingque/standard',
   classical: 'classical/standard',
@@ -23,23 +43,26 @@ const DEFAULT_SUB_RULES = Object.freeze({
   guangdong: 'guangdong/tuidao_mil2024',
   guizhou: 'guizhou/standard',
   yixing: 'yixing/standard',
+  malaysia: 'malaysia/traditional84',
+  shenyang: 'shenyang/mil2025',
+  nanjing: 'nanjing/mil2024',
+  fuzhou: 'fuzhou/standard',
+  wuhan: 'wuhan/mil2025',
   wenzhou: 'wenzhou/mil2024',
+  nanchang: 'nanchang/mil2026',
   hangzhou: 'hangzhou/mil2025',
   hongzhong: 'hongzhong/mil2024',
+  singapore: 'singapore/spgg2024',
+  jiujiang: 'jiujiang/standard',
   changchun: 'changchun/mil2024',
   shanxi: 'shanxi/mil2023',
+  shangrao: 'shangrao/standard',
 });
 const GUOBIAO_SUB_RULES = new Set([
-  'guobiao/standard', 'guobiao/xiaolin', 'guobiao/kshen', 'guobiao/lanshi',
+  'guobiao/sixteen', 'guobiao/standard', 'guobiao/xiaolin', 'guobiao/kshen', 'guobiao/lanshi',
+  'guobiao/huahun', 'guobiao/four_jokers', 'guobiao/transparent', 'guobiao/transparent_realtime',
+  'guobiao/blood_battle', 'guobiao/sanma',
 ]);
-const COMMON_CONFIG_KEYS = [
-  'room_name', 'sub_rule', 'game_round', 'round_timer', 'step_timer',
-  'tips', 'tourist_limit', 'allow_spectator', 'duplicate_key',
-];
-const GUOBIAO_CONFIG_KEYS = [
-  ...COMMON_CONFIG_KEYS, 'hepai_limit', 'open_cuohe', 'cuohe_type',
-  'tactical_call', 'claim_protection', 'use_flowers',
-];
 const has = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -54,11 +77,27 @@ class SettingsError extends Error {
   }
 }
 
+const changshaOptions = require('../../shared/changshaRoomOptions.json');
+const exchangeOptions = require('../../shared/changshaExchangeSixOptions.json');
+
 function defaultConfig(rule = 'guobiao') {
+  if (rule === 'shangrao') return normalizeShangraoRoomConfig({}, SettingsError);
+  if (rule === 'hongque') return normalizeHongqueRoomConfig({}, SettingsError);
+  if (rule === 'new_chinese') return normalizeNewChineseRoomConfig({}, SettingsError);
+  if (rule === 'beijing') return normalizeBeijingRoomConfig({}, SettingsError);
+  if (rule === 'duocai') return normalizeDuocaiRoomConfig({}, SettingsError);
+  if (rule === 'wuhan') return normalizeWuhanRoomConfig({}, SettingsError);
   if (rule === 'guizhou') return normalizeGuizhouRoomConfig({}, SettingsError);
   if (rule === 'yixing') return normalizeYixingRoomConfig({}, SettingsError);
+  if (rule === 'malaysia') return normalizeMalaysiaRoomConfig({}, SettingsError);
+  if (rule === 'shenyang') return normalizeShenyangRoomConfig({}, SettingsError);
+  if (rule === 'nanjing') return normalizeNanjingRoomConfig({}, SettingsError);
+  if (rule === 'fuzhou') return normalizeFuzhouRoomConfig({}, SettingsError);
   if (rule === 'wenzhou') return normalizeWenzhouRoomConfig({}, SettingsError);
+  if (rule === 'nanchang') return normalizeNanchangRoomConfig({}, SettingsError);
   if (rule === 'hangzhou') return normalizeHangzhouRoomConfig({}, SettingsError);
+  if (rule === 'singapore') return normalizeSingaporeRoomConfig({}, SettingsError);
+  if (rule === 'jiujiang') return normalizeJiujiangRoomConfig({}, SettingsError);
   if (rule === 'hongzhong') return normalizeHongzhongRoomConfig({}, SettingsError);
   if (rule === 'changchun') return normalizeChangchunRoomConfig({}, SettingsError);
   const common = {
@@ -70,11 +109,19 @@ function defaultConfig(rule = 'guobiao') {
     tips: false,
     tourist_limit: false,
     allow_spectator: true,
+    count_tips: false,
+    pointer_tips: true,
   };
   if (rule === 'hongkong') return { ...common, detailed_config: { flowers: false, new13_full_shoot: true } };
   if (rule === 'guangdong') return { ...common, tactical_call: true, detailed_config: { edition: 'mil-tuidao-2024-om1', fan_cap: 32, wildcards: false } };
   if (rule === 'shanxi') return { ...common, detailed_config: { rule_version: 'mil-shanxi-2023-om1' } };
-  if (rule === 'riichi') return { ...common, starting_score: 25000 };
+  if (rule === 'riichi') return { ...common, starting_score: 25000, hepai_limit: 1,
+    red_dora: true, allow_kuikae: false, open_xiru: true, open_tobi: true,
+    hepai_way: 'multi_ron', open_cuohe: false, claim_protection:false, detailed_config: {} };
+  if (rule === 'sichuan') return { ...common, tactical_call:true, claim_protection:true, blood_battle:true, hepai_limit:0, real_time:false, tactical_grace_seconds:5, hide_moqie:false };
+  if (rule === 'qingque') return { ...common, tactical_call:true, claim_protection:true };
+  if (rule === 'taiwan') return { ...common, open_cuohe:false, cuohe_type:0, detailed_config:{} };
+  if (rule === 'changsha') return { ...common, ...Object.fromEntries(Object.entries(changshaOptions).map(([key, option]) => [key, option.default])) };
   if (rule !== 'guobiao') return common;
   return {
     ...common,
@@ -84,6 +131,11 @@ function defaultConfig(rule = 'guobiao') {
     tactical_call: true,
     claim_protection: true,
     use_flowers: true,
+    tian_di_ren_he: false,
+    jinluo_mode: false,
+    jinluo_weather: 'dragon_pairs',
+    joker_multi_wait: false,
+    no_joker_bonus: "add8", black_flower_progressive: true,
   };
 }
 
@@ -103,21 +155,55 @@ function integerField(config, key, min, max, label) {
 
 /** Persist only settings understood by the current room editor and game server. */
 function normalizeRoomConfig(rule, raw) {
+  if (!isObject(raw)) throw new SettingsError(400, '对局设置必须是对象');
+  const { random_seed, ...ordinary } = raw;
+  const seed = normalizeSceneSeed(random_seed, SettingsError);
+  if (seed && ordinary.duplicate_key) throw new SettingsError(400, '场景复现与复式密钥不能同时使用');
+  const config = normalizeBaseRoomConfig(rule, ordinary);
+  if (config.duplicate_key) config.allow_spectator = false;
+  if (seed) config.random_seed = seed;
+  return config;
+}
+
+function normalizeBaseRoomConfig(rule, raw) {
+  if (rule === 'shangrao') return normalizeShangraoRoomConfig(raw, SettingsError);
+  if (rule === 'hongque') return normalizeHongqueRoomConfig(raw, SettingsError);
+  if (rule === 'new_chinese') return normalizeNewChineseRoomConfig(raw, SettingsError);
+  if (rule === 'beijing') return normalizeBeijingRoomConfig(raw, SettingsError);
+  if (rule === 'duocai') return normalizeDuocaiRoomConfig(raw, SettingsError);
+  if (rule === 'wuhan') return normalizeWuhanRoomConfig(raw, SettingsError);
   if (rule === 'guizhou') return normalizeGuizhouRoomConfig(raw, SettingsError);
   if (rule === 'yixing') return normalizeYixingRoomConfig(raw, SettingsError);
+  if (rule === 'malaysia') return normalizeMalaysiaRoomConfig(raw, SettingsError);
+  if (rule === 'shenyang') return normalizeShenyangRoomConfig(raw, SettingsError);
+  if (rule === 'nanjing') return normalizeNanjingRoomConfig(raw, SettingsError);
+  if (rule === 'fuzhou') return normalizeFuzhouRoomConfig(raw, SettingsError);
   if (rule === 'wenzhou') return normalizeWenzhouRoomConfig(raw, SettingsError);
+  if (rule === 'nanchang') return normalizeNanchangRoomConfig(raw, SettingsError);
   if (rule === 'hangzhou') return normalizeHangzhouRoomConfig(raw, SettingsError);
+  if (rule === 'singapore') return normalizeSingaporeRoomConfig(raw, SettingsError);
+  if (rule === 'jiujiang') return normalizeJiujiangRoomConfig(raw, SettingsError);
   if (rule === 'hongzhong') return normalizeHongzhongRoomConfig(raw, SettingsError);
   if (rule === 'changchun') return normalizeChangchunRoomConfig(raw, SettingsError);
   if (!isObject(raw)) throw new SettingsError(400, '对局设置必须是对象');
-  const allowed = rule === 'guobiao' ? GUOBIAO_CONFIG_KEYS
-    : rule === 'riichi' ? [...COMMON_CONFIG_KEYS, 'starting_score']
-      : rule === 'guangdong' ? [...COMMON_CONFIG_KEYS, 'detailed_config', 'tactical_call']
-        : ['hongkong', 'shanxi'].includes(rule) ? [...COMMON_CONFIG_KEYS, 'detailed_config'] : COMMON_CONFIG_KEYS;
+  // Keep the accepted fields and switch validation in sync with each rule's defaults.
+  const defaults = defaultConfig(rule);
+  const allowed = [...Object.keys(defaults), 'duplicate_key', ...(rule === 'sichuan' ? ['wall_source', 'reuse_training_room', 'duplicate_round_count', 'duplicate_sync_mode', 'random_seed'] : []), ...(rule === 'changsha' ? ['exchange_selection_seconds', 'exchange_round_count'] : [])];
   for (const key of Object.keys(raw)) {
     if (!allowed.includes(key)) throw new SettingsError(400, `不支持的对局设置字段：${key}`);
   }
-  const config = { ...defaultConfig(rule), ...raw };
+  const config = { ...defaults, ...raw };
+  if (rule === 'changsha' && config.sub_rule === 'changsha/exchange_six') {
+    Object.assign(config, exchangeOptions);
+    if (!has(raw, 'exchange_selection_seconds')) config.exchange_selection_seconds = 30;
+    integerField(config, 'exchange_selection_seconds', 10, 60, '换牌时间');
+    if (has(raw, 'exchange_round_count')) {
+      integerField(config, 'exchange_round_count', 1, 99, '换六张局数');
+      config.game_round = [4, 8, 16].includes(config.exchange_round_count) ? config.exchange_round_count / 4 : 4;
+    }
+  } else if (rule === 'changsha' && has(raw, 'exchange_round_count')) {
+    throw new SettingsError(400, '自定义局数仅支持换六张');
+  }
   if (typeof config.room_name !== 'string' || config.room_name.trim().length > 128) {
     throw new SettingsError(400, '房间名必须是最多 128 字的文本');
   }
@@ -127,15 +213,44 @@ function normalizeRoomConfig(rule, raw) {
       throw new SettingsError(400, '复式密钥格式不正确');
     }
     config.duplicate_key = config.duplicate_key.trim();
-    if (rule !== 'guobiao' && config.duplicate_key) {
-      throw new SettingsError(400, '新复式仅支持国标麻将');
+    if (!supportsWall(rule, config.sub_rule) && config.duplicate_key) {
+      throw new SettingsError(400, '此入口的复式密钥仅支持国标标准、小林、K神、蓝十；川麻双打复式请在赛事或基地中成对创建');
     }
   }
   const validSubRule = rule === 'guobiao'
     ? GUOBIAO_SUB_RULES.has(config.sub_rule)
+    : rule === 'changsha' ? ['changsha/classic_double_bird', 'changsha/exchange_six'].includes(config.sub_rule)
+    : rule === 'riichi' ? ['riichi/standard', 'riichi/aotenjou', 'riichi/sanma', 'riichi/kansai', 'riichi/langyong', 'riichi/washizu', 'riichi/washizu_realtime', washizuCaptain.sub_rule].includes(config.sub_rule)
+    : rule === 'sichuan' ? ['sichuan/standard', 'sichuan/xuezhan_exchange', 'sichuan/xueliu', 'sichuan/xueliu_exchange', 'sichuan/doubles', 'sichuan/xueliu_doubles', 'sichuan/doubles_duplicate', 'sichuan/xueliu_doubles_duplicate'].includes(config.sub_rule)
     : rule === 'hongkong' ? ['hongkong/qingzhang', 'hongkong/new13', 'hongkong/new16', 'hongkong/new13_gametower', 'hongkong/new13_lianhuise', 'hongkong/qingzhang_lianhuise'].includes(config.sub_rule)
       : rule === 'guangdong' ? GUANGDONG_SUB_RULES.includes(config.sub_rule) : config.sub_rule === DEFAULT_SUB_RULES[rule];
   if (!validSubRule) throw new SettingsError(400, '不支持的对局子规则');
+  const duplicate = config.sub_rule === 'sichuan/doubles_duplicate' || config.sub_rule === 'sichuan/xueliu_doubles_duplicate';
+  const doubles = config.sub_rule === 'sichuan/doubles' || config.sub_rule === 'sichuan/xueliu_doubles';
+  if (rule === 'sichuan') {
+    if (!has(raw, 'round_timer')) config.round_timer = duplicate ? 120 : doubles ? 30 : config.round_timer;
+    if (!has(raw, 'step_timer')) config.step_timer = duplicate || doubles ? 10 : config.step_timer;
+    if (!has(raw, 'pointer_tips') && duplicate) config.pointer_tips = false;
+  }
+  if (rule === 'taiwan') {
+    config.detailed_config = normalizeTaiwanDetails(config.detailed_config, SettingsError);
+    integerField(config, 'cuohe_type', 0, 1, '错和形式');
+  }
+  if (rule === 'sichuan') {
+    integerField(config, 'hepai_limit', 0, 64, '起和番');
+    if (!Number.isSafeInteger(config.tactical_grace_seconds) || ![3, 5, 8, 10, 15, 20].includes(config.tactical_grace_seconds)) throw new SettingsError(400, '第二等待时间必须为 3、5、8、10、15 或 20 秒');
+    if (typeof config.real_time !== 'boolean') throw new SettingsError(400, '真实时间必须是布尔值');
+    if (config.real_time && !duplicate) throw new SettingsError(400, '真实时间仅支持川麻双打复式');
+    if (typeof config.hide_moqie !== 'boolean') throw new SettingsError(400, '不区分手摸切必须是布尔值');
+    if (config.hide_moqie && config.sub_rule !== 'sichuan/doubles_duplicate') throw new SettingsError(400, '不区分手摸切仅支持川麻血战复式');
+    if (!duplicate && config.tactical_grace_seconds !== 5) throw new SettingsError(400, '第二等待时间仅支持川麻双打复式');
+    if (duplicate && config.wall_source !== undefined && !['training', 'key', 'seed', 'manual'].includes(config.wall_source)) throw new SettingsError(400, '牌山来源无效');
+    if (duplicate && config.reuse_training_room !== undefined && typeof config.reuse_training_room !== 'boolean') throw new SettingsError(400, '重复使用必须是布尔值');
+    if (duplicate && config.duplicate_sync_mode !== undefined && typeof config.duplicate_sync_mode !== 'boolean') throw new SettingsError(400, '复式同步模式必须是布尔值');
+    if (duplicate && config.duplicate_round_count !== undefined && ![1, 4, 8, 12, 16].includes(config.duplicate_round_count)) throw new SettingsError(400, '复式副数必须为 1、4、8、12 或 16');
+    if (config.sub_rule.includes('doubles')) config.blood_battle = !config.sub_rule.includes('xueliu');
+    if (config.sub_rule === 'sichuan/xuezhan_exchange') config.blood_battle = true;
+  }
   if (rule === 'shanxi') {
     const detail = has(raw, 'detailed_config') ? raw.detailed_config : {};
     if (!isObject(detail) || Object.keys(detail).some(key => key !== 'rule_version')
@@ -167,29 +282,95 @@ function normalizeRoomConfig(rule, raw) {
   if (rule === 'guangdong') {
     const detail = has(raw, 'detailed_config') ? raw.detailed_config : {};
     config.detailed_config = normalizeGuangdongDetails(config.sub_rule, detail, SettingsError);
+    if (config.sub_rule === 'guangdong/standard') config.tactical_call = false;
   }
+  if (config.sub_rule === 'guangdong/mil2023-doubles' && ![2, 4].includes(config.game_round)) throw new SettingsError(400, '广东双打每盘八副');
   integerField(config, 'game_round', 1, 4, '圈数');
   if (rule === 'changsha' && ![1, 2, 4].includes(config.game_round)) {
     throw new SettingsError(400, '长沙麻将圈数必须为 1、2 或 4');
   }
+  if (rule === 'changsha') {
+    if ([1, 3].includes(config.open_kong_replacement_count)) config.open_kong_replacement_count = 2;
+    if (config.score_cap_type === 'none') config.score_cap_value = 0;
+    for (const [key, option] of Object.entries(changshaOptions)) {
+      if (key === 'score_cap_value' && config.score_cap_type === 'none') continue;
+      if (option.values && !option.values.includes(config[key])) throw new SettingsError(400, `无效的长沙设置：${option.label}`);
+      if (option.min !== undefined) integerField(config, key, option.min, option.max, option.label);
+    }
+  }
   integerField(config, 'round_timer', 0, 1000, '局时');
   integerField(config, 'step_timer', 0, 100, '步时');
-  const booleanKeys = ['tips', 'tourist_limit', 'allow_spectator'];
-  if (rule === 'guangdong') booleanKeys.push('tactical_call');
-  if (rule === 'riichi') {
-    integerField(config, 'starting_score', 1000, 1000000, '起始点数');
+  const booleanKeys = Object.keys(defaults).filter(key => typeof defaults[key] === 'boolean');
+  if (rule === 'riichi' && config.sub_rule === 'riichi/kansai') {
+    const detail = config.detailed_config;
+    if (!isObject(detail) || Object.keys(detail).some(k => !['kansai_color', 'kansai_tile'].includes(k))) {
+      throw new SettingsError(400, '无效的关西三人麻将配置');
+    }
+    const { kansai_color = 'blue', kansai_tile = 33 } = detail;
+    if (!['blue', 'gold'].includes(kansai_color) || !Number.isInteger(kansai_tile) || !kansai.tiles[kansai_tile]) {
+      throw new SettingsError(400, '无效的彩牌');
+    }
+    Object.assign(config, kansai.room, { detailed_config: { kansai_color, kansai_tile } });
+  } else if (rule === 'riichi') {
+    if (!has(raw, 'starting_score') && config.sub_rule === 'riichi/sanma') config.starting_score = 35000;
+    if (!has(raw, 'starting_score') && config.sub_rule === 'riichi/langyong') config.starting_score = 50000;
+    const aotenjou = config.sub_rule === 'riichi/aotenjou';
+    if (!has(raw, 'starting_score') && aotenjou) config.starting_score = 120000;
+    integerField(config, 'starting_score', 1000, aotenjou ? 500000000 : 1000000, '起始点数');
     if (config.starting_score % 100 !== 0) throw new SettingsError(400, '起始点数必须为 100 的倍数');
+    integerField(config, 'hepai_limit', 1, 64, '起和番（不含宝牌）');
+    const detail = config.detailed_config;
+    if (!isObject(detail) || Object.keys(detail).some(key => !riichiRules.options.some(o => o.key === key))) {
+      throw new SettingsError(400, '无效的日麻详细规则或起和线');
+    }
+    const sanma = config.sub_rule === 'riichi/sanma' ? riichiRules.presets.find(p => p.id === 'sanma_majsoul').values : {};
+    config.detailed_config = Object.fromEntries(riichiRules.options.map(o => {
+      const value = has(detail, o.key) ? detail[o.key] : (sanma[o.key] ?? o.default);
+      if (!o.values.includes(value)) throw new SettingsError(400, `无效的日麻${o.label}`);
+      return [o.key, value];
+    }));
+    if (config.sub_rule !== 'riichi/sanma' && (config.detailed_config.rank_points.startsWith('sanma_') || config.detailed_config.noten_penalty === 2000)) {
+      throw new SettingsError(400, '三人顺位点和2000点不听罚符仅适用于三人立直');
+    }
+    if (config.sub_rule === 'riichi/sanma' && config.detailed_config.noten_penalty === 'fixed_gap_2000') {
+      throw new SettingsError(400, '固定分差2000点不听罚符仅适用于四人立直');
+    }
+    if (!['multi_ron', 'three_ron_abort', 'head_bump'].includes(config.hepai_way)) throw new SettingsError(400, '无效的多家荣和方式');
+    if (config.sub_rule === washizuCaptain.sub_rule) {
+      Object.assign(config, washizuCaptain.room);
+      Object.assign(config.detailed_config, washizuCaptain.detailed_config);
+    }
+    if (config.sub_rule.startsWith('riichi/washizu')) { config.red_dora=false; config.open_xiru=false; config.hepai_way='head_bump'; }
+    if (config.sub_rule === 'riichi/langyong') config.allow_kuikae=true;
   }
   if (rule === 'guobiao') {
     integerField(config, 'hepai_limit', 1, 64, '起和番');
     integerField(config, 'cuohe_type', 0, 1, '错和形式');
-    booleanKeys.push('open_cuohe', 'tactical_call', 'claim_protection', 'use_flowers');
   }
   for (const key of booleanKeys) {
     if (typeof config[key] !== 'boolean') throw new SettingsError(400, `${key}必须是布尔值`);
   }
   if (rule === 'guobiao' && config.sub_rule === 'guobiao/lanshi') config.use_flowers = false;
-  if (config.tips && config.open_cuohe) throw new SettingsError(400, '提示与错和不能同时开启');
+  if (rule === 'guobiao') {
+    if (config.sub_rule === 'guobiao/blood_battle') Object.assign(config, { hepai_limit: 8, open_cuohe: false, cuohe_type: 0, tactical_call: false });
+    if (!['add8', 'double', 'none'].includes(config.no_joker_bonus)) throw new SettingsError(400, '无癞子奖励必须为+8分、翻倍或不额外加分');
+    if (!['dragon_pairs', 'seat_round_winds', 'terminal_pairs', 'all_simples', 'missing_suit', 'consecutive_pairs', 'same_rank_pairs', 'four_of_a_kind'].includes(config.jinluo_weather)) {
+      throw new SettingsError(400, '请选择有效的金锣赛七对天气');
+    }
+    if (config.jinluo_mode) {
+      if (config.sub_rule !== 'guobiao/standard') throw new SettingsError(400, '金锣赛仅适用于标准国标');
+      config.hepai_limit = 8; config.open_cuohe = true; config.tian_di_ren_he = true;
+    }
+    if (config.sub_rule === 'guobiao/sixteen' && config.duplicate_key) throw new SettingsError(400, '国标十六张不能使用普通复式牌墙');
+    if (config.sub_rule === 'guobiao/huahun') {
+      config.hepai_limit = 8; config.use_flowers = true;
+      if (config.duplicate_key) throw new SettingsError(400, '花混癞子不能使用普通复式牌墙');
+    }
+  }
+  if (rule === 'guobiao' && !['guobiao/huahun', 'guobiao/four_jokers'].includes(config.sub_rule)) config.joker_multi_wait = false;
+  if (config.tips && config.open_cuohe && !(rule === 'guobiao' && config.jinluo_mode)) {
+    throw new SettingsError(400, '提示与错和不能同时开启');
+  }
   if (rule === 'guobiao' && !config.open_cuohe) config.cuohe_type = 0;
   return config;
 }
@@ -261,16 +442,18 @@ function preserveLegacyAuto(settings, snapshot) {
   return presetId;
 }
 
+function supportsWall(rule, subRule) {
+  return rule === 'guobiao' && ['guobiao/standard', 'guobiao/xiaolin', 'guobiao/kshen', 'guobiao/lanshi'].includes(subRule || DEFAULT_SUB_RULES.guobiao);
+}
+
 function hasRetiredDuplicate(snapshot) {
-  return isObject(snapshot) && snapshot.room_rule !== 'guobiao' && Boolean(snapshot.room_config?.duplicate_key);
+  return isObject(snapshot) && !supportsWall(snapshot.room_rule, snapshot.room_config?.sub_rule) && Boolean(snapshot.room_config?.duplicate_key);
 }
 
 function readStoredSnapshot(snapshot) {
-  if (!isObject(snapshot) || snapshot.room_rule === 'guobiao' || !isObject(snapshot.room_config)) return snapshot;
+  if (!isObject(snapshot) || supportsWall(snapshot.room_rule, snapshot.room_config?.sub_rule) || !isObject(snapshot.room_config)) return snapshot;
   const room_config = { ...snapshot.room_config };
   delete room_config.duplicate_key;
-  // This field was exposed only for the retired non-Guobiao duplicate setup.
-  if (snapshot.room_rule === 'riichi') delete room_config.red_dora;
   return { ...snapshot, room_config };
 }
 

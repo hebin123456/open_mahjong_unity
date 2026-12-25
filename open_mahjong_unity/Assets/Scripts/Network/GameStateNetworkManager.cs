@@ -14,6 +14,19 @@ public class GameStateNetworkManager : MonoBehaviour {
 
     public static GameStateNetworkManager Instance { get; private set; }
 
+    public SpectatorInfo[] LatestSpectatorList { get; private set; } = Array.Empty<SpectatorInfo>();
+    public int SpectatorCount { get; private set; } = -1;
+    public float SpectatorCountReceivedAt { get; private set; } = float.NegativeInfinity;
+    public event Action SpectatorCountChanged;
+
+    public void InvalidateSpectatorCount() {
+        LatestSpectatorList = Array.Empty<SpectatorInfo>();
+        SpectatorCount = -1;
+        SpectatorCountReceivedAt = float.NegativeInfinity;
+        SpectatorCountChanged?.Invoke();
+    }
+
+
     private void Awake() {
         if (Instance != null && Instance != this) {
             Destroy(gameObject);
@@ -32,7 +45,19 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// <summary>
     /// 处理游戏状态相关的服务器响应消息。
     /// </summary>
-    public void HandleGameStateMessage(Response response) {
+    public void HandleGameStateMessage(Response response) => TryHandleGameStateMessage(response);
+
+    internal bool TryHandleGameStateMessage(Response response) {
+        if (response.type == "gamestate/timeout_auto_moqie") {
+            if (!string.IsNullOrEmpty(response.gamestate_id)
+                && !string.IsNullOrEmpty(GameSession.Current.GamestateId)
+                && response.gamestate_id != GameSession.Current.GamestateId) {
+                return false;
+            }
+            bool active = response.timeout_auto_moqie ?? response.active ?? false;
+            AutoActionPolicy.Current.ApplyServerTimeoutAutoMoqie(active);
+            return true;
+        }
         if (response.type == "gamestate/closed") {
             if (!string.IsNullOrEmpty(response.gamestate_id)
                 && response.gamestate_id == UserDataManager.Instance.GamestateId) {
@@ -40,26 +65,67 @@ public class GameStateNetworkManager : MonoBehaviour {
                 NotificationManager.Instance.ShowTip("对局", false,
                     string.IsNullOrEmpty(response.message) ? "对局已结束" : response.message);
             }
-            return;
+            return false;
         }
         if (RuleRegistry.TryParseGameStateType(response.type, out string rule, out string suffix)) {
-            // Login can reconnect the transport before the player accepts table
-            // restoration. A game_start snapshot must establish the table first;
-            // broadcasts received on the login screen belong to the old session.
-            if (suffix != "game_start" && string.IsNullOrEmpty(GameSession.Current.RoomRule)) {
-                return;
+            bool snapshot = suffix == "game_start" || suffix == "reconnect";
+            if (snapshot) {
+                string origin = response.gamestate_id ?? response.game_info?.gamestate_id;
+                string expected = AutoReconnect.ExpectedGameId;
+                if (string.IsNullOrEmpty(expected)) expected = PlayerSession.Current.GamestateId;
+                if (string.IsNullOrEmpty(expected)
+                    && (GameSession.Current.IsGameActive || GameSession.Current.IsRealtimeSpectator))
+                    expected = GameSession.Current.GamestateId;
+                // A snapshot may initialize an idle table, but cannot replace an
+                // active game or the game selected by a pending spectator entry.
+                if (!string.IsNullOrEmpty(expected) && !string.IsNullOrEmpty(origin)
+                    && origin != expected) return false;
             }
-            IGameState state = ResolveGameStateForMessage(rule, suffix);
+            // Login can reconnect the transport before the player accepts table
+            // restoration. An explicit start/reconnect snapshot establishes the table;
+            // broadcasts received on the login screen belong to the old session.
+            if (suffix != "game_start" && suffix != "reconnect") {
+                if (string.IsNullOrEmpty(GameSession.Current.RoomRule)) return false;
+                // Only a start/reconnect snapshot can establish another game.
+                // Delayed actions or settlement from the previous game must not
+                // replace the current rule instance or finish the new table.
+                if (!string.IsNullOrEmpty(response.gamestate_id)
+                    && response.gamestate_id != GameSession.Current.GamestateId) return false;
+            }
+            if (!SettlementSync.Accept(response.settlement_sync, snapshot, response.received_monotonic)) return !snapshot;
+            if ((suffix == "show_result" || suffix == "show_shuhewei")
+                && !SettlementSync.Present(response.settlement_sync, response.settlement_sync?.restore == true)) {
+                SettlementSync.ApplyReadyStatus();
+                return true;
+            }
+            IGameState state = ResolveGameStateForMessage(rule, suffix, response.game_info?.sub_rule);
             if (state == null) {
                 Debug.LogWarning($"没有可承载的族 GameState: {response.type}");
-                return;
+                return false;
             }
-            if (!state.HandleMessage(suffix, response)) {
-                Debug.LogWarning($"族 {state.StateId} 未处理的游戏状态消息: {response.type}");
+            bool handled = false;
+            SettlementSync.Dispatch(response, () => {
+                handled = state.HandleMessage(suffix, response);
+                if (!handled)
+                    Debug.LogWarning($"族 {state.StateId} 未处理的游戏状态消息: {response.type}");
+            });
+            if (snapshot && response.timeout_auto_moqie.HasValue) {
+                AutoActionPolicy.Current.ApplyServerTimeoutAutoMoqie(response.timeout_auto_moqie.Value);
             }
-            return;
+            if (snapshot && response.settlement_restore != null) {
+                foreach (Response restored in response.settlement_restore) HandleGameStateMessage(restored);
+            }
+            SettlementSync.ApplyReadyStatus();
+            if (snapshot && handled && !GameSession.Current.IsRealtimeSpectator
+                && NetworkManager.Instance?.AwaitingTableSync != true) AutoReconnect.OnGameRestored();
+            return handled;
         }
 
+        if (response.type == "switch_seat" || response.type == "refresh_player_tag_list") {
+            if (string.IsNullOrEmpty(GameSession.Current.RoomRule)) return false;
+            if (!string.IsNullOrEmpty(response.gamestate_id)
+                && response.gamestate_id != GameSession.Current.GamestateId) return false;
+        }
         switch (response.type) {
             case "switch_seat":
                 HandleSwitchSeat(response);
@@ -73,6 +139,11 @@ public class GameStateNetworkManager : MonoBehaviour {
             case "gamestate/broadcast_sticker":
                 HandleBroadcastSticker(response);
                 break;
+            case "gamestate/unlimited_update":
+                if (response.gamestate_id == NormalGameStateManager.Instance.gamestateId
+                    && NormalGameStateManager.Instance.IsGameActive)
+                    UnlimitedRoundPanel.Instance?.ApplyState(response.unlimited_info);
+                break;
             case "gamestate/vote_update":
                 HandleVoteUpdate(response);
                 break;
@@ -83,21 +154,23 @@ public class GameStateNetworkManager : MonoBehaviour {
                 Debug.LogWarning($"未知的游戏状态消息类型: {response.type}");
                 break;
         }
+        return true;
     }
 
     /// <summary>
     /// 决定这条消息由哪个族实例处理：
     /// - game_start（新对局/重连/下一局）或尚无族实例：按消息里的 rule 段建/换族；
     /// - 消息属于另一个已注册族：换族；
-    /// - 其余（含 GB/jiandan 等出站通道回包）沿用当前族，不因通道名切换实例。
+    /// - 其余（含 GB/nanque 等出站通道回包）沿用当前族，不因通道名切换实例。
     /// </summary>
-    private static IGameState ResolveGameStateForMessage(string rule, string suffix) {
+    private static IGameState ResolveGameStateForMessage(string rule, string suffix, string subRule) {
+        subRule ??= rule == RuleRegistry.Current?.RuleId ? RuleRegistry.CurrentSubRule : null;
         IGameState active = RuleRegistry.ActiveGameState;
         if (active == null || suffix == "game_start") {
-            return RuleRegistry.SetCurrent(rule);
+            return RuleRegistry.SetCurrent(rule, subRule);
         }
-        if (RuleRegistry.TryResolve(rule, out RuleManifest manifest) && manifest != RuleRegistry.Current) {
-            return RuleRegistry.SetCurrent(rule);
+        if (RuleRegistry.TryResolve(rule, subRule, out RuleManifest manifest) && manifest != RuleRegistry.Current) {
+            return RuleRegistry.SetCurrent(rule, subRule);
         }
         return active;
     }
@@ -123,6 +196,12 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// 处理获取观战列表响应
     /// </summary>
     private void HandleGetSpectatorListResponse(Response response) {
+        if (response.success) LatestSpectatorList = response.spectator_list ?? Array.Empty<SpectatorInfo>();
+        SpectatorCount = response.success ? 0 : -1;
+        if (response.success && response.spectator_list != null)
+            foreach (var item in response.spectator_list) if (item != null) SpectatorCount++;
+        SpectatorCountReceivedAt = Time.realtimeSinceStartup;
+        SpectatorCountChanged?.Invoke();
         Debug.Log($"收到观战列表: {response.message}");
         SpectatorPanel.Instance?.GetSpectatorListResponse(response.success, response.message, response.spectator_list);
         EventDetailPanel.Instance?.OnSpectatorList(response.spectator_list);
@@ -134,6 +213,7 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// 发送国标卡牌方法（切牌）
     /// </summary>
     public async void SendChineseGameTile(bool cutClass, int tileId, int cutIndex) {
+        if (NetworkManager.Instance.TableInputHeld) return;
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new SendChineseGameTileRequest {
@@ -155,17 +235,20 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// <summary>
     /// 发送吃碰杠回应
     /// </summary>
-    public async void SendAction(string action, int targetTile, int chiComboIndex = 0, System.Collections.Generic.List<int> selectedTiles = null) {
+    public async void SendAction(string action, int targetTile, int chiComboIndex = 0, System.Collections.Generic.List<int> selectedTiles = null, string choiceId = null) {
+        if (NetworkManager.Instance.TableInputHeld) return;
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new SendActionRequest {
                 type = $"gamestate/{OutboundChannel}/send_action",
                 gamestate_id = UserDataManager.Instance.GamestateId,
                 action = action,
+                settlement_id = action == "ready" || action == "dealer_continue" || action == "dealer_end" ? SettlementSync.ResultId : null,
                 targetTile = targetTile,
                 chiComboIndex = chiComboIndex,
                 action_tick = NormalGameStateManager.Instance.LastAskActionTick,
                 selectedTiles = selectedTiles != null ? selectedTiles.ToArray() : null,
+                choice_id = choiceId,
             };
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
@@ -176,7 +259,14 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// <summary>回合制出站通道段：由当前规则清单声明（默认 "GB"）。</summary>
     private static string OutboundChannel => RuleRegistry.Current?.OutboundChannel ?? "GB";
 
+    internal static string ReadyDeclarationChannelFor(RuleManifest manifest) {
+        string channel = manifest?.OutboundChannel ?? "GB";
+        // GB 的普通出牌与吃碰共用入口；立直/报听仍走服务端保留的 riichi 入口。
+        return channel == "GB" ? "riichi" : channel;
+    }
+
     public async void SetRyuukyokuTenpai(bool tenpai) {
+        if (NetworkManager.Instance.TableInputHeld) return;
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new SetRyuukyokuTenpaiRequest {
@@ -187,6 +277,22 @@ public class GameStateNetworkManager : MonoBehaviour {
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
             Debug.LogError($"发送流局听牌申报失败: {e.Message}");
+        }
+    }
+
+    public async void SendWashizuHandOrder(int[] tiles, int[] keys, int drawIndex, bool drawPinned, int round, int revision, int requestId) {
+        if (NetworkManager.Instance.TableInputHeld) return;
+        if (GameSession.Current.IsRealtimeSpectator || !WashizuTile.IsRealtimeSubRule(GameSession.Current.SubRule)) return;
+        try {
+            var request = new {
+                type = GameSession.Current.SubRule == GuobiaoGameState.TransparentRealtimeSubRule
+                    ? "gamestate/guobiao/reorder_hand" : "gamestate/riichi/reorder_hand", gamestate_id = UserDataManager.Instance.GamestateId,
+                tiles, keys, draw_index = drawIndex, draw_pinned = drawPinned,
+                round_index = round, revision, request_id = requestId
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"发送手牌排列失败: {e.Message}");
         }
     }
 
@@ -218,6 +324,20 @@ public class GameStateNetworkManager : MonoBehaviour {
 
     // ========== 房间对局投票暂停/结束 ==========
 
+    public async void SendUnlimitedEnd(bool withdrawn) {
+        if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
+        try {
+            var request = new {
+                type = "gamestate/unlimited_end",
+                gamestate_id = UserDataManager.Instance.GamestateId,
+                withdrawn
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"发送结束／回归游戏失败: {e.Message}");
+        }
+    }
+
     private void HandleVoteUpdate(Response response) {
         VotePanel.Instance?.ApplyState(response.vote_info);
         ClearGameTimerIfVoteRequires(response.vote_info);
@@ -239,6 +359,7 @@ public class GameStateNetworkManager : MonoBehaviour {
     private static void ClearGameTimerIfVoteRequires(VoteInfo info) {
         if (info == null || string.IsNullOrEmpty(info.phase)) return;
         switch (info.phase) {
+            case "voting" when info.vote_type == "redeal" || info.vote_type == "early_birds":
             case "paused":
             case "resume_voting":
             case "resume_countdown":
@@ -252,13 +373,13 @@ public class GameStateNetworkManager : MonoBehaviour {
     }
 
     /// <summary>发起投票（vote_type: "pause" / "end"）。仅自定义房间对局真人玩家可发。</summary>
-    public async void SendVoteStart(string voteType) {
+    public async void SendVoteStart(string voteType, int? dealId = null) {
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new VoteStartRequest {
                 type = "gamestate/vote_start",
                 gamestate_id = UserDataManager.Instance.GamestateId,
-                vote_type = voteType,
+                vote_type = voteType, deal_id = dealId,
             };
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
@@ -267,13 +388,13 @@ public class GameStateNetworkManager : MonoBehaviour {
     }
 
     /// <summary>提交投票（vote: "agree" / "refuse"）。</summary>
-    public async void SendVoteResponse(string vote) {
+    public async void SendVoteResponse(string vote, string exchangeVoteId = null) {
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new VoteResponseRequest {
                 type = "gamestate/vote_response",
                 gamestate_id = UserDataManager.Instance.GamestateId,
-                vote = vote,
+                vote = vote, exchange_vote_id = exchangeVoteId,
             };
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
@@ -307,7 +428,7 @@ public class GameStateNetworkManager : MonoBehaviour {
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
             Debug.LogError($"获取观战列表失败: {e.Message}");
-            SpectatorPanel.Instance.GetSpectatorListResponse(false, e.Message, null);
+            SpectatorPanel.Instance?.GetSpectatorListResponse(false, e.Message, null);
         }
     }
 
@@ -316,9 +437,12 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// </summary>
     public async void AddSpectator(string gamestate_id) {
         if (LobbyStateGuard.BlockIfInMatchQueueForSpectator()) return;
-        if (GameSessionGuard.BlockIfExclusiveSession("进入延时观战")) return;
+        if (GameSessionGuard.BlockIfExclusiveSessionForDelayedSpectate("进入延时观战")) return;
 
         try {
+            if (NetworkManager.HasPendingMatchSpectatorSession) {
+                NetworkManager.Instance?.LeaveMatchSpectator();
+            }
             GameRecordManager.PrepareDelayedSpectatorSession(gamestate_id);
             var request = new AddSpectatorRequest {
                 type = "gamestate/GB/add_spectator",
@@ -327,6 +451,7 @@ public class GameStateNetworkManager : MonoBehaviour {
             Debug.Log($"发送添加观战消息: {request.type}, gamestate_id: {gamestate_id}");
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
+            GameRecordManager.ClearDelayedSpectatorSessionIfMatching(gamestate_id);
             Debug.LogError($"添加观战失败: {e.Message}");
             NotificationManager.Instance.ShowTip("观战", false, $"添加观战失败: {e.Message}");
         }
@@ -348,10 +473,11 @@ public class GameStateNetworkManager : MonoBehaviour {
     /// 立直切牌请求
     /// </summary>
     public async void SendRiichiCut(bool cutClass, int tileId, int cutIndex) {
+        if (NetworkManager.Instance.TableInputHeld) return;
         if (NormalGameStateManager.Instance.IsRealtimeSpectator) return;
         try {
             var request = new SendChineseGameTileRequest {
-                type = "gamestate/riichi/riichi_cut",
+                type = $"gamestate/{ReadyDeclarationChannelFor(RuleRegistry.Current)}/riichi_cut",
                 cutClass = cutClass,
                 TileId = tileId,
                 cutIndex = cutIndex,

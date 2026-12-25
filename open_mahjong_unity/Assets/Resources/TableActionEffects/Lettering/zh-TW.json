@@ -1,0 +1,547 @@
+{
+  "language": 1,
+  "width": 3972,
+  "height": 1623,
+  "entries": [
+    {
+      "text": "三金倒",
+      "font": "Ma Shan Zheng",
+      "x": 2680,
+      "y": 1192,
+      "w": 439,
+      "h": 149,
+      "centerX": 0.25,
+      "centerY": -1.5
+    },
+    {
+      "text": "二遊",
+      "font": "LXGW WenKai TC",
+      "x": 3210,
+      "y": 534,
+      "w": 318,
+      "h": 163,
+      "centerX": 0.5,
+      "centerY": -2.0
+    },
+    {
+      "text": "亮倒",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 364,
+      "w": 304,
+      "h": 166,
+      "centerX": 2.0,
+      "centerY": -1.75
+    },
+    {
+      "text": "亮暗槓",
+      "font": "LXGW WenKai TC",
+      "x": 1812,
+      "y": 1033,
+      "w": 442,
+      "h": 155,
+      "centerX": 1.0,
+      "centerY": -2.5
+    },
+    {
+      "text": "八花齊",
+      "font": "LXGW WenKai TC",
+      "x": 4,
+      "y": 1033,
+      "w": 449,
+      "h": 155,
+      "centerX": 0.75,
+      "centerY": -2.5
+    },
+    {
+      "text": "公示過蛋",
+      "font": "LXGW WenKai TC",
+      "x": 4,
+      "y": 1501,
+      "w": 470,
+      "h": 118,
+      "centerX": 0.0,
+      "centerY": -2.25
+    },
+    {
+      "text": "加槓",
+      "font": "LXGW WenKai TC",
+      "x": 2562,
+      "y": 534,
+      "w": 320,
+      "h": 163,
+      "centerX": -0.5,
+      "centerY": -2.0
+    },
+    {
+      "text": "加特殊槓",
+      "font": "LXGW WenKai TC",
+      "x": 654,
+      "y": 1349,
+      "w": 477,
+      "h": 127,
+      "centerX": -0.25,
+      "centerY": -2.0
+    },
+    {
+      "text": "十風和",
+      "font": "LXGW WenKai TC",
+      "x": 1796,
+      "y": 1192,
+      "w": 438,
+      "h": 152,
+      "centerX": 0.0,
+      "centerY": -2.25
+    },
+    {
+      "text": "原報",
+      "font": "LXGW WenKai TC",
+      "x": 1908,
+      "y": 534,
+      "w": 323,
+      "h": 163,
+      "centerX": 0.75,
+      "centerY": -2.0
+    },
+    {
+      "text": "叮",
+      "font": "Ma Shan Zheng",
+      "x": 3612,
+      "y": 1033,
+      "w": 176,
+      "h": 144,
+      "centerX": 0.0,
+      "centerY": -2.25
+    },
+    {
+      "text": "和",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 190,
+      "w": 164,
+      "h": 170,
+      "centerX": 0.0,
+      "centerY": -1.75
+    },
+    {
+      "text": "和牌",
+      "font": "Ma Shan Zheng",
+      "x": 2704,
+      "y": 4,
+      "w": 308,
+      "h": 170,
+      "centerX": 0.0,
+      "centerY": -1.75
+    },
+    {
+      "text": "喜槓",
+      "font": "LXGW WenKai TC",
+      "x": 2884,
+      "y": 190,
+      "w": 316,
+      "h": 166,
+      "centerX": 0.5,
+      "centerY": -2.25
+    },
+    {
+      "text": "四喜",
+      "font": "Ma Shan Zheng",
+      "x": 1886,
+      "y": 364,
+      "w": 305,
+      "h": 165,
+      "centerX": 0.25,
+      "centerY": -2.5
+    },
+    {
+      "text": "埋牌",
+      "font": "Ma Shan Zheng",
+      "x": 2072,
+      "y": 4,
+      "w": 312,
+      "h": 170,
+      "centerX": -1.0,
+      "centerY": -1.75
+    },
+    {
+      "text": "報清",
+      "font": "LXGW WenKai TC",
+      "x": 1588,
+      "y": 190,
+      "w": 320,
+      "h": 166,
+      "centerX": 0.5,
+      "centerY": -1.75
+    },
+    {
+      "text": "報聽",
+      "font": "LXGW WenKai TC",
+      "x": 636,
+      "y": 702,
+      "w": 319,
+      "h": 162,
+      "centerX": 0.25,
+      "centerY": -1.75
+    },
+    {
+      "text": "天叮",
+      "font": "Ma Shan Zheng",
+      "x": 3338,
+      "y": 869,
+      "w": 306,
+      "h": 152,
+      "centerX": 3.5,
+      "centerY": -1.75
+    },
+    {
+      "text": "天聽",
+      "font": "LXGW WenKai TC",
+      "x": 1928,
+      "y": 702,
+      "w": 317,
+      "h": 162,
+      "centerX": 0.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "彈鬼",
+      "font": "LXGW WenKai TC",
+      "x": 620,
+      "y": 364,
+      "w": 313,
+      "h": 165,
+      "centerX": 1.25,
+      "centerY": -1.5
+    },
+    {
+      "text": "悶槓",
+      "font": "LXGW WenKai TC",
+      "x": 2504,
+      "y": 364,
+      "w": 307,
+      "h": 164,
+      "centerX": 2.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "拔北",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 1349,
+      "w": 321,
+      "h": 148,
+      "centerX": -0.25,
+      "centerY": -2.25
+    },
+    {
+      "text": "搶金",
+      "font": "LXGW WenKai TC",
+      "x": 932,
+      "y": 190,
+      "w": 324,
+      "h": 167,
+      "centerX": 0.5,
+      "centerY": -2.0
+    },
+    {
+      "text": "敲牌",
+      "font": "Ma Shan Zheng",
+      "x": 1434,
+      "y": 4,
+      "w": 315,
+      "h": 170,
+      "centerX": -1.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "旋風槓",
+      "font": "LXGW WenKai TC",
+      "x": 4,
+      "y": 1192,
+      "w": 445,
+      "h": 153,
+      "centerX": 0.25,
+      "centerY": -2.0
+    },
+    {
+      "text": "明牌",
+      "font": "Ma Shan Zheng",
+      "x": 3328,
+      "y": 4,
+      "w": 297,
+      "h": 170,
+      "centerX": 2.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "明牌報聽",
+      "font": "LXGW WenKai TC",
+      "x": 2586,
+      "y": 1349,
+      "w": 470,
+      "h": 124,
+      "centerX": 2.0,
+      "centerY": -2.25
+    },
+    {
+      "text": "暗槓",
+      "font": "LXGW WenKai TC",
+      "x": 1254,
+      "y": 364,
+      "w": 312,
+      "h": 165,
+      "centerX": 1.5,
+      "centerY": -2.0
+    },
+    {
+      "text": "榮",
+      "font": "LXGW WenKai TC",
+      "x": 4,
+      "y": 4,
+      "w": 173,
+      "h": 182,
+      "centerX": 0.75,
+      "centerY": -2.25
+    },
+    {
+      "text": "槓",
+      "font": "LXGW WenKai TC",
+      "x": 1076,
+      "y": 4,
+      "w": 175,
+      "h": 177,
+      "centerX": -0.25,
+      "centerY": -2.0
+    },
+    {
+      "text": "混兒槓",
+      "font": "LXGW WenKai TC",
+      "x": 902,
+      "y": 1192,
+      "w": 443,
+      "h": 153,
+      "centerX": 0.75,
+      "centerY": -2.5
+    },
+    {
+      "text": "游金",
+      "font": "Ma Shan Zheng",
+      "x": 900,
+      "y": 869,
+      "w": 315,
+      "h": 160,
+      "centerX": 1.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "無花無葉和",
+      "font": "LXGW WenKai TC",
+      "x": 952,
+      "y": 1501,
+      "w": 473,
+      "h": 104,
+      "centerX": -0.25,
+      "centerY": -2.25
+    },
+    {
+      "text": "特殊槓",
+      "font": "LXGW WenKai TC",
+      "x": 910,
+      "y": 1033,
+      "w": 447,
+      "h": 155,
+      "centerX": -0.25,
+      "centerY": -2.5
+    },
+    {
+      "text": "立直",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 702,
+      "w": 312,
+      "h": 163,
+      "centerX": 0.0,
+      "centerY": -2.0
+    },
+    {
+      "text": "精吊",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 534,
+      "w": 288,
+      "h": 164,
+      "centerX": -5.0,
+      "centerY": -1.25
+    },
+    {
+      "text": "續槓收牌",
+      "font": "LXGW WenKai TC",
+      "x": 1616,
+      "y": 1349,
+      "w": 481,
+      "h": 125,
+      "centerX": 0.75,
+      "centerY": -2.0
+    },
+    {
+      "text": "聽",
+      "font": "LXGW WenKai TC",
+      "x": 716,
+      "y": 4,
+      "w": 176,
+      "h": 177,
+      "centerX": 0.0,
+      "centerY": -2.0
+    },
+    {
+      "text": "聽金坎",
+      "font": "LXGW WenKai TC",
+      "x": 2428,
+      "y": 869,
+      "w": 451,
+      "h": 155,
+      "centerX": 1.75,
+      "centerY": -2.5
+    },
+    {
+      "text": "自摸",
+      "font": "Ma Shan Zheng",
+      "x": 340,
+      "y": 190,
+      "w": 292,
+      "h": 169,
+      "centerX": 7.0,
+      "centerY": -2.0
+    },
+    {
+      "text": "花和",
+      "font": "Ma Shan Zheng",
+      "x": 2570,
+      "y": 702,
+      "w": 311,
+      "h": 162,
+      "centerX": -0.75,
+      "centerY": -2.25
+    },
+    {
+      "text": "虹",
+      "font": "Ma Shan Zheng",
+      "x": 3566,
+      "y": 1192,
+      "w": 182,
+      "h": 134,
+      "centerX": 0.0,
+      "centerY": -1.25
+    },
+    {
+      "text": "補張",
+      "font": "LXGW WenKai TC",
+      "x": 588,
+      "y": 534,
+      "w": 327,
+      "h": 163,
+      "centerX": 1.25,
+      "centerY": -2.0
+    },
+    {
+      "text": "補牌",
+      "font": "LXGW WenKai TC",
+      "x": 1250,
+      "y": 534,
+      "w": 325,
+      "h": 163,
+      "centerX": 0.75,
+      "centerY": -2.0
+    },
+    {
+      "text": "補發財",
+      "font": "LXGW WenKai TC",
+      "x": 2704,
+      "y": 1033,
+      "w": 450,
+      "h": 153,
+      "centerX": 0.5,
+      "centerY": -2.0
+    },
+    {
+      "text": "補花",
+      "font": "LXGW WenKai TC",
+      "x": 1282,
+      "y": 702,
+      "w": 319,
+      "h": 162,
+      "centerX": -0.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "補鬼",
+      "font": "LXGW WenKai TC",
+      "x": 2236,
+      "y": 190,
+      "w": 320,
+      "h": 166,
+      "centerX": -0.5,
+      "centerY": -1.75
+    },
+    {
+      "text": "贖飛",
+      "font": "LXGW WenKai TC",
+      "x": 3200,
+      "y": 702,
+      "w": 319,
+      "h": 161,
+      "centerX": -0.25,
+      "centerY": -2.0
+    },
+    {
+      "text": "起手和",
+      "font": "Ma Shan Zheng",
+      "x": 4,
+      "y": 869,
+      "w": 444,
+      "h": 160,
+      "centerX": -1.5,
+      "centerY": -2.25
+    },
+    {
+      "text": "開槓",
+      "font": "LXGW WenKai TC",
+      "x": 3126,
+      "y": 364,
+      "w": 307,
+      "h": 164,
+      "centerX": 2.75,
+      "centerY": -1.75
+    },
+    {
+      "text": "雙",
+      "font": "LXGW WenKai TC",
+      "x": 358,
+      "y": 4,
+      "w": 175,
+      "h": 180,
+      "centerX": 0.75,
+      "centerY": -2.25
+    },
+    {
+      "text": "飄",
+      "font": "LXGW WenKai TC",
+      "x": 3524,
+      "y": 190,
+      "w": 183,
+      "h": 166,
+      "centerX": 1.75,
+      "centerY": -2.25
+    },
+    {
+      "text": "飛當花",
+      "font": "LXGW WenKai TC",
+      "x": 1538,
+      "y": 869,
+      "w": 441,
+      "h": 156,
+      "centerX": 0.75,
+      "centerY": -2.75
+    }
+  ]
+}

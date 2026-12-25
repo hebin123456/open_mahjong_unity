@@ -10,6 +10,7 @@ public sealed class HongqueMeldShape {
     public int ColourStep;
     public int NumberStep;
     public bool IsRainbow;
+    public bool IsDouble;
 }
 
 /// <summary>虹雀和牌分解：暗组列表 + 雀头（规则书 5.1.1 不允许雀头，恒为空）。</summary>
@@ -23,6 +24,7 @@ public sealed class HongqueWinScore {
     public int Points;
     public int Base;
     public int FanTotal;
+    public HongqueFanInfo[] Fans = Array.Empty<HongqueFanInfo>();
 }
 
 /// <summary>
@@ -31,9 +33,28 @@ public sealed class HongqueWinScore {
 /// </summary>
 public static class HongqueScoring {
     // 客户端提示：同一手牌+和牌张的计分结果只算一次，避免悬停/右侧提示重复计算分区与番种。
-    private static readonly Dictionary<string, HongqueWinScore> BestWinResultCache =
-        new Dictionary<string, HongqueWinScore>();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HongqueWinScore> BestWinResultCache =
+        new System.Collections.Concurrent.ConcurrentDictionary<string, HongqueWinScore>();
     private const int BestWinResultCacheLimit = 1024;
+
+    public static HongqueScoreHintInfo BuildWinHint(
+        List<int> hand, List<int[]> melds, HongqueWinHintContext context) {
+        if (HongqueWTips.IsActive) return HongqueWTips.BuildWinHint(hand, melds, context);
+        if (context == null || hand == null) return null;
+        var completeHand = new List<int>(hand);
+        if (!context.self_draw) {
+            if (string.IsNullOrEmpty(context.tile)) return null;
+            completeHand.Add(HongqueTileVisual.FromCode(context.tile));
+        }
+        HongqueWinScore score = BestWinResult(completeHand, melds,
+            context.self_draw, context.before_first_discard, context.wall_empty,
+            allowKongWin: context.self_draw);
+        return score == null ? null : new HongqueScoreHintInfo {
+            tile = context.tile, points = score.Points,
+            @base = score.Base, fan_total = score.FanTotal,
+            fans = Array.Empty<HongqueFanInfo>(),
+        };
+    }
 
     /// <summary>新对局/新牌局开始时清空计分缓存。</summary>
     public static void ClearCaches() {
@@ -211,21 +232,6 @@ public static class HongqueScoring {
         return false;
     }
 
-    private static List<int> OrderedTiles(HongqueMeldShape shape) {
-        if (shape.BaseKind == "sequence") {
-            List<int> ordered = shape.Tiles
-                .OrderBy(t => NumberOf(t))
-                .ThenBy(t => ColourOf(t))
-                .ToList();
-            // 与服务端 scoring._ordered_tiles 一致：递减顺子按数字降序读，
-            // 保证“同花（长度+花色对应）”的匹配方向一致——
-            // 递增与递减的同花色顺子可以互为双同花，漏掉反转会少算同花。
-            if (shape.NumberStep < 0) ordered.Reverse();
-            return ordered;
-        }
-        return shape.Tiles.OrderBy(t => ColourOf(t)).ToList();
-    }
-
     private static List<FanEntry> MergeEntries(List<FanEntry> entries) {
         Dictionary<string, FanEntry> merged = new Dictionary<string, FanEntry>();
         foreach (FanEntry item in entries) {
@@ -260,11 +266,11 @@ public static class HongqueScoring {
     }
 
     private static List<FanEntry> SameColourLayoutFans(List<HongqueMeldShape> shapes) {
-        // 同花系列：按（长度，花色对应）分组，组内取最高档，不同分组可复计。
+        // 规则书第 5 页：花色及重数一一对应，与牌组类型、数字方向及颜色环起点无关。
+        // 保留重复花色，统一排序后比较；仅用于计分，不改变手牌或牌组的显示顺序。
         Dictionary<string, int> buckets = new Dictionary<string, int>();
         foreach (HongqueMeldShape shape in shapes) {
-            List<int> ordered = OrderedTiles(shape);
-            string key = ordered.Count + "|" + string.Join(",", ordered.Select(ColourOf));
+            string key = shape.Tiles.Count + "|" + string.Join(",", shape.Tiles.Select(ColourOf).OrderBy(c => c));
             buckets.TryGetValue(key, out int count);
             buckets[key] = count + 1;
         }
@@ -325,6 +331,15 @@ public static class HongqueScoring {
         }
     }
 
+    private static bool IsMirror(List<List<int>> groups) {
+        var counts = groups.GroupBy(group => string.Join(",", group.Select(NumberOf).OrderBy(n => n)))
+            .ToDictionary(group => group.Key, group => group.Count());
+        return counts.Count > 0 && counts.All(group => {
+            string mirror = string.Join(",", group.Key.Split(',').Select(int.Parse).Reverse().Select(n => 10 - n));
+            return counts.TryGetValue(mirror, out int count) && count == group.Value;
+        });
+    }
+
     private static HongqueWinScore ScorePartition(
         List<List<int>> concealedPartition,
         List<int[]> meldMasks,
@@ -372,7 +387,7 @@ public static class HongqueScoring {
         fans.AddRange(SameShapeFans(shapes, "triplet",
             new Dictionary<int, (string, int)> { { 2, ("双同刻", 2) }, { 3, ("三同刻", 6) }, { 4, ("四同刻", 12) } }));
         fans.AddRange(SameShapeFans(shapes, "sequence",
-            new Dictionary<int, (string, int)> { { 2, ("双同顺", 2) }, { 3, ("三同顺", 6) }, { 4, ("四同顺", 12) } }));
+            new Dictionary<int, (string, int)> { { 2, ("双同顺", 1) }, { 3, ("三同顺", 3) }, { 4, ("四同顺", 6) } }));
         fans.AddRange(SameColourLayoutFans(shapes));
         FanEntry consecutive = ConsecutiveSequenceFan(shapes);
         if (consecutive != null) fans.Add(consecutive);
@@ -397,8 +412,8 @@ public static class HongqueScoring {
         else if (distinctColourLevels == allTiles.Count) fans.Add(new FanEntry { Name = "光谱", Value = 6 });
         else if (primaryColourCount == 2) fans.Add(new FanEntry { Name = "双色", Value = 12 });
         else if (primaryColourCount == 3) fans.Add(new FanEntry { Name = "三色", Value = 6 });
-        if (allTiles.Count > 0 && allTiles.All(t => ColourOf(t) % 2 == 0)) fans.Add(new FanEntry { Name = "全纯色", Value = 1 });
-        if (allTiles.Count > 0 && allTiles.All(t => ColourOf(t) % 2 == 1)) fans.Add(new FanEntry { Name = "全半色", Value = 1 });
+        if (allTiles.Count > 0 && allTiles.All(t => ColourOf(t) % 2 == 0)) fans.Add(new FanEntry { Name = "全纯色", Value = 2 });
+        if (allTiles.Count > 0 && allTiles.All(t => ColourOf(t) % 2 == 1)) fans.Add(new FanEntry { Name = "全半色", Value = 2 });
 
         List<int> numbers = allTiles.Select(NumberOf).Distinct().OrderBy(n => n).ToList();
         bool allTriplets = shapes.Count > 0 && shapes.All(s => s.BaseKind == "triplet");
@@ -415,6 +430,8 @@ public static class HongqueScoring {
                 }))) {
             fans.Add(new FanEntry { Name = "全带幺", Value = 2 });
         }
+
+        if (IsMirror(groups)) fans.Add(new FanEntry { Name = "镜像", Value = 2 });
 
         bool heavenly = selfDraw && beforeFirstDiscard && concealed;
         if (heavenly) fans.Add(new FanEntry { Name = "天和", Value = 18 });

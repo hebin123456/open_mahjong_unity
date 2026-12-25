@@ -10,7 +10,11 @@ internal static class YixingRuleBootstrap {
         RuleNameDictionary.WholeName[YixingGameState.SubRule] = "宜兴麻将";
         RuleNameDictionary.ShortName[YixingGameState.RuleId] = "宜兴";
         RuleNameDictionary.ShortName[YixingGameState.SubRule] = "宜兴";
+        YixingRecordSettlementCodec.RegisterRecordCodecs();
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateYixingReplayModule(),
+            CreateSettlementCodec = () => new YixingRecordSettlementCodec(),
+            BuildRoom = YixingRoomBuilder.Build,
             RuleId = YixingGameState.RuleId, DefaultSubRule = YixingGameState.SubRule,
             DisplayName = "宜兴麻将", LobbyName = "宜兴麻将", LobbyOrder = 10,
             LobbySubRules = new[] { new RuleLobbySubRule(YixingGameState.SubRule, "标准规", Description) },
@@ -32,7 +36,7 @@ internal static class YixingRuleBootstrap {
             ScoreboardFanText = q => $"{q.HuScore}分",
             RoundName = round => RoundTextDictionary.WindSeatRoundName(round),
             RoundSupplementText = info => info.yixing_info?.phase == "waiting_last_tile" ? "海底选择" : $"连庄{info.yixing_info?.dealer_streak ?? 0}次",
-            DefaultHepaiLimit = 0, HasFlowerReplacement = true, ReplacementFromTailEnd = true,
+            DefaultHepaiLimit = 0, HasFlowerReplacement = true,
             SupportsRobbedAddedKongSource = true,
             ReplayConcealedKongMask = (rule, tiles) => new[] {2,tiles[0],0,tiles[1],2,tiles[2],2,tiles[3]},
             RulebookKey = "yixing",

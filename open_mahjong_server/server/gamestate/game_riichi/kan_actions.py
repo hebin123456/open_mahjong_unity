@@ -1,17 +1,29 @@
 """Declare a kan first; only consume four tiles after all robbing claims pass."""
 from .action_check import check_action_jiagang, check_action_ankan, _normalize
-from .boardcast import broadcast_do_action
+from .broadcast import broadcast_do_action
 from ..public.hand_slot_utils import has_draw_slot, clear_draw_slot, resolve_is_mo_gang, remove_angang_tiles, remove_cut_tile
 from ..public.game_record_manager import player_action_record_angang, player_action_record_jiagang, append_action_tick
 
 
-async def begin_kan(game, kind, tile):
-    player = game.player_list[game.current_player_index]
-    normal = _normalize(tile)
-    actual = next(t for t in reversed(player.hand_tiles) if _normalize(t) == normal)
+async def reveal_pending_kan_dora(game, *, broadcast=True):
+    indicators = []
     while getattr(game, '_pending_kan_dora_count', 0) > 0:
         game._pending_kan_dora_count -= 1
-        await game._reveal_kan_dora()
+        indicator = await game._reveal_kan_dora(broadcast=broadcast)
+        if indicator is not None:
+            indicators.append(indicator)
+    return indicators
+
+
+async def begin_kan(game, kind, tile):
+    player = game.player_list[game.current_player_index]
+    # 岭上事件必须来自当前这次杠，不能跨杠沿用上一张补牌上下文。
+    if game.sub_rule != 'riichi/kansai':
+        game._rinshan_daiminkan_liable = None
+    game._post_kan_discard_player = None
+    normal = _normalize(tile)
+    actual = next(t for t in reversed(player.hand_tiles) if _normalize(t) == normal)
+    await reveal_pending_kan_dora(game)
     game._pending_kan = dict(kind=kind, normal=normal, actual=actual,
         is_mo_gang=resolve_is_mo_gang(player.hand_tiles, normal, draw_slot=has_draw_slot(player)))
     game.jiagang_tile = actual
@@ -73,7 +85,7 @@ async def rob_pending_kan(game):
         meld_index = player.combination_tiles.index(f"k{pending['normal']}")
         declared_tiles = list(player.combination_mask[meld_index][1::2])
     elif pending['kind'] == 'nuki':
-        declared_tiles = [44]
+        declared_tiles = [pending['actual']]
     else:
         declared_tiles = [t for t in player.hand_tiles if _normalize(t) == pending['normal']]
     actual=remove_cut_tile(player.hand_tiles,pending['actual'],pending['is_mo_gang'],draw_slot=has_draw_slot(player))

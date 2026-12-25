@@ -3,8 +3,14 @@
     <template #header>上传内容</template>
     <div class="upload-grid">
       <section class="upload-block">
-        <h3>牌面</h3>
-        <pre class="format-help">{{ FACE_HELP }}</pre>
+        <div class="block-head">
+          <h3>{{ faceKind === 'hongque_tile_face' ? '虹雀牌面' : '牌面' }}</h3>
+          <el-radio-group v-model="faceKind" size="small">
+            <el-radio-button label="tile_face">普通牌面</el-radio-button>
+            <el-radio-button label="hongque_tile_face">虹雀牌面</el-radio-button>
+          </el-radio-group>
+        </div>
+        <pre class="format-help">{{ faceKind === 'hongque_tile_face' ? HONGQUE_FACE_HELP : FACE_HELP }}</pre>
         <el-form label-width="72px" @submit.prevent="submitFace">
           <el-form-item label="名称">
             <el-input v-model="faceName" maxlength="64" show-word-limit />
@@ -29,7 +35,7 @@
         <h3>牌面背景</h3>
         <pre class="format-help">{{ BACKGROUND_HELP }}</pre>
         <div class="rights-notice">
-          <strong>分享美术资源规约</strong>
+          <span>分享美术资源规约</span>
           <ol>
             <li>上传内容须由你拥有版权，或取得明确允许非商业使用和公开分享的许可证。</li>
             <li>没有版权或许可证的资源只能私下使用，不能上传到平台分享站。</li>
@@ -65,7 +71,12 @@
         <el-table-column label="类型" width="100">
           <template #default="{ row }">{{ kindLabel(row.kind) }}</template>
         </el-table-column>
-        <el-table-column prop="name" label="名称" min-width="120" />
+        <el-table-column label="名称" min-width="160">
+          <template #default="{ row }">
+            {{ row.name }}
+            <TilePackPreview v-if="active && (row.kind === 'tile_face' || row.kind === 'hongque_tile_face')" :row="row" />
+          </template>
+        </el-table-column>
         <el-table-column label="描述" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.description || '—' }}</template>
         </el-table-column>
@@ -102,38 +113,53 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import playerApi from '@/api/playerClient'
+import TilePackPreview from '@/components/TilePackPreview.vue'
+
+defineProps({ active: Boolean })
 
 const FACE_HELP = `上传格式
 
-一个 .zip文件，并且在主文件夹下包含两个文件夹，文件夹下存储png图片：
+上传一个 .zip，直接放一套按牌面代号命名的 PNG 和一个 tiles.cfg。2D 手牌与 3D 牌面共用这套原图。
 
-文件夹1：手牌牌面/ 或 hand/  用于手牌显示，平台使用272*389的尺寸，但是上传文件没有高度与宽度要求，手牌牌面会通过固定的手牌宽度自动等比例匹配高度。
+PNG 保留原始比例及透明通道，不拉伸、不二次压缩。可在 tiles.cfg 分别设置 2D、3D 的整包默认位置和缩放，以及每张牌的微调。
 
-文件夹2：3D牌面/ 或 table/ 建议宽高比 1:1.33、400×532 像素（或 600×798），不符合推荐比例的图片将被拉伸，用于3D牌面渲染。
-
-所有卡牌遵循万子11-19、筒子21-29、索子31-39、东南西北41-44、中白发45-48、春夏秋冬梅兰竹菊51-58、红宝牌使用105、205、305标记0m、0p与0s，2代表纯白白板(如果卡牌默认白板是回型白板，可以添加此纯白白板作为可配置项使用)。以上手牌牌面与3D牌面都可以以包含透明通道的方式上传，这样可以通过牌面背景功能自定义替换不同的牌面背景。
+牌面代号：万子 11-19、筒子 21-29、索子 31-39、东南西北 41-44、中白发 45-47、春夏秋冬梅兰竹菊 51-58、通用花牌 59；红五万/筒/索为 105/205/305，纯白白板为 2。
 
 其他须知：
 
-1.png单边宽度或高度小于1024像素，单张大小小于500KB；总文件夹解压后小于20MB
+1. PNG 单边不超过 4096 像素，牌面单张不超过 4MB，背景和牌背单张不超过 8MB，压缩包及解压后总大小不超过 128MB；缺失牌面使用官方牌面递补。
 
-2.可以缺少部分牌面，缺少的内容会使用官方牌面递补
+2. 配置使用 UTF-8，支持 # 整行或行末注释。[2d]、[3d] 设置整包默认值，[2d.11]、[3d.11] 设置单牌相对调整；x/y 是位置百分比（-100～100），scale 是缩放百分比（25～200）。未配置时位置 0、缩放 100；单牌设置叠加在整包设置上。
 
-3.文件夹示例：
+3. 压缩包内容示例（不需要其他文件）：
+NewCardFace.zip
+├── 11.png
+├── 12.png
+├── 105.png
+└── tiles.cfg
 
-├── NewCardFace.zip/        # 上传的压缩包
+# tiles.cfg 示例
+[2d]
+x = 0
+y = 0
+scale = 100
+[3d]
+scale = 100
+[2d.11]
+y = 2 # 一万向上移动 2%
+[3d.11]
+scale = 95
 
-│   ├── 手牌牌面/                  # 存放手牌牌面
+也可直接上传 Unity「牌面设计 / 卡牌设计」导出的完整牌包，保留背景、牌背、颜色和全部微调。`
 
-│   ├── 3D牌面/                    # 存放3D牌面
 
-│   │   ├── 11.png/                # 牌面文件
+const HONGQUE_FACE_HELP = `虹雀牌面上传格式
 
-│   │   ├── 12.png/
+上传一个 .zip，直接放一套按虹雀牌面代号命名的 PNG（AX1.png～GY9.png，共 126 张彩色牌；可选包含 HX1.png～HX9.png 无色牌）。2D 手牌与 3D 桌牌共用这套单图。
 
-│   │   ├── 13.png/
+PNG 保留原始比例，2D 手牌固定宽度不拉伸，3D 桌牌等比居中铺满。推荐 3:4 比例（如 300×400 或 400×532），单边不超过 4096 像素，单张不超过 4MB，压缩包及解压后总大小不超过 128MB。
 
-│   │   ├── 105.png/               # 红宝牌`
+缺失牌面（包括未提供的 HX1～HX9 无色牌）在对局中自动回退官方内置虹雀牌面。不需要手牌/3D 分目录。`
 
 const BACKGROUND_HELP = `手牌牌面背景：用于在手牌牌面使用透明通道的情况下替换背景，默认尺寸 272*389。
 手牌牌背：用于在里宝牌区或者2D展示中显示牌背
@@ -143,6 +169,7 @@ const BACKGROUND_HELP = `手牌牌面背景：用于在手牌牌面使用透明�
 const faceInput = ref(null)
 const backgroundInput = ref(null)
 const resubmitInput = ref(null)
+const faceKind = ref('tile_face')
 const faceFile = ref(null)
 const backgroundFile = ref(null)
 const faceName = ref('')
@@ -157,7 +184,9 @@ const items = ref([])
 const resubmitRow = ref(null)
 
 function kindLabel(kind) {
-  return kind === 'tile_background' ? '牌面背景' : '牌面'
+  if (kind === 'tile_background') return '牌面背景'
+  if (kind === 'hongque_tile_face') return '虹雀牌面'
+  return '牌面'
 }
 
 function statusLabel(s) {
@@ -213,7 +242,7 @@ async function submitFace() {
   faceLoading.value = true
   try {
     const res = await postZip({
-      kind: 'tile_face',
+      kind: faceKind.value,
       name: faceName.value,
       description: faceDescription.value,
       file: faceFile.value,
@@ -336,10 +365,20 @@ onMounted(loadMine)
 .upload-block {
   min-width: 0;
 }
+.block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.block-head h3 {
+  margin: 0;
+}
 .upload-block h3 {
   margin: 0 0 10px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 400;
   white-space: nowrap;
 }
 .format-help {

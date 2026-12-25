@@ -18,7 +18,7 @@ RULES = {
     "guobiao": module.GuobiaoGameState, "qingque": module.QingqueGameState,
     "changsha": module.ChangshaGameState, "classical": module.ClassicalGameState,
     "riichi": module.RiichiGameState, "sichuan": module.SichuanGameState,
-    "xueliu": module.XueliuGameState, "jiandan": module.JiandanGameState,
+    "xueliu": module.XueliuGameState, "zhongyong": module.ZhongyongGameState,
     "taiwan": module.TaiwanGameState, "shanghai": module.ShanghaiGameState,
     "hongque": module.HongqueGameState, "free": module.FreeGameState,
 }
@@ -59,6 +59,37 @@ def make_room(users, rule="guobiao", room_type="custom"):
     return room
 
 
+@pytest.mark.parametrize("sub_rule", ["new_chinese/standard", "new_chinese/sanhua", "beijing/chipengti",
+                                      "wuhan/mil2025", "guobiao/standard"])
+def test_venue_id_follows_room_registration_into_replay(sub_rule):
+    from server.gamestate.public.game_record_manager import init_game_record
+
+    async def run():
+        rule = sub_rule.split("/")[0]
+        server = make_server(USERS)
+        manager = server.room_manager
+        server.db_manager.get_event.return_value = {"kind": "base", "status": "active"}
+        result = await manager.create_empty_event_room("venue-replay-test", rule,
+                                                       {"sub_rule": sub_rule}, broadcast=False)
+        assert result.success, result.message
+        room = next(iter(manager.rooms.values()))
+        seats = make_room(USERS)
+        for key in ("player_list", "player_settings", "ready_list", "host_user_id", "host_name"):
+            room[key] = seats[key]
+        gm = server.gamestate_manager
+        assert await gm.start_game(str(USERS[0]), room["room_id"], _paired_prepare=True) is None
+        state = gm.get_game_state_by_room_id(room["room_id"])
+        try:
+            init_game_record(state)
+            title = state.game_record["game_title"]
+            assert (title["sub_rule"], title["room_type"], title["event_id"]) == (
+                sub_rule, "events", "venue-replay-test")
+        finally:
+            await gm.cleanup_game_state_complete(gamestate_id=state.gamestate_id)
+
+    asyncio.run(run())
+
+
 @asynccontextmanager
 async def game(users=USERS, rule="guobiao", room_type="custom"):
     server = make_server(users)
@@ -94,6 +125,51 @@ def test_online_owner_can_leave_bot_lobby_without_ending_game():
             assert server.room_manager.allocate_match_room_id() != "1"
             assert await server.gamestate_manager.player_reconnect(USERS[0])
             assert server.players[str(USERS[0])].current_room_id is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("sub_rule", ["sichuan/doubles", "sichuan/xueliu_doubles"])
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_doubles_owner_can_sync_preserved_room_after_game_ends(sub_rule, disconnected):
+    from server.room.room_seats import get_seats
+
+    async def run():
+        server = make_server(USERS)
+        room = make_room(USERS, "sichuan")
+        room.update(sub_rule=sub_rule, team_by_seat=[0, 1, 0, 1])
+        get_seats(room)
+        server.room_manager.rooms["1"] = room
+        gm = server.gamestate_manager
+        game_type = module.XueliuGameState if "xueliu" in sub_rule else module.SichuanGameState
+        with patch.object(game_type, "run_game_loop", parked_loop):
+            try:
+                assert await gm.start_game(str(USERS[0]), "1", roster_revision=room["roster_revision"]) is None
+                state = gm.get_game_state_by_room_id("1")
+                await asyncio.sleep(0)
+                result = await server.room_manager.leave_room(str(USERS[0]), "1")
+                assert not result.success and "锁定" in result.message
+                assert server.players[str(USERS[0])].current_room_id == "1"
+                if disconnected:
+                    # Other players keep the match alive while its owner is in the background.
+                    await gm.player_disconnect(USERS[0])
+                    assert gm.is_user_in_active_game(USERS[0])
+                await gm.cleanup_game_state_complete(gamestate_id=state.gamestate_id)
+                assert not gm.is_user_in_active_game(USERS[0])
+                assert not room["is_game_running"] and room["ready_list"] == []
+                assert room["host_user_id"] == USERS[0]
+                assert room["player_list"] == USERS and room["team_by_seat"] == [0, 1, 0, 1]
+                # A fresh connection has no cached room id: membership must come from the roster.
+                server.players[str(USERS[0])].current_room_id = None
+                sync = await server.room_manager.sync_my_room(str(USERS[0]))
+                assert sync.success and sync.room_info["room_id"] == "1"
+                assert server.players[str(USERS[0])].current_room_id == "1"
+                for uid in USERS[1:]:
+                    await server.room_manager.set_player_ready(str(uid), "1", True, room["roster_revision"])
+                assert await gm.start_game(str(USERS[0]), "1", roster_revision=room["roster_revision"]) is None
+                assert gm.get_game_state_by_room_id("1") is not state
+            finally:
+                for gid in list(gm.gamestate_id_to_game_state):
+                    await gm.cleanup_game_state_complete(gamestate_id=gid)
     asyncio.run(run())
 
 
@@ -137,6 +213,28 @@ def test_bot_uid_ten_does_not_keep_game_alive():
             assert set(server.gamestate_manager.user_id_to_game_state) == {USERS[0]}
             await server.gamestate_manager.player_disconnect(USERS[0])
             assert state.lifecycle_state == "closed"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("rule", ["sichuan", "classical", "changsha", "riichi"])
+def test_game_task_completes_its_own_cleanup(rule):
+    async def run():
+        server = make_server(USERS)
+        gm = server.gamestate_manager
+        room = make_room(USERS, rule)
+        server.room_manager.rooms["1"] = room
+
+        async def finish_from_loop(state):
+            await gm.cleanup_game_state_complete(gamestate_id=state.gamestate_id)
+
+        with patch.object(RULES[rule], "run_game_loop", finish_from_loop):
+            assert await gm.start_game(str(USERS[0]), "1") is None
+            state = gm.get_game_state_by_room_id("1")
+            await asyncio.wait_for(state.game_task, timeout=2)
+        assert state.lifecycle_state == "closed"
+        assert not gm.gamestate_id_to_game_state
+        assert not room["is_game_running"]
+
     asyncio.run(run())
 
 
@@ -197,7 +295,9 @@ def test_stale_connection_cannot_disconnect_new_session():
         async with game() as (server, room, state):
             old = server.user_id_to_connection[USERS[0]]
             server.user_id_to_connection[USERS[0]] = SimpleNamespace(websocket=SimpleNamespace(send_json=AsyncMock()))
-            await server.gamestate_manager.player_disconnect(USERS[0], connection=old)
+            gm = server.gamestate_manager
+            assert await gm.player_reconnect(USERS[0])
+            await gm.player_disconnect(USERS[0], connection=old)
             assert "offline" not in state.player_list[0].tag_list
     asyncio.run(run())
 
@@ -321,7 +421,7 @@ def test_cancelled_opening_or_tactical_phase_drains_child_waits(phase_name):
                 broadcaster = "server.gamestate.game_sichuan.SichuanGameState.broadcast_dingque_ask"
                 coroutine = state._dingque_phase()
             elif phase_name == "xueliu":
-                broadcaster = "server.gamestate.game_sichuan.boardcast.broadcast_xueliu_throw_three_ask"
+                broadcaster = "server.gamestate.game_sichuan.broadcast.broadcast_xueliu_throw_three_ask"
                 coroutine = state._xueliu_throw_three_phase()
             else:
                 from server.gamestate.public.tactical_claim import tactical_grace_phase, init_tactical_round_state
@@ -329,7 +429,7 @@ def test_cancelled_opening_or_tactical_phase_drains_child_waits(phase_name):
                 state.tactical_grace_seconds = 60
                 state._tactical_action_snapshot = {0: ["chi_left"], 1: ["peng"], 2: [], 3: []}
                 state.action_dict = dict(state._tactical_action_snapshot)
-                broadcaster = "server.gamestate.game_guobiao.boardcast.broadcast_ask_other_action"
+                broadcaster = "server.gamestate.game_guobiao.broadcast.broadcast_ask_other_action"
                 coroutine = tactical_grace_phase(
                     state, "chi_left", 0, {"action_type": "chi_left"}, 33,
                     broadcast_do_action=AsyncMock(), broadcast_ask_other_action=AsyncMock(),

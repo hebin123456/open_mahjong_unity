@@ -6,6 +6,29 @@ using Newtonsoft.Json.Linq;
 /// 立直麻将牌谱回放：宝牌/场供。仍是 GameRecordManager partial，文件在族目录。
 /// </summary>
 public partial class GameRecordManager {
+    internal RuleReplayModule CreateRiichiReplayModule() => new RuleReplayModule {
+        ReservedWallTiles = 14,
+        Reset = () => washizuRecordOrders.Clear(),
+        Clear = () => washizuRecordOrders.Clear(),
+        InitializePlayers = InitializeWashizuRecordOrders,
+        ApplyBeforeMutation = ApplyWashizuOrderTick,
+        AfterVisibleMutation = RefreshWashizuOrderTick,
+        AfterSilentMutation = RefreshWashizuOrderTick,
+        StateActions = { "wo" },
+        SilentActions = { "wo" },
+        ConsumeWallTile = action => {
+            if (IsKansaiRecord() && (action == "gd" || action == "nd")) recordDeadWallCount--;
+            if (!IsWashizuRecord()) return false;
+            // Washizu kan replacements share the front pool with ordinary draws.
+            if (currentTilesList.Count > 0) {
+                consumedFromFront++; currentTilesList.RemoveAt(0); currentOriginalIndices.RemoveAt(0);
+            }
+            return true;
+        },
+        GetVisibleIndicators = () => recordRiichiDoraIndicators,
+    };
+
+    private bool IsKansaiRecord() => ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", "") == "riichi/kansai";
     private bool IsSanmaRecord() => ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", "") == "riichi/sanma";
     private int RecordPlayerCount => MahjongPlayerCount.ForSubRule(ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", ""));
     /// <summary>当前推演节点对应的场供立直棒数（开局值 + 宣告立直 - 和牌收走）。</summary>
@@ -19,10 +42,27 @@ public partial class GameRecordManager {
         return RecordManifest()?.RecordTracksRiichiField == true;
     }
 
-    /// <summary>立直及香港牌谱起手分（按 original 0~3），从牌谱读取，不按当前规则回推。</summary>
+    public bool IsVisibleRecordDora(int tile) {
+        if (gameRecord?.gameTitle != null && !ReadGameTitleBool(gameRecord.gameTitle, "dora_tips", true))
+            return false;
+        if (RecordRuleManifest?.RuleId == DuocaiGameState.RuleId) {
+            bool isDuocaiRiichi = recordDuocaiInfo?.variant == "riichi"
+                || (string.IsNullOrEmpty(recordDuocaiInfo?.variant) && ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", "") == "duocai/riichi");
+            return isDuocaiRiichi && RiichiDoraHints.MatchesDuocai(tile, recordDuocaiInfo?.indicators);
+        }
+        if (!IsRiichiRuleRecord() || gameRecord?.gameTitle == null) return false;
+        bool red = !gameRecord.gameTitle.TryGetValue("red_dora", out object value)
+            || !bool.TryParse(value?.ToString(), out bool enabled) || enabled;
+        if (IsKansaiRecord() && (tile == 44 || Riichi.RiichiTileUtil.IsKansaiColor(tile))) return true;
+        return RiichiDoraHints.Matches(tile, recordRiichiDoraIndicators, IsSanmaRecord() || IsKansaiRecord(), red);
+    }
+
+    /// <summary>采用起手分的规则由牌谱读取原始座位分数。</summary>
     private int[] GetRecordStartingScoresByOriginal() {
         var scores = new int[4];
-        if ((!IsRiichiRuleRecord() && !IsHongKongRecord()) || gameRecord?.gameTitle == null) return scores;
+        bool fourSeas = ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", "") == RegionalTurnGameState.FourSeas;
+        if ((!IsRiichiRuleRecord() && !IsHongKongRecord() && !fourSeas && RecordRuleManifest?.RuleId != "vietnamese"
+            && RecordRuleManifest?.RuleId != "duocai") || gameRecord?.gameTitle == null) return scores;
         var gt = gameRecord.gameTitle;
         if (gt.TryGetValue("starting_scores", out object arrObj)) {
             if (arrObj is JArray arr && arr.Count >= RecordPlayerCount) {
@@ -63,17 +103,33 @@ public partial class GameRecordManager {
     /// </summary>
     private void ResetRecordRiichiFieldState(Round roundData) {
         recordRiichiDoraIndicators.Clear();
-        if (roundData?.riichi?.doraMarker >= 10) {
+        recordRiichiSticks = 0;
+        recordInitialRiichiSticks = 0;
+        recordRiichiTenbousClearedAfterHu = false;
+        // 所有规则的初始化/跳转都会调用这里；非日麻不能把暗牌山当作公开宝牌。
+        if (!IsRiichiRuleRecord()) return;
+        if (IsKansaiRecord()) recordDeadWallCount = 10;
+        if (IsWashizuRecord()) {
+            if (roundData?.washizu?.dora_indicators != null)
+                recordRiichiDoraIndicators.AddRange(roundData.washizu.dora_indicators);
+            recordDeadWallCount = roundData?.washizu?.dead_wall_count ?? 13;
+        } else if (roundData?.riichi?.doraMarker >= 10) {
             recordRiichiDoraIndicators.Add(roundData.riichi.doraMarker);
         } else if (roundData?.tilesList != null && roundData.tilesList.Count >= 6) {
-            recordRiichiDoraIndicators.Add(roundData.tilesList[roundData.tilesList.Count - 6]);
+            recordRiichiDoraIndicators.Add(roundData.tilesList[roundData.tilesList.Count - (IsKansaiRecord() ? 10 : 6)]);
         }
         recordRiichiSticks = roundData?.riichi?.riichiSticks ?? 0;
         recordInitialRiichiSticks = recordRiichiSticks;
-        recordRiichiTenbousClearedAfterHu = false;
     }
 
     private void ApplyRecordRiichiDoraTick(int doraTile) {
+        if (IsKansaiRecord()) recordDeadWallCount += 2;
+        if (IsWashizuRecord() && currentTilesList.Count > 0) {
+            int index = currentTilesList.Count-1;
+            consumedBackIndices.Add(currentOriginalIndices[index]);
+            currentTilesList.RemoveAt(index);currentOriginalIndices.RemoveAt(index);
+            recordDeadWallCount--;
+        }
         recordRiichiDoraIndicators.Add(doraTile);
     }
 
@@ -114,19 +170,13 @@ public partial class GameRecordManager {
     }
 
     /// <summary>将推演后的宝牌/本场/场供同步到 RoundPanel。</summary>
-    private void RefreshRecordRiichiRoundPanel() {
+    private void RefreshRecordRiichiIndicators() {
+        DoraTileSheen.RefreshAll();
         if (!IsRiichiRuleRecord() || RoundPanel.Instance == null) return;
         if (!gameRecord.gameRound.rounds.TryGetValue(currentRoundIndex, out Round roundData)) return;
 
         int honba = roundData.riichi?.honba ?? 0;
-        var initialDora = new List<int>();
-        var kanDora = new List<int>();
-        if (recordRiichiDoraIndicators.Count > 0) {
-            initialDora.Add(recordRiichiDoraIndicators[0]);
-            for (int i = 1; i < recordRiichiDoraIndicators.Count; i++) {
-                kanDora.Add(recordRiichiDoraIndicators[i]);
-            }
-        }
-        RoundPanel.Instance.RefreshRiichi(honba, recordRiichiSticks, initialDora, kanDora);
+        RoundPanel.Instance.RefreshIndicators(RiichiGameState.RuleId,
+            RoundIndicatorDisplay.Riichi(honba, recordRiichiSticks, recordRiichiDoraIndicators));
     }
 }

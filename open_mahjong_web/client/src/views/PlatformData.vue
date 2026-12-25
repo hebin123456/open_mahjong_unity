@@ -5,6 +5,26 @@
     </p>
 
     <section class="section-card">
+      <div class="rule-filters">
+        <div class="rule-filter">
+          <label for="platform-main-rule">主规则</label>
+          <el-select
+            id="platform-main-rule"
+            :model-value="activeRuleDef?.rule"
+            filterable
+            aria-label="数据统计主规则"
+            @change="onMainRuleChange"
+          >
+            <el-option v-for="r in mainRuleOptions" :key="r.value" :value="r.value" :label="r.label" />
+          </el-select>
+        </div>
+        <div class="rule-filter">
+          <label for="platform-sub-rule">子规则</label>
+          <el-select id="platform-sub-rule" v-model="activeRule" filterable aria-label="数据统计子规则" @change="onRuleChange">
+            <el-option v-for="r in subRuleOptions" :key="r.key" :value="r.key" :label="r.label" :class="{ standard: r.standard }" />
+          </el-select>
+        </div>
+      </div>
       <div class="totals-toolbar">
         <h3 class="section-title">{{ totalsTitle }}</h3>
         <div class="tier-bar">
@@ -14,7 +34,7 @@
             @change="onTierClick"
           >
             <el-radio-button
-              v-for="t in TOTALS_TIER_OPTIONS"
+              v-for="t in totalsTierOptions"
               :key="t.value"
               :value="t.value"
             >{{ t.label }}</el-radio-button>
@@ -40,19 +60,19 @@
       </div>
       <div v-loading="loading">
             <div v-if="activeTierTotals" class="stats-grid">
-              <div v-for="row in buildPlatformStatsRows(activeTierTotals)" :key="row.label" class="stats-cell">
-                <span class="stats-label">{{ row.label }}</span>
+              <div v-for="row in buildPlatformStatsRows(activeTierTotals, { rule: activeRule })" :key="row.label" class="stats-cell">
+                <span class="stats-label">{{ translateRuleText(row.label, locale, activeRuleDef?.rule || activeRule) }}</span>
                 <span class="stats-value">{{ row.value }}</span>
               </div>
             </div>
             <p v-else class="empty-hint">{{ selectedEventId ? '暂无该比赛累计数据' : '暂无该场次累计数据' }}</p>
-            <el-collapse class="fan-collapse">
+            <el-collapse v-if="activeRuleDef?.fan_stats" class="fan-collapse">
               <el-collapse-item name="fan">
                 <template #title>
                   <span class="fan-collapse-title">番种出现次数（{{ fanDictSize }}）</span>
                 </template>
                 <div class="fan-toolbar">
-                  <el-radio-group v-model="fanTier" size="small" class="fan-toolbar-group">
+                  <el-radio-group v-if="activeRuleDef?.rule === 'guobiao'" v-model="fanTier" size="small" class="fan-toolbar-group">
                     <el-radio-button value="all">全部</el-radio-button>
                     <el-radio-button value="low">1-3番</el-radio-button>
                     <el-radio-button value="mid">4-24番</el-radio-button>
@@ -120,16 +140,18 @@
       <div v-loading="loading" class="chart-wrap">
         <div ref="sceneChartRef" class="chart-box"></div>
       </div>
-      <el-table :data="dailyTable" size="small" empty-text="暂无数据" max-height="360" class="detail-table">
-        <el-table-column label="日期" prop="stat_date" width="120" />
-        <el-table-column
-          v-for="t in dailyColumnOptions"
-          :key="t.value"
-          :label="t.label"
-          :prop="t.value"
-          min-width="100"
-        />
-      </el-table>
+      <div class="table-scroll">
+        <el-table :data="dailyTable" size="small" empty-text="暂无数据" max-height="360" class="detail-table">
+          <el-table-column label="日期" prop="stat_date" width="120" />
+          <el-table-column
+            v-for="t in dailyColumnOptions"
+            :key="t.value"
+            :label="t.label"
+            :prop="t.value"
+            min-width="100"
+          />
+        </el-table>
+      </div>
     </section>
 
     <section class="section-card">
@@ -137,73 +159,75 @@
         <h3 class="section-title">最近对局牌谱</h3>
         <span class="records-hint">{{ recordsHint }} · 共 {{ recentTotal }} 局</span>
       </div>
-      <el-table
-        :data="recentRecords"
-        size="small"
-        class="records-table"
-        v-loading="loadingRecords"
-        empty-text="暂无对局记录"
-      >
-        <el-table-column label="牌谱 ID" min-width="140">
-          <template #default="{ row }">
-            <span class="cell-game-id" :title="row.game_id">{{ row.game_id }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="时间" width="150">
-          <template #default="{ row }">
-            <span class="cell-time">{{ formatRecordDate(row.created_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="场次" min-width="100">
-          <template #default="{ row }">
-            <span class="cell-scene">{{ sceneLabel(row) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="局制" width="80">
-          <template #default="{ row }">
-            <span class="cell-mode">{{ gameTypeLabel(row.match_type) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="同桌" min-width="200">
-          <template #default="{ row }">
-            <el-tooltip effect="dark" placement="top">
-              <template #content>
-                <div v-for="p in row.players" :key="p.user_id" class="tip-player">
-                  <span class="rank-badge" :class="`rank-${p.rank}`">{{ p.rank }}</span>
-                  {{ p.username }}
-                  <span :class="scoreClass(p.score)">{{ formatScore(p.score) }}</span>
-                  <span :class="scoreClass(p.pt_change)"> · PT {{ formatPtChange(p.pt_change) }}</span>
-                </div>
-              </template>
-              <span class="cell-players">{{ playersSummary(row) }}</span>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="168" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              v-if="row.rule === 'guobiao'"
-              link
-              type="warning"
-              size="small"
-              tag="a"
-              :href="`/2d/record/${encodeURIComponent(row.game_id)}`"
-              target="_blank"
-              rel="noopener noreferrer"
-            >2D</el-button>
-            <el-button
-              link
-              type="success"
-              size="small"
-              tag="a"
-              :href="`/game-unity?recordId=${encodeURIComponent(row.game_id)}`"
-              target="_blank"
-              rel="noopener noreferrer"
-            >3D</el-button>
-            <el-button link type="primary" size="small" @click="downloadOne(row.game_id)">JSON</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div class="table-scroll">
+        <el-table
+          :data="recentRecords"
+          size="small"
+          class="records-table"
+          v-loading="loadingRecords"
+          empty-text="暂无对局记录"
+        >
+          <el-table-column label="牌谱 ID" min-width="140">
+            <template #default="{ row }">
+              <span class="cell-game-id" :title="row.game_id">{{ row.game_id }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="时间" width="150">
+            <template #default="{ row }">
+              <span class="cell-time">{{ formatRecordDate(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="场次" min-width="100">
+            <template #default="{ row }">
+              <span class="cell-scene">{{ sceneLabel(row) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="局制" width="80">
+            <template #default="{ row }">
+              <span class="cell-mode">{{ gameTypeLabel(row.match_type) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="同桌" min-width="200">
+            <template #default="{ row }">
+              <el-tooltip effect="dark" placement="top">
+                <template #content>
+                  <div v-for="p in row.players" :key="p.user_id" class="tip-player">
+                    <span class="rank-badge" :class="`rank-${p.rank}`">{{ p.rank }}</span>
+                    {{ p.username }}
+                    <span :class="scoreClass(p.score)">{{ formatScore(p.score) }}</span>
+                    <span :class="scoreClass(p.pt_change)"> · PT {{ formatPtChange(p.pt_change) }}</span>
+                  </div>
+                </template>
+                <span class="cell-players">{{ playersSummary(row) }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="168" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.rule === 'guobiao'"
+                link
+                type="warning"
+                size="small"
+                tag="a"
+                :href="`/2d/record/${encodeURIComponent(row.game_id)}`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >2D</el-button>
+              <el-button
+                link
+                type="success"
+                size="small"
+                tag="a"
+                :href="`/game-unity?recordId=${encodeURIComponent(row.game_id)}`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >3D</el-button>
+              <el-button link type="primary" size="small" @click="downloadOne(row.game_id)">JSON</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
       <div class="records-foot">
         <el-pagination
           v-model:current-page="recordsPage.current"
@@ -223,6 +247,16 @@
 </template>
 
 <script setup>
+import { locale } from '@/i18n'
+import { translateRuleText } from '@/i18n/fanNames'
+import { statisticsSelection } from '@/utils/statisticsCatalog'
+import { PLATFORM_RULE_GROUPS, platformSubRuleOptions } from '@/utils/platformRuleFilters'
+import {
+  STATISTICS_SCENE_LABELS as TIER_LABEL,
+  platformSceneOptions,
+  platformSceneSelection,
+  platformRecordsScope,
+} from '@/utils/statisticsScenes'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -245,16 +279,38 @@ const route = useRoute()
 const router = useRouter()
 const auth = usePlayerAuthStore()
 
-const TIER_OPTIONS = [
-  { value: 'beginner', label: '初级场' },
-  { value: 'intermediate', label: '中级场' },
-  { value: 'advanced', label: '高级场' },
-  { value: 'mcrpl', label: 'mcrpl' },
-]
-const TOTALS_TIER_OPTIONS = [...TIER_OPTIONS, { value: 'total', label: '总计' }]
-const TIER_LABEL = Object.fromEntries(TOTALS_TIER_OPTIONS.map((t) => [t.value, t.label]))
 const MODE_LABELS = { '4/4': '全庄战', '3/4': '东西战', '2/4': '半庄战', '1/4': '东风战' }
-const fanDictSize = Object.keys(GUOBIAO_FAN_DICT).length
+const activeRule = ref('guobiao')
+const activeRuleDef = computed(() => statisticsSelection(activeRule.value))
+const mainRuleOptions = PLATFORM_RULE_GROUPS
+const subRuleOptions = computed(() => platformSubRuleOptions(activeRuleDef.value?.rule))
+const onMainRuleChange = (rule) => {
+  const options = platformSubRuleOptions(rule)
+  const next = options[0]
+  if (!next || next.key === activeRule.value) return
+  activeRule.value = next.key
+  onRuleChange()
+}
+const tierOptions = computed(() => platformSceneOptions(activeRule.value))
+const totalsTierOptions = computed(() => [...tierOptions.value, { value: 'total', label: '总计' }])
+const currentFanDict = ref(GUOBIAO_FAN_DICT)
+const fanDictSize = computed(() => new Set([
+  ...Object.keys(currentFanDict.value || {}),
+  ...Object.values(sceneTierFans.value).flatMap(fans => Object.keys(fans || {})),
+]).size)
+const onRuleChange = () => {
+  totalsTierTab.value = platformSceneSelection(activeRule.value, totalsTierTab.value)
+  fanTier.value = 'all'
+  recordsPage.current = 1
+  sceneTotals.value = []
+  sceneDaily.value = []
+  sceneTierFans.value = {}
+  currentFanDict.value = {}
+  fanChart?.dispose()
+  fanChart = null
+  loadStats()
+  loadRecentRecords()
+}
 const showFanPercent = ref(false)
 const fanTier = ref('all')
 const fanView = ref('table')
@@ -280,6 +336,7 @@ const makeRange = (days, endDateStr) => {
 }
 
 const loading = ref(false)
+let statsController = null
 const loadingRecords = ref(false)
 const meta = ref({})
 const sceneTotals = ref([])
@@ -318,17 +375,17 @@ const selectedEventName = computed(() => {
 })
 
 const totalsTitle = computed(() =>
-  selectedEventId.value ? `${selectedEventName.value} 历史总计` : '天梯场次历史总计'
+  selectedEventId.value ? `${selectedEventName.value} 历史总计` : '场次历史总计'
 )
 const dailyTitle = computed(() =>
-  selectedEventId.value ? `${selectedEventName.value} 每日对局数` : '天梯场次每日对局数'
+  selectedEventId.value ? `${selectedEventName.value} 每日对局数` : '场次每日对局数'
 )
 const recordsHint = computed(() =>
-  selectedEventId.value ? selectedEventName.value : (TIER_LABEL[totalsTierTab.value] || '天梯')
+  selectedEventId.value ? selectedEventName.value : (TIER_LABEL[totalsTierTab.value] || '全部场次')
 )
 
 const dailyColumnOptions = computed(() => {
-  if (!selectedEventId.value) return TIER_OPTIONS
+  if (!selectedEventId.value) return tierOptions.value
   if (selectedEventId.value === 'all') {
     const fromDaily = [...new Set(sceneDaily.value.map((r) => r.match_tier).filter(Boolean))]
     const fromEvents = eventOptions.value.filter((ev) => ev.game_count > 0).map((ev) => ev.event_id)
@@ -354,7 +411,7 @@ const activeTierTotals = computed(() => {
   if (totalsTierTab.value === 'total') {
     const row = sceneTotals.value.find((r) => r.match_tier === 'total')
     if (row) return row
-    const rows = sceneTotals.value.filter((r) => TIER_OPTIONS.some((t) => t.value === r.match_tier))
+    const rows = sceneTotals.value.filter((r) => tierOptions.value.some((t) => t.value === r.match_tier))
     return rows.length ? sumSceneTotals(rows) : null
   }
   return sceneTotals.value.find((r) => r.match_tier === totalsTierTab.value) || null
@@ -366,13 +423,13 @@ const tierFanEntries = computed(() => {
       || sumTierFans(sceneTierFans.value, Object.keys(sceneTierFans.value).filter((k) => k !== 'total')))
     : (totalsTierTab.value === 'total'
       ? (sceneTierFans.value.total
-        || sumTierFans(sceneTierFans.value, TIER_OPTIONS.map((t) => t.value)))
+        || sumTierFans(sceneTierFans.value, tierOptions.value.map((t) => t.value)))
       : sceneTierFans.value[totalsTierTab.value]);
   const entries = buildAllFanEntries(
     fans,
-    GUOBIAO_FAN_DICT,
+    currentFanDict.value || {},
     activeTierTotals.value?.win_count,
-    GUOBIAO_FAN_VALUES,
+    activeRuleDef.value?.rule === 'guobiao' ? GUOBIAO_FAN_VALUES : {},
     fanSort.value,
   )
   const tier = fanTier.value
@@ -396,6 +453,7 @@ const gameTypeLabel = (matchType) => {
 }
 
 const sceneLabel = (row) => {
+  if (row.room_type === 'custom') return TIER_LABEL.custom
   if (row.room_type === 'events' || selectedEventId.value) {
     if (row.event_name) return row.event_name
     if (row.event_id) return eventLabelMap.value[row.event_id] || row.event_id
@@ -551,9 +609,8 @@ const loadRecentRecords = async () => {
     const res = await axios.get('/api/platform/recent-records', {
       signal: controller.signal,
       params: {
-        ...(selectedEventId.value
-          ? { event_id: selectedEventId.value }
-          : (totalsTierTab.value === 'total' ? {} : { match_tier: totalsTierTab.value })),
+        rule: activeRule.value,
+        ...platformRecordsScope(totalsTierTab.value, selectedEventId.value),
         limit: recordsPage.size,
         offset,
       },
@@ -578,9 +635,12 @@ const onRecordsSizeChange = () => {
 }
 
 const loadStats = async () => {
+  statsController?.abort()
+  const controller = new AbortController()
+  statsController = controller
   loading.value = true
   try {
-    const params = {}
+    const params = { rule: activeRule.value, room_type: 'all' }
     if (dateRange.value?.length === 2) {
       params.date_from = dateRange.value[0]
       params.date_to = dateRange.value[1]
@@ -588,10 +648,12 @@ const loadStats = async () => {
       params.days = 30
     }
     if (selectedEventId.value) params.event_id = selectedEventId.value
-    const res = await axios.get('/api/platform/stats', { params })
+    const res = await axios.get('/api/platform/stats', { params, signal: controller.signal })
+    if (controller.signal.aborted) return
     const payload = res.data?.data || {}
     sceneTotals.value = payload.totals || []
-    sceneTierFans.value = payload.fans || {}
+    sceneTierFans.value = activeRuleDef.value?.fan_stats ? payload.fans || {} : {}
+    currentFanDict.value = activeRuleDef.value?.fan_stats ? payload.fan_dict || {} : {}
     sceneDaily.value = payload.daily || []
     eventOptions.value = payload.events || eventOptions.value
     meta.value = res.data?.meta || {}
@@ -601,12 +663,13 @@ const loadStats = async () => {
     await nextTick()
     renderSceneChart()
   } catch (e) {
+    if (controller.signal.aborted) return
     ElMessage.error('获取平台数据失败')
     sceneTotals.value = []
     sceneTierFans.value = {}
     sceneDaily.value = []
   } finally {
-    loading.value = false
+    if (statsController === controller) loading.value = false
   }
 }
 
@@ -636,6 +699,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  statsController?.abort()
   recentRecordsController?.abort()
   window.removeEventListener('resize', handleResize)
   sceneChart?.dispose()
@@ -644,6 +708,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.standard { color: #8a5700; background: #fff4cf; font-weight: 700; }
 .platform-data { color: #1f2329; }
 .as-of-tip {
   margin: 0 0 14px;
@@ -658,9 +723,29 @@ onBeforeUnmount(() => {
   background: #fff;
   border: 1px solid #ebeef5;
   border-radius: 8px;
-  padding: 16px;
+  padding: clamp(10px, 2.5vw, 16px);
   margin-bottom: 16px;
+  min-width: 0;
 }
+.rule-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.rule-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 220px;
+  max-width: 280px;
+  min-width: 0;
+}
+.rule-filter label {
+  font-size: 13px;
+  color: #606266;
+}
+.rule-filter .el-select { width: 100%; }
 .section-head {
   display: flex;
   flex-wrap: wrap;
@@ -695,8 +780,10 @@ onBeforeUnmount(() => {
   padding: 0 16px;
 }
 .event-select {
-  width: 200px;
-  flex-shrink: 0;
+  flex: 0 1 200px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .event-select :deep(.el-select__wrapper),
 .event-select :deep(.el-input__wrapper) {
@@ -722,11 +809,12 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
 }
-.filter-row :deep(.filter-daterange) { width: 260px !important; flex: 0 0 260px; min-width: 0; max-width: 100%; }
+.filter-row :deep(.filter-daterange) { width: 100% !important; flex: 1 1 240px; min-width: 0; max-width: 100%; }
+.filter-row > .el-button + .el-button { margin-left: 0; }
 .filter-row :deep(.filter-daterange .el-range-input) { min-width: 0; }
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 10px 16px;
   margin-bottom: 12px;
 }
@@ -738,8 +826,8 @@ onBeforeUnmount(() => {
   background: #f4f5f7;
   border-radius: 6px;
 }
-.stats-label { font-size: 12px; color: #909399; }
-.stats-value { font-size: 15px; font-weight: 600; }
+.stats-label { font-size: 12px; color: #909399; overflow-wrap: anywhere; }
+.stats-value { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .empty-hint { font-size: 13px; color: #909399; margin: 8px 0; }
 .fan-collapse { margin-top: 8px; }
 .fan-collapse-title { flex: 1; min-width: 0; }
@@ -752,31 +840,40 @@ onBeforeUnmount(() => {
 }
 .fan-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   gap: 6px 12px;
 }
 .fan-chart {
   width: 100%;
-  height: 360px;
+  height: clamp(240px, 42vw, 360px);
   min-width: 0;
 }
 .fan-item {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   font-size: 13px;
   padding: 4px 0;
   border-bottom: 1px dashed #ebeef5;
 }
 .fan-item--zero .fan-name,
 .fan-item--zero .fan-count { color: #c0c4cc; }
-.fan-name { color: #606266; }
-.fan-count { font-weight: 600; color: #409eff; }
+.fan-name { color: #606266; min-width: 0; overflow-wrap: anywhere; }
+.fan-count { font-weight: 600; color: #409eff; flex-shrink: 0; }
 .fan-percent { margin-left: 5px; font-size: 12px; font-weight: 500; color: #909399; }
 .fan-item--zero .fan-percent { color: #c0c4cc; }
-.chart-wrap { margin-bottom: 12px; }
-.chart-box { width: 100%; height: 320px; min-width: 0; }
+.chart-wrap { margin-bottom: 12px; min-width: 0; }
+.chart-box { width: 100%; height: clamp(220px, 38vw, 320px); min-width: 0; }
 .detail-table { margin-top: 8px; }
-.records-hint { font-size: 12px; color: #94a3b8; }
+.records-hint { font-size: 12px; color: #94a3b8; overflow-wrap: anywhere; }
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .records-table { width: 100%; }
 :deep(.records-table .el-table__cell) { padding: 4px 0; }
 :deep(.records-table th.el-table__cell) {
@@ -786,11 +883,11 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid #dcdfe6;
 }
 :deep(.records-table td.el-table__cell) { border-color: #eef0f3; }
-.cell-game-id { font-size: 12px; font-family: Consolas, Menlo, monospace; color: #303133; }
+.cell-game-id { font-size: 12px; font-family: Consolas, Menlo, monospace; color: #303133; word-break: break-all; }
 .cell-time { font-size: 12px; color: #64748b; font-family: Consolas, Menlo, monospace; }
 .cell-scene { font-size: 12px; color: #303133; }
 .cell-mode { font-size: 12px; color: #64748b; font-family: Consolas, Menlo, monospace; }
-.cell-players { font-size: 12px; color: #64748b; cursor: help; }
+.cell-players { font-size: 12px; color: #64748b; cursor: help; overflow-wrap: anywhere; }
 .tip-player { font-size: 12px; line-height: 1.7; }
 .tip-player .pos { color: #ff7a7a; font-weight: 700; }
 .tip-player .neg { color: #6ee06e; font-weight: 700; }
@@ -811,18 +908,15 @@ onBeforeUnmount(() => {
 .rank-4 { background: #ff7a7a; color: #fff; }
 .records-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   margin-top: 10px;
 }
 .records-foot :deep(.el-pagination) { flex-wrap: wrap; row-gap: 8px; max-width: 100%; }
-@media (max-width: 720px) {
-  .section-card { padding: 12px; }
-  .tier-group { display: flex; flex-wrap: wrap; row-gap: 6px; max-width: 100%; }
-  .tier-group :deep(.el-radio-button__inner) { padding-left: 10px; padding-right: 10px; }
-  .filter-row { width: 100%; }
-  .filter-row :deep(.filter-daterange) { width: 100% !important; flex-basis: 100%; }
-  .filter-row > .el-button + .el-button { margin-left: 0; }
-  .records-foot { justify-content: flex-start; }
-  .records-foot :deep(.el-pagination) { justify-content: flex-start; }
+/* 触屏设备放大点击目标（输入方式判断，不是视口断点） */
+@media (pointer: coarse) {
+  .tier-group { flex-wrap: wrap; row-gap: 6px; max-width: 100%; }
+  .tier-group :deep(.el-radio-button__inner) { min-height: 40px; line-height: 38px; padding-inline: 12px; }
+  .filter-row .el-button { min-height: 44px; }
 }
 </style>

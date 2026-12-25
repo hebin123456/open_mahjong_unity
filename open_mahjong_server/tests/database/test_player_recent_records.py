@@ -11,8 +11,11 @@ import psycopg2
 from psycopg2.extras import Json
 from psycopg2.pool import ThreadedConnectionPool
 import pytest
+from server.records.store import publish_table
 
 from server.database import player_recent_records as recent
+from server.database.inventory import ensure_inventory_tables
+from server.database.statistics_catalog import BY_KEY
 from server.gamestate.public.guobiao_win_snapshot import (
     capture_guobiao_win, restore_guobiao_best_wins, SNAPSHOT_VERSION,
 )
@@ -23,18 +26,28 @@ UIDS = [10000001, 10000002, 10000003, 10000004]
 
 
 def replay(rule="guobiao", category="custom", fan=24, day=0, ticks=None, hands=None, seats=None):
+    definition = BY_KEY.get(rule, {})
+    source_rule = definition.get("rule", rule)
+    count = definition.get("player_count", 4)
+    modes = definition.get("custom_modes") or ["1/4"]
+    win = (["hu_riichi", 0, "hu_self", fan, 30, ["清一色", "自摸"], [0] * count]
+           if source_rule == "riichi" else ["hu_self", 0, fan, ["清一色", "自摸"], [0] * count, 22])
     return {
         "game_title": {
-            "rule": rule, "sub_rule": rule + "/standard", "room_type": category,
+            "rule": source_rule, "sub_rule": definition.get("sub_rule", rule + "/standard"),
+            "room_type": category, "match_type": modes[0],
+            "match_tier": "beginner" if category == "match" else None,
             "end_time": (datetime(2026, 1, 1) + timedelta(days=day)).isoformat(),
-            **{f"p{i}_uid": uid for i, uid in enumerate(UIDS)},
+            **{f"p{i}_uid": uid for i, uid in enumerate(UIDS[:count])},
         },
         "game_round": {"round_index_1": {
-            "round_index": 1, "seats": seats or [0, 1, 2, 3], "start_player_index": 0,
-            **{f"p{i}_tiles": list((hands or {}).get(i, HAND)) for i in range(4)},
+            "round_index": 1, "seats": seats or list(range(count)), "start_player_index": 0,
+            **{f"p{i}_tiles": list((hands or {}).get(i, HAND)) for i in range(count)},
             "action_ticks": ticks if ticks is not None else [
-                ["d", 22], ["hu_self", 0, fan, ["清一色", "自摸"], [0, 0, 0, 0], 22], ["end"],
+                ["d", 22], win, ["end"],
             ],
+            # Saved Sichuan fan is independent of the payment stored in hu_score.
+            **({"win_fan_by_tick": {"1": fan}} if source_rule == "sichuan" and ticks is None else {}),
         }},
     }
 
@@ -152,7 +165,7 @@ def test_broken_round_reported_and_other_rounds_still_restored():
 
 
 @pytest.fixture
-def database():
+def database(monkeypatch):
     dsn = os.environ.get("OM_RECENT_TEST_DSN")
     if not dsn:
         pytest.skip("设置 OM_RECENT_TEST_DSN 才运行独立 PostgreSQL 集成测试")
@@ -165,21 +178,41 @@ def database():
     manager = SimpleNamespace(_get_connection=pool.getconn, _put_connection=pool.putconn)
     with connection(manager) as conn:
         with conn.cursor() as cursor:
+            from server.records.store import ensure_tables as ensure_match_records
+            ensure_match_records(cursor)
             cursor.execute("""
-                CREATE TABLE game_records (game_id VARCHAR(16) PRIMARY KEY, record JSONB NOT NULL,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+                CREATE TABLE users (user_id BIGINT PRIMARY KEY, is_tourist BOOLEAN NOT NULL DEFAULT FALSE);
+                CREATE TABLE user_settings (user_id BIGINT PRIMARY KEY REFERENCES users, profile_image_id INT DEFAULT 1);
                 CREATE TABLE game_player_records (
-                    game_id VARCHAR(16) REFERENCES game_records(game_id), user_id BIGINT,
+                    game_id VARCHAR(16) REFERENCES game_record_tables(game_id), user_id BIGINT,
                     username TEXT, score INT, rank INT CHECK (rank BETWEEN 1 AND 4),
-                    original_player_index INT, rule VARCHAR(10), sub_rule TEXT, match_type TEXT,
+                    original_player_index INT, rule VARCHAR(96), sub_rule TEXT, match_type TEXT,
                     room_type TEXT, match_tier TEXT, event_id TEXT, title_used INT,
                     character_used INT, profile_used INT, voice_used INT, avatar_frame_used INT DEFAULT 0,
                     pt_change NUMERIC DEFAULT 0,
                     PRIMARY KEY (game_id, user_id));
             """)
+            cursor.executemany("INSERT INTO users(user_id) VALUES(%s)", [(uid,) for uid in UIDS])
+            ensure_inventory_tables(cursor)
             from server.database.riichi.record_stats import ensure_schema
             ensure_schema(cursor)
             recent.ensure_schema(cursor)
+            from server.database.riichi.record_stats import BASE_KEYS
+            fields = [key for key in BASE_KEYS if key != "total_games"]
+            cursor.execute(f"""CREATE TABLE game_player_metrics(
+                game_id VARCHAR(16), user_id BIGINT, username TEXT, rule VARCHAR(96),
+                sub_rule VARCHAR(96), room_type TEXT, match_tier TEXT, event_id TEXT,
+                game_type TEXT, match_type TEXT, score INT, rank INT,
+                {','.join(key + ' INT DEFAULT 0' for key in fields)},
+                created_at TIMESTAMPTZ DEFAULT NOW(), fan_stats JSONB,
+                PRIMARY KEY(game_id,user_id))""")
+    # These tests exercise replay/statistics transactions; wallet transactions
+    # use the separate inventory integration fixture.
+    from server.database import commerce
+    from server.database.game_rewards import build_currency_reward
+    monkeypatch.setattr(commerce, "prepare_game_reward",
+        lambda cursor, record, indexed_ids, **_: build_currency_reward(record, indexed_ids, []))
+    monkeypatch.setattr(commerce, "settle_game_reward", lambda *args, **kwargs: None)
     yield manager
     pool.closeall()
     with admin.cursor() as cursor:
@@ -199,22 +232,37 @@ def connection(manager):
 
 def insert_game(manager, game_id, record, rank=1, update=True):
     with connection(manager) as conn, conn.cursor() as cursor:
-        cursor.execute("INSERT INTO game_records (game_id, record) VALUES (%s, %s)", (game_id, Json(record)))
+        from server.records.format import PAIRED_RULES
+        if record["game_title"]["sub_rule"] in PAIRED_RULES:
+            record["game_title"].update(duplicate_match_id="test-" + game_id, duplicate_table="open")
+        publish_table(cursor, game_id, record, [])
         title = record["game_title"]
+        players = []
         for i in range(4):
+            if f"p{i}_uid" not in title:
+                continue
             cursor.execute("""
-                INSERT INTO game_player_records (game_id, user_id, rule, room_type, rank, match_type)
-                VALUES (%s, %s, %s, %s, %s, '1/4')
-            """, (game_id, title[f"p{i}_uid"], title["rule"], title["room_type"], rank))
+                INSERT INTO game_player_records (game_id, user_id, rule, sub_rule, room_type, rank, match_type,
+                    original_player_index, match_tier)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (game_id, title[f"p{i}_uid"], title["rule"], title["sub_rule"], title["room_type"], rank,
+                  title["match_type"], i, title.get("match_tier")))
+            players.append(SimpleNamespace(user_id=title[f"p{i}_uid"], username=f"u{i}", score=0,
+                original_player_index=i, record_counter=SimpleNamespace(rank_result=rank)))
+        from server.database.scene_stats import record_game_metrics
+        record_game_metrics(manager, game_id, record, players, title, cursor=cursor)
+        cursor.execute("UPDATE game_player_metrics SET created_at=%s WHERE game_id=%s",
+                       (recent.ended_at(record, datetime.now()), game_id))
         if update:
             recent.update_player_recent_records(cursor, game_id, record)
 
 
 def test_live_all_rules_scopes_ten_games_and_lifetime_best(database):
     for r, rule in enumerate(recent.RULES):
+        count = BY_KEY[rule]["player_count"]
         for c, category in enumerate(recent.CATEGORIES):
             for day in range(12):
-                insert_game(database, f"{r}{c}{day:02}", replay(rule, category, day=day, fan=88 if day == 0 else 8), rank=day % 4 + 1)
+                insert_game(database, f"{r}{c}{day:02}", replay(rule, category, day=day, fan=88 if day == 0 else 8), rank=day % count + 1)
     for game_id, rule, category in [("free", "free", "custom"), ("events", "guobiao", "events")]:
         insert_game(database, game_id, replay(rule, category, fan=999))
     bot_record = replay(fan=999)
@@ -222,11 +270,13 @@ def test_live_all_rules_scopes_ten_games_and_lifetime_best(database):
     insert_game(database, "robot", bot_record)
     for uid in UIDS:
         data = recent.get_player_recent_records(database, uid)
-        assert set(data) == set(recent.RULES) | {"riichi_sanma", "sichuan_xueliu_exchange"}
+        assert set(data) == set(recent.RULES)
         for rule in recent.RULES:
+            count = BY_KEY[rule]["player_count"]
             for category in recent.CATEGORIES:
                 values = data[rule][category]
-                assert [entry["rank"] for entry in values["placements"]] == [i % 4 + 1 for i in range(2, 12)]
+                expected = [i % count + 1 for i in range(2, 12)] if uid in UIDS[:count] else []
+                assert [entry["rank"] for entry in values["placements"]] == expected, (rule, category, uid)
                 if rule == "guobiao" and uid == UIDS[0]:
                     assert values["big_win"]["total_fan"] == 88
                 else:
@@ -249,17 +299,20 @@ def test_lifetime_record_survives_more_than_thirty_games_and_updates(database):
 
 
 @pytest.mark.parametrize("rule", recent.RULES)
-def test_real_rule_save_entry_updates_in_same_transaction(database, monkeypatch, rule):
-    from server.database import scene_stats
-    monkeypatch.setattr(scene_stats, "record_game_metrics", lambda *args: None)
+def test_real_rule_save_entry_updates_in_same_transaction(database, rule):
     from server.database.db_manager import DatabaseManager
-    # Regional variants use the shared generic record adapter.
-    save = getattr(DatabaseManager, f"store_{rule}_game_record", DatabaseManager.store_taiwan_game_record)
+    definition = BY_KEY[rule]
+    family = "nanque" if definition["sub_rule"] == "zhongyong/nanque" else definition["rule"]
+    save = getattr(DatabaseManager, f"store_{family}_game_record", DatabaseManager.store_taiwan_game_record)
+    uids = UIDS[:definition["player_count"]]
     players = [SimpleNamespace(user_id=uid, username=f"u{i}", score=0, original_player_index=i,
-                               record_counter=SimpleNamespace(rank_result=i + 1)) for i, uid in enumerate(UIDS)]
-    game_id = save(database, replay(rule), players, "custom", "1/4")
+                               record_counter=SimpleNamespace(rank_result=i + 1)) for i, uid in enumerate(uids)]
+    record = replay(rule)
+    if definition["sub_rule"] in {"sichuan/doubles_duplicate", "sichuan/xueliu_doubles_duplicate"}:
+        record["game_title"].update(duplicate_match_id="recent-fixture-" + rule, duplicate_table="open")
+    game_id = save(database, record, players, "custom", record["game_title"]["match_type"])
     assert game_id
-    for i, uid in enumerate(UIDS):
+    for i, uid in enumerate(uids):
         data = recent.get_player_recent_records(database, uid)[rule]["custom"]
         assert [(entry["game_id"], entry["rank"]) for entry in data["placements"]] == [(game_id, i + 1)]
 
@@ -283,7 +336,7 @@ def test_incomplete_replay_is_reported_and_retried_after_repair(database):
     data = recent.get_player_recent_records(database, UIDS[0])["guobiao"]["custom"]
     assert len(data["placements"]) == 1 and data["big_win"] is None
     with connection(database) as conn, conn.cursor() as cursor:
-        cursor.execute("UPDATE game_records SET record = %s WHERE game_id = 'broken'", (Json(replay()),))
+        cursor.execute("UPDATE game_replays SET record = jsonb_set(record,'{tables,main,payload}',%s) WHERE game_id = 'broken'", (Json(replay()),))
     assert recent.retry_player_recent_record_errors(database) == {"processed": 1, "errors": 0, "complete": True}
     assert recent.get_player_recent_records(database, UIDS[0])["guobiao"]["custom"]["big_win"]["total_fan"] == 24
 
@@ -298,7 +351,7 @@ def test_invalid_added_kan_is_a_recoverable_replay_error():
 def test_record_and_summary_rollback_together(database):
     with pytest.raises(RuntimeError), connection(database) as conn, conn.cursor() as cursor:
         record = replay()
-        cursor.execute("INSERT INTO game_records (game_id, record) VALUES ('rollback', %s)", (Json(record),))
+        publish_table(cursor, "rollback", record, [])
         cursor.execute("""
             INSERT INTO game_player_records (game_id, user_id, rule, room_type, rank, match_type)
             VALUES ('rollback', %s, 'guobiao', 'custom', 1, '1/4')
@@ -306,7 +359,7 @@ def test_record_and_summary_rollback_together(database):
         recent.update_player_recent_records(cursor, "rollback", record)
         raise RuntimeError("failure before commit")
     with connection(database) as conn, conn.cursor() as cursor:
-        cursor.execute("SELECT COUNT(*) FROM game_records")
+        cursor.execute("SELECT COUNT(*) FROM game_replays")
         assert cursor.fetchone()[0] == 0
     data = recent.get_player_recent_records(database, UIDS[0])["guobiao"]["custom"]
     assert data == {"placements": [], "big_win": None}

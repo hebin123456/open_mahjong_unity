@@ -1,4 +1,5 @@
 import asyncio
+import random
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -7,7 +8,7 @@ import pytest
 from .ShanxiGameState import ShanxiGameState
 from ...game_calculation.shanxi import rules as sx
 from ..public.game_record_manager import init_game_record, init_game_round
-from ..game_taiwan.boardcast import _build_do_action_payload
+from ..game_taiwan.broadcast import _build_do_action_payload
 
 BASE=[11,12,13,21,22,23,31,32,33,17,18,19]
 
@@ -40,6 +41,24 @@ def test_136_tiles_13_tile_hand_deal_is_deterministic():
     first=list(state.tiles_list)
     state.init_tiles()
     assert first==state.tiles_list
+
+
+def test_opening_hand_retains_actual_deal_order_for_client_animation():
+    state=make_state()
+    state.master_seed=4727
+    state.init_tiles()
+    wall=[tile for tile in sx.TILES for _ in range(4)]
+    random.Random(state.round_random_seed).shuffle(wall)
+    expected=[[] for _ in range(4)]
+    for group in range(3):
+        for seat in range(4):
+            start=group*16+seat*4
+            expected[seat].extend(wall[start:start+4])
+    for seat in range(4): expected[seat].append(wall[48+seat])
+    expected[0].append(wall[52])
+    assert [p.hand_tiles for p in state.player_list]==expected
+    assert any(hand!=sorted(hand) for hand in expected)
+    assert state.tiles_list==wall[53:]
 
 
 def test_ready_cut_is_concealed_and_not_claimable():
@@ -251,7 +270,7 @@ def test_settlement_records_full_zero_sum_payment_with_seat_remap(self_draw):
 
 
 def test_reconnect_snapshot_hides_ready_discard_and_preserves_locks():
-    from ..game_taiwan.boardcast import send_reconnect_game_state
+    from ..game_taiwan.broadcast import send_reconnect_game_state
     state=make_state()
     p=state.player_list[0]
     p.hand_tiles=BASE+[47,16]
@@ -262,7 +281,7 @@ def test_reconnect_snapshot_hides_ready_discard_and_preserves_locks():
         viewer=state.player_list[index]
         socket=SimpleNamespace(send_json=AsyncMock())
         state.game_server.user_id_to_connection[viewer.user_id]=SimpleNamespace(websocket=socket)
-        with patch("server.gamestate.game_taiwan.boardcast.reconnected_send_pending_ask",new_callable=AsyncMock):
+        with patch("server.gamestate.game_taiwan.broadcast.reconnected_send_pending_ask",new_callable=AsyncMock):
             asyncio.run(send_reconnect_game_state(state,viewer))
         info=socket.send_json.await_args.args[0]["game_info"]
         assert info["room_rule"]=="shanxi" and info["sub_rule"]==sx.SUB_RULE

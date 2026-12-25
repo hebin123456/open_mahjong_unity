@@ -1,21 +1,24 @@
+from ..public.ask_timing import get_ask_elapsed
+from ..public.action_window import expire_optional_claims, prepare_action_window, start_waiting_clocks
 from ..public.claim_protection import begin_claim_protection_interval, finalize_claim_protection
-from .boardcast import _send_do_action_payload_to_viewer, broadcast_update_dora
+from .broadcast import _send_do_action_payload_to_viewer, broadcast_update_dora
+from .kan_actions import reveal_pending_kan_dora
 """
 立直麻将等待行为：在古典逻辑基础上新增 riichi_cut 动作处理。
 """
 import asyncio
 from ..public.lifecycle import start_owned_task
-import time
 import logging
-from .rule_logic import option, ankan_allowed, record_pao_call
+from .rule_logic import option, record_pao_call
 
 from .action_check import (
     check_action_after_cut,
     refresh_waiting_tiles,
     compute_kuikae_forbidden,
     _chi_pair_has_valid_discard,
+    hand_kong_candidates,
 )
-from .boardcast import broadcast_do_action, broadcast_ready_status, broadcast_declare_riichi, broadcast_riichi_accepted, broadcast_refresh_player_tag_list
+from .broadcast import broadcast_do_action, broadcast_ready_status, broadcast_declare_riichi, broadcast_riichi_accepted, broadcast_refresh_player_tag_list
 from ..public.logic_common import get_index_relative_position
 from ..public.game_record_manager import (
     player_action_record_cut,
@@ -43,13 +46,8 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize(tile: int) -> int:
-    if tile == 105:
-        return 15
-    if tile == 205:
-        return 25
-    if tile == 305:
-        return 35
-    return tile
+    from ...game_calculation.riichi.washizu_tiles import normalize
+    return normalize(tile)
 
 
 def _is_kuikae_forbidden_cut(player, tile_id: int) -> bool:
@@ -71,15 +69,21 @@ def _pick_timeout_cut_tile(player) -> int:
 def _is_valid_cut_action(self, player_index: int, action_data: dict) -> bool:
     action_type = action_data.get("action_type")
     player = self.player_list[player_index]
+    from .washizu import enabled, valid_call_choice
+    if getattr(self, 'sub_rule', None) == 'riichi/kansai':
+        if action_type == 'peng':
+            return valid_call_choice(player, action_type, action_data.get('chi_combo_index', 0))
+        if action_type in ('cut', 'riichi_cut'):
+            tile = action_data.get('TileId')
+            if tile not in player.hand_tiles or _normalize(tile) == 44:
+                return False
+    if enabled(self) and action_type in ('chi_left', 'chi_mid', 'chi_right', 'peng'):
+        return valid_call_choice(player, action_type, action_data.get('chi_combo_index', 0))
     if action_type == 'nuki':
         from .nuki_actions import can_nuki
         return can_nuki(self, player_index)
-    if action_type == 'angang':
-        return ankan_allowed(self, player, action_data.get('target_tile'))
-    if action_type == 'jiagang':
-        target = action_data.get('target_tile')
-        return ('riichi' not in player.tag_list and f'k{_normalize(target)}' in player.combination_tiles
-                and any(_normalize(t) == _normalize(target) for t in player.hand_tiles))
+    if action_type in ('angang', 'jiagang'):
+        return _normalize(action_data.get('target_tile')) in hand_kong_candidates(self, player_index)[action_type]
     if action_type not in ("cut", "riichi_cut"):
         return True
     tile_id = action_data.get("TileId")
@@ -110,16 +114,9 @@ def _ron_eligible_indexes_from_action_dict(action_dict) -> list[int]:
 
 
 async def wait_action(self):
-    self.waiting_players_list = []
+    prepare_action_window(self)
+    start_waiting_clocks(self)
     self._pending_ron_claims = {}
-    used_time = 0
-
-    for i in range(len(self.player_list)):
-        while not self.action_queues[i].empty():
-            try:
-                self.action_queues[i].get_nowait()
-            except Exception:
-                break
 
     # 真实玩家立直后若只剩 "cut"，给客户端 0.5 秒提交自动摸切；超时后服务端强制摸切。
     # AI 仍进入自动行为入口，由 AI 统一停顿后提交摸切，保证视觉节奏一致。
@@ -129,7 +126,6 @@ async def wait_action(self):
         is_riichi = "riichi" in cur_player.tag_list or "daburu_riichi" in cur_player.tag_list
         if is_riichi and cur_player.user_id > 10 and self.action_dict.get(cur, []) == ["cut"]:
             self.waiting_players_list = [cur]
-            self.action_events[cur].clear()
             try:
                 await asyncio.wait_for(self.action_events[cur].wait(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -137,7 +133,10 @@ async def wait_action(self):
             if not self.action_queues[cur].empty():
                 action_data = await self.action_queues[cur].get()
                 if action_data.get("action_type") == "cut" and _is_valid_cut_action(self, cur, action_data):
-                    await _do_cut(self, cur, dict(action_data), is_riichi=False)
+                    cut = dict(action_data)
+                    # Forced post-riichi discards are normal play for this window.
+                    cut.pop("_server_automatic_discard", None)
+                    await _do_cut(self, cur, cut, is_riichi=False)
                     return
             forced_tile = _pick_timeout_cut_tile(cur_player)
             draw_slot = has_draw_slot(cur_player)
@@ -153,18 +152,21 @@ async def wait_action(self):
         ron_eligible_snapshot = sorted(set(_ron_eligible_indexes_from_action_dict(self.action_dict))
                                        | set(getattr(self, '_ron_shape_waiters', [])))
 
-    for player_index, action_list in self.action_dict.items():
-        if action_list:
-            self.waiting_players_list.append(player_index)
-            self.action_events[player_index].clear()
-
     player_index = None
     action_data = None
     action_type = None
 
     timeout_grace = 0 if self.game_status == "waiting_ready" else self.step_time
 
-    while self.waiting_players_list and any(self.player_list[i].remaining_time + timeout_grace > used_time for i in self.waiting_players_list):
+    while self.waiting_players_list:
+        expire_optional_claims(self)
+        if action_type is not None and should_interrupt_wait_for_action(
+                self, action_type, self.waiting_players_list, self.action_dict):
+            self.waiting_players_list.clear()
+            break
+        if not any(self.player_list[i].remaining_time + timeout_grace > get_ask_elapsed(self, i)
+                   for i in self.waiting_players_list):
+            break
         task_list = []
         task_to_player = {}
         for waiting_player_index in self.waiting_players_list:
@@ -174,27 +176,30 @@ async def wait_action(self):
         timer_task = start_owned_task(self, asyncio.sleep(1))
         task_list.append(timer_task)
 
-        time_start = time.time()
         done, pending = await asyncio.wait(task_list, return_when=asyncio.FIRST_COMPLETED)
-        time_end = time.time()
 
         for t in pending:
             t.cancel()
 
         for t in done:
             if t == timer_task:
-                used_time += 1
+                continue
             else:
                 temp_player_index = task_to_player[t]
                 temp_action_data = await self.action_queues[temp_player_index].get()
-                self.action_events[temp_player_index].clear()
+                if self.action_queues[temp_player_index].empty():
+                    self.action_events[temp_player_index].clear()
                 temp_action_type = temp_action_data.get("action_type")
                 temp_action_data = dict(temp_action_data)
                 if not _is_valid_cut_action(self, temp_player_index, temp_action_data):
+                    if self.game_status in ('waiting_hand_action', 'onlycut_after_action'):
+                        # The client closes its controls on submission. Restore
+                        # this same ask without advancing its tick or restarting time.
+                        from .broadcast import reconnected_send_pending_ask
+                        await reconnected_send_pending_ask(self, self.player_list[temp_player_index].user_id)
                     continue
 
-                used_time += time_end - time_start
-                used_int_time = int(used_time)
+                used_int_time = int(get_ask_elapsed(self, temp_player_index))
                 if timeout_grace > 0 and used_int_time >= timeout_grace:
                     self.player_list[temp_player_index].remaining_time -= (used_int_time - timeout_grace)
 
@@ -206,10 +211,6 @@ async def wait_action(self):
                 if temp_action_type in RON_HU_ACTIONS and collect_ron_mode(getattr(self, "hepai_way", "head_bump")):
                     record_ron_claim(self, temp_player_index, temp_action_type)
 
-                do_interrupt = should_interrupt_wait_for_action(
-                    self, temp_action_type, self.waiting_players_list, self.action_dict
-                )
-
                 if not action_data:
                     action_data = dict(temp_action_data)
                     action_type = temp_action_type
@@ -219,12 +220,20 @@ async def wait_action(self):
                     action_type = temp_action_type
                     player_index = temp_player_index
 
-                if do_interrupt:
-                    self.waiting_players_list = []
-
     if self.waiting_players_list:
         for i in self.waiting_players_list:
             self.player_list[i].remaining_time = 0
+
+    if getattr(self, 'kansai_fourth_choice', False):
+        self.game_status = 'END' if action_type == 'hu_self' else 'deal_card_after_gang'
+        self.hu_class = 'hu_self' if action_type == 'hu_self' else None
+        return
+    if (getattr(self, 'sub_rule', None) == 'riichi/kansai' and self.game_status == 'waiting_action_qianggang'
+            and (self._pending_kan or {}).get('kind') == 'nuki' and action_type in ('peng', 'gang')
+            and not self._pending_ron_claims):
+        from .kansai_actions import expose_called_north
+        await expose_called_north(self)
+        self._first_round_valid = False
 
     match self.game_status:
         case "waiting_hand_action":
@@ -262,8 +271,19 @@ async def wait_action(self):
             else:
                 player = self.player_list[self.current_player_index]
                 draw_slot = has_draw_slot(player)
-                is_moqie = draw_slot
-                tile_id = player.hand_tiles[-1] if draw_slot else _pick_timeout_cut_tile(player)
+                if self.sub_rule == 'riichi/kansai':
+                    from .nuki_actions import can_nuki, begin_nuki
+                    if (can_nuki(self, self.current_player_index)
+                            and (_normalize(player.hand_tiles[-1]) == 44 or
+                                 _normalize(_pick_timeout_cut_tile(player)) in
+                                 {_normalize(t) for t in player.kuikae_forbidden_tiles})):
+                        await begin_nuki(self)
+                        return
+                    tile_id = _pick_timeout_cut_tile(player)
+                    is_moqie = draw_slot and tile_id == player.hand_tiles[-1]
+                else:
+                    is_moqie = draw_slot
+                    tile_id = player.hand_tiles[-1] if draw_slot else _pick_timeout_cut_tile(player)
                 remove_cut_tile(player.hand_tiles, tile_id, is_moqie, draw_slot=draw_slot)
                 clear_draw_slot(player)
                 await _execute_cut(self, self.current_player_index, tile_id, is_moqie, None, is_riichi=False, already_removed=True, is_timeout_action=True)
@@ -339,8 +359,15 @@ async def wait_action(self):
                     combination_target = f"s{normal_tile + 1}"
                     combination_mask = [1, tile_id, 0, r1, 0, r2]
                 elif action_type == "peng":
-                    r1 = _remove_by_normal(self.player_list[player_index].hand_tiles, normal_tile)
-                    r2 = _remove_by_normal(self.player_list[player_index].hand_tiles, normal_tile)
+                    from .washizu import enabled
+                    if enabled(self) or self.sub_rule == "riichi/kansai":
+                        p = self.player_list[player_index]
+                        r1, r2 = p.chi_candidates['peng'][action_data.get('chi_combo_index', 0)]
+                        p.hand_tiles.remove(r1)
+                        p.hand_tiles.remove(r2)
+                    else:
+                        r1 = _remove_by_normal(self.player_list[player_index].hand_tiles, normal_tile)
+                        r2 = _remove_by_normal(self.player_list[player_index].hand_tiles, normal_tile)
                     self.player_list[player_index].combination_tiles.append(f"k{normal_tile}")
                     rel = get_index_relative_position(player_index, self.current_player_index, len(self.player_list))
                     combination_target = f"k{normal_tile}"
@@ -556,6 +583,11 @@ async def _execute_cut(
     player.discard_riichi_flags.append(horizontal_flag)
     player.kuikae_forbidden_tiles = []
     player.riichi_marker_pending = False
+    from .realtime_hand import note_cut
+    if is_timeout_action:
+        from ..public.disconnect_score import track_automatic_discard
+        track_automatic_discard(self, player)
+    player._realtime_cut_key = note_cut(self, player, tile_id, is_moqie, cut_tile_index)
     player_action_record_cut(self, cut_tile=tile_id, is_moqie=is_moqie, is_riichi_horizontal=horizontal_flag)
 
     if self.current_player_index == 0:
@@ -578,17 +610,23 @@ async def _execute_cut(
 
     # Update dora before scoring the response snapshot, but send its notification
     # after the discard. No second hand analysis and no change to scoring order.
-    new_indicators = []
-    while getattr(self, "_pending_kan_dora_count", 0) > 0:
-        self._pending_kan_dora_count -= 1
-        indicator = await self._reveal_kan_dora(broadcast=False)
-        if indicator is not None:
-            new_indicators.append(indicator)
+    new_indicators = await reveal_pending_kan_dora(self, broadcast=False)
     refresh_waiting_tiles(self, self.current_player_index)
-    if option(self, 'furiten_clear') == 'discard':
+    if option(self, 'furiten_clear') == 'discard' and player.temp_furiten_drawn:
         player.temp_furiten = False
+    player.temp_furiten_drawn = False
     tags_changed = self.sync_furiten_tags()
-    self.action_dict = check_action_after_cut(self, tile_id)
+    is_post_kan_discard = getattr(self, "_post_kan_discard_player", None) == player_index
+    self.action_dict = check_action_after_cut(
+        self,
+        tile_id,
+        is_riichi_declaration=is_riichi,
+        is_post_kan_discard=is_post_kan_discard,
+    )
+    if is_post_kan_discard:
+        self._post_kan_discard_player = None
+    # 岭上包付只对大明杠后的第一张补牌自摸有效，摸后切牌即消费事件。
+    self._rinshan_daiminkan_liable = None
     if getattr(self, "_pending_four_kan_abort", False):
         self.action_dict = {i: [a for a in acts if a.startswith("hu") or a == "pass"]
                             for i, acts in self.action_dict.items()}
@@ -628,10 +666,11 @@ async def _execute_cut(
 
 
 def _is_first_discard_untouched(self, player_index: int) -> bool:
-    """双立直条件：本家尚未弃牌，且此前无人吃、碰或杠（包括暗杠）。"""
+    """双立直条件：本家尚未弃牌，且此前无人鸣牌、暗杠或成功拔北。"""
     if self.player_list[player_index].discard_origin_tiles:
         return False
-    return not any(p.combination_tiles for p in self.player_list)
+    # 拔北不占副露组，但同样中断全桌首巡；已经成立的双立直不受后续拔北影响。
+    return not any(p.combination_tiles or p.huapai_list for p in self.player_list)
 
 
 def _commit_pending_riichi(self):
@@ -647,6 +686,8 @@ def _commit_pending_riichi(self):
             p.pending_riichi = False
             p.score -= 1000
             self.riichi_sticks += 1
+            from .doubles import accepted_deposit
+            accepted_deposit(self, p)
             p.riichi_paid_this_round = True
             player_action_record_riichi(self, player_index=p.player_index, is_daburu=p.pending_daburu)
             if option(self, 'ippatsu') and not getattr(p, "skip_ippatsu", False) and "ippatsu" not in p.tag_list:
@@ -680,6 +721,7 @@ def _apply_passed_ron_furiten(self, ron_eligible_indexes):
     for pi in ron_eligible_indexes:
         p = self.player_list[pi]
         p.temp_furiten = True
+        p.temp_furiten_drawn = False
         if "riichi" in p.tag_list or "daburu_riichi" in p.tag_list:
             p.riichi_furiten = True
 

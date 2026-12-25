@@ -12,6 +12,26 @@ function normalizeName(name) {
   return { value: text };
 }
 
+router.get('/pending-counts', async (req, res) => {
+  try {
+    const result = await pool.query(`SELECT
+      COUNT(*) FILTER (WHERE kind = 'event')::int AS event,
+      COUNT(*) FILTER (WHERE kind = 'base')::int AS base
+      FROM (
+        SELECT kind FROM event_applications WHERE status = 'pending'
+        UNION ALL
+        SELECT e.kind FROM event_profile_change_requests r
+        INNER JOIN events e ON e.event_id = r.event_id
+        WHERE r.status = 'pending'
+      ) AS pending_reviews`);
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, data: result.rows[0] || { event: 0, base: 0 } });
+  } catch (error) {
+    console.error('admin application counts:', error.message);
+    res.status(500).json({ success: false, message: '获取待审核数量失败' });
+  }
+});
+
 router.get('/', async (req, res) => {
   try {
     const status = String(req.query.status || '').trim();
@@ -41,7 +61,7 @@ router.get('/', async (req, res) => {
       `SELECT a.application_id, a.applicant_user_id, a.name, a.description, a.remark, a.reason,
               a.planned_start_at, a.planned_end_at, a.kind,
               a.status, a.reviewer_user_id, a.review_note, a.event_id,
-              a.organizer_name, a.organizer_phone, a.remark_history,
+              a.team_icon_url, a.organizer_name, a.organizer_phone, a.remark_history,
               a.created_at, a.updated_at, a.reviewed_at,
               u.username AS applicant_username
        FROM event_applications a
@@ -124,9 +144,9 @@ router.post('/:id/approve', async (req, res) => {
       ? { forbid_tourist: true, auto_approve: true, create_room_permission: 'registered', member_can_create_room: true, unregistered_can_create_room: false, unregistered_can_ready: false }
       : { forbid_tourist: false, auto_approve: false, create_room_permission: 'admin', member_can_create_room: false, unregistered_can_create_room: false, unregistered_can_ready: false };
     await client.query(
-      `INSERT INTO events (event_id, name, description, status, created_by, kind, entry_config)
-       VALUES ($1, $2, $3, 'registered', $4, $5, $6::jsonb)`,
-      [eventId, eventName, eventDescription, req.admin.userId, kind, JSON.stringify(entryConfig)]
+      `INSERT INTO events (event_id, name, description, status, created_by, kind, entry_config, team_icon_url)
+       VALUES ($1, $2, $3, 'registered', $4, $5, $6::jsonb, $7)`,
+      [eventId, eventName, eventDescription, req.admin.userId, kind, JSON.stringify(entryConfig), application.team_icon_url || '']
     );
     await client.query(
       `INSERT INTO event_admins (event_id, user_id, role, added_by)

@@ -23,6 +23,8 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
     private Vector2 _splitBaseSize = Vector2.zero;
     private ScoreHistoryMainFanCell _hoveredCell;
     private ScoreHistoryMainFanCell _pinnedCell;
+    private RoundSettlementSnapshot displayedSnapshot;
+    private string displayedSubRule;
 
     public bool IsPinned => _pinnedCell != null;
 
@@ -37,6 +39,8 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
     }
 
     private void OnEnable() {
+        ConfigManager.OnLanguageChanged += RefreshLocalizedText;
+        RefreshLocalizedText();
         if (Instance == null || Instance == this) {
             Instance = this;
         }
@@ -89,7 +93,7 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
         if (canvas == null) return null;
 
         var root = new GameObject("ScoreHistoryFanTooltip", typeof(RectTransform), typeof(CanvasGroup));
-        root.transform.SetParent(canvas.transform, false);
+        root.transform.SetParent(NotificationManager.Instance ? NotificationManager.Instance.TableTooltipRoot : canvas.transform, false);
         var panel = new GameObject("Panel", typeof(RectTransform), typeof(UnityEngine.UI.Image));
         panel.transform.SetParent(root.transform, false);
         var panelRect = panel.GetComponent<RectTransform>();
@@ -164,14 +168,9 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
         EnsureTilesLayout();
         PopulateTiles(snapshot);
 
-        if (allFansText != null) {
-            allFansText.text = ScoreHistorySettlementHelper.BuildAllFansText(subRule, snapshot);
-        }
-        if (scoreSummaryText != null) {
-            scoreSummaryText.text = ScoreHistorySettlementHelper.BuildScoreSummaryText(subRule, snapshot);
-        }
-
-        FitTextContent();
+        displayedSnapshot = snapshot;
+        displayedSubRule = subRule;
+        RefreshLocalizedText();
 
         gameObject.SetActive(true);
         if (canvasGroup != null) {
@@ -185,7 +184,6 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
         if (_pinnedCell != null) return;
         ClearCellSelection();
         _hoveredCell = cell;
-        cell.SetHighlighted(true);
         Show(snapshot, subRule);
     }
 
@@ -200,7 +198,7 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
         }
         ClearCellSelection();
         _pinnedCell = cell;
-        cell.SetHighlighted(true);
+        cell.SetPinned(true);
         Show(snapshot, subRule);
     }
 
@@ -209,13 +207,22 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
     }
 
     private void ClearCellSelection() {
-        if (_hoveredCell != null) _hoveredCell.SetHighlighted(false);
-        if (_pinnedCell != null) _pinnedCell.SetHighlighted(false);
+        if (_pinnedCell != null) _pinnedCell.SetPinned(false);
         _hoveredCell = null;
         _pinnedCell = null;
     }
 
-    private void OnDisable() => ClearCellSelection();
+    private void OnDisable() {
+        ConfigManager.OnLanguageChanged -= RefreshLocalizedText;
+        ClearCellSelection();
+    }
+
+    private void RefreshLocalizedText() {
+        if (displayedSnapshot == null) return;
+        TableText.Set(allFansText, ScoreHistorySettlementHelper.BuildAllFansText(displayedSubRule, displayedSnapshot));
+        TableText.Set(scoreSummaryText, ScoreHistorySettlementHelper.BuildScoreSummaryText(displayedSubRule, displayedSnapshot));
+        FitTextContent();
+    }
 
     /// <summary>根据番种行数收紧面板高度，沿用场景中设置的文本间距和底部留白。</summary>
     private void FitTextContent() {
@@ -260,14 +267,20 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
         if (snapshot.hepaiPlayerHand == null || snapshot.hepaiPlayerHand.Length == 0) return;
 
         int[] hand = (int[])snapshot.hepaiPlayerHand.Clone();
-        int lastCard = hand[hand.Length - 1];
-        // 与 EndResultPanel 完全对齐：和牌张取数组末位，剩余手牌过滤掉花牌（牌谱重放时花牌可能残留）后排序。
-        var concealed = new List<int>(hand.Length - 1);
-        for (int i = 0; i < hand.Length - 1; i++) {
-            if (IsFlowerTile(hand[i]) && !GuangdongMilRules.IsMil(snapshot.subRule)) continue;
+        bool separateWinTile = RuleRegistry.Resolve(snapshot.subRule, snapshot.subRule)?.SpecialWinTileSource?.Invoke(snapshot.huFan)
+            != RuleManifest.WinTileSource.NoTile;
+        int concealedCount = separateWinTile ? hand.Length - 1 : hand.Length;
+        // 和牌张取数组末位；过滤牌谱中残留的普通花牌，但保留本局作为癞子的花牌。
+        var concealed = new List<int>(concealedCount);
+        for (int i = 0; i < concealedCount; i++) {
+            if (IsFlowerTile(hand[i]) && !GuangdongMilRules.IsMil(snapshot.subRule)
+                && (snapshot.handJokerTiles == null || System.Array.IndexOf(snapshot.handJokerTiles, hand[i]) < 0)) continue;
             concealed.Add(hand[i]);
         }
-        concealed.Sort(TileIdOrder.Comparer);
+        if (RuleRegistry.Current?.RuleId != "duocai" && concealed.Count > 0 && concealed.TrueForAll(HongqueTileVisual.IsHongqueId))
+            concealed = new List<int>(HongqueDisplayOrder.SettlementHand(concealed));
+        else
+            concealed.Sort(TileIdOrder.HandComparer(concealed, snapshot.handJokerTiles));
 
         for (int i = 0; i < concealed.Count; i++) {
             SpawnTile(concealed[i]);
@@ -283,11 +296,13 @@ public class ScoreHistoryFanTooltip : MonoBehaviour {
                     SpawnTile(stack.FaceDown ? 0 : stack.TileId);
             }
         }
-        SpawnSplit();
-        SpawnTile(lastCard);
+        if (separateWinTile) {
+            SpawnSplit();
+            SpawnTile(hand[hand.Length - 1]);
+        }
     }
 
-    /// <summary>花牌 id 范围 51~58（春夏秋冬梅兰竹菊），手牌容器不渲染花牌，与 EndResultPanel 一致。</summary>
+    /// <summary>花牌 id 范围 51~58（春夏秋冬梅兰竹菊）；是否作为手牌显示由本局癞子标记决定。</summary>
     private static bool IsFlowerTile(int tileId) {
         return tileId >= 51 && tileId <= 58;
     }

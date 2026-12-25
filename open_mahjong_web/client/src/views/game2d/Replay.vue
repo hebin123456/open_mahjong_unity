@@ -28,49 +28,42 @@
 
         <div v-if="replay && sceneReady" class="replay-board-tools">
           <button type="button" :class="{ 'is-active': showOtherHands }" @click="toggleOtherHands">
-            {{ showOtherHands ? '隐藏他家手牌' : '显示他家手牌' }}
+            {{ tr(showOtherHands ? '隐藏他家手牌' : '显示他家手牌') }}
           </button>
-          <button type="button" :class="{ 'is-active': playWinAnimation }" @click="playWinAnimation = !playWinAnimation">
-            播放和牌动画
-          </button>
+          <button type="button" :class="{ 'is-active': playWinAnimation }" @click="playWinAnimation = !playWinAnimation">{{ tr('播放和牌动画') }}</button>
           <button
             type="button"
             :class="{ 'is-active': chongHintEnabled }"
-            :title="isHangzhouReplay ? '查看牌山时标出摸牌预测（仅自摸）' : '标红他家待牌；查看牌山时标出摸牌预测'"
+            :title="tr(isHangzhouReplay ? '查看牌山时标出摸牌预测（仅自摸）' : '标红他家待牌；查看牌山时标出摸牌预测')"
             @click="toggleChongHint"
           >
-            {{ isHangzhouReplay ? '摸牌预测' : '铳张提示' }}
+            {{ tr(isHangzhouReplay ? '摸牌预测' : '铳张提示') }}
           </button>
-          <button type="button" :class="{ 'is-active': showMoqieMode }" @click="toggleMoqieHint">
-            显示手摸切
-          </button>
-          <button type="button" :class="{ 'is-active': wallVisible }" @click="wallVisible = !wallVisible">
-            查看牌山
-          </button>
+          <button type="button" :class="{ 'is-active': showMoqieMode }" @click="toggleMoqieHint">{{ tr('显示手摸切') }}</button>
+          <button type="button" :class="{ 'is-active': wallVisible }" @click="wallVisible = !wallVisible">{{ tr('查看牌山') }}</button>
           <button type="button" :class="{ 'is-active': scoreboardOpen }" @click="scoreboardOpen = !scoreboardOpen">
-            {{ scoreboardOpen ? '关闭计分板' : '打开计分板' }}
+            {{ tr(scoreboardOpen ? '关闭计分板' : '打开计分板') }}
           </button>
-          <button type="button" :class="{ 'is-active': settingsOpen }" @click="settingsOpen = !settingsOpen">
-            游戏设置
-          </button>
+          <button type="button" :class="{ 'is-active': settingsOpen }" @click="settingsOpen = !settingsOpen">{{ tr('游戏设置') }}</button>
+          <GuobiaoFanTable v-if="detail?.rule === 'guobiao'" />
         </div>
 
         <div v-if="wallVisible" class="replay-wall-layer">
-        <section class="replay-wall" aria-label="当前牌山">
+        <section class="replay-wall" :aria-label="tr('当前牌山')">
           <header>
-            <strong>牌山阅览</strong>
-            <span>剩余 {{ remainingWall.length }} 张</span>
+            <strong>{{ tr('牌山阅览') }}</strong>
+            <span>{{ tr('剩余 {count} 张', { count: remainingWall.length }) }}</span>
             <span v-if="chongHintEnabled" class="replay-wall__legend">
-              <i v-if="!isHangzhouReplay" class="is-danger">铳张</i><i class="is-predicted">摸牌预测</i>
+              <i v-if="!isHangzhouReplay" class="is-danger">{{ tr('铳张') }}</i><i class="is-predicted">{{ tr('摸牌预测') }}</i>
             </span>
             <button type="button" @click="wallVisible = false">×</button>
           </header>
           <div class="replay-wall__content">
             <details v-if="duplicateInitialPartitions.length" class="duplicate-initial-wall">
-              <summary>本局完整初始牌墙（{{ duplicateInitialPartitions.reduce((total, tiles) => total + tiles.length, 0) }} 张）</summary>
+              <summary>{{ tr('本局完整初始牌墙（{count} 张）', { count: duplicateInitialPartitions.reduce((total, tiles) => total + tiles.length, 0) }) }}</summary>
               <section v-for="(tiles, original) in duplicateInitialPartitions" :key="original" class="replay-wall__section">
-                <h3>{{ original + 1 }} 号 · {{ winds[original] }}位 · 前 {{ original === 0 ? 14 : 13 }} 张为起始手牌</h3>
-                <div class="replay-wall__hand-tiles"><span v-for="(tile, index) in tiles" :key="index"><TileFaceImage :src="mmcrTileAsset(tile)" :face-id="mmcrFaceId(tile)" :scale="0.86" :alt="`第 ${index + 1} 张`" /></span></div>
+                <h3>{{ tr('{player} 号 · {wind}位 · 前 {count} 张为起始手牌', { player: original + 1, wind: tr(winds[original]), count: original === 0 ? 14 : 13 }) }}</h3>
+                <div class="replay-wall__hand-tiles"><span v-for="(tile, index) in tiles" :key="index"><TileFaceImage :src="mmcrTileAsset(tile)" :face-id="mmcrFaceId(tile)" :scale="0.86" :alt="tr('第 {index} 张', { index: index + 1 })" /></span></div>
               </section>
             </details>
             <section
@@ -78,7 +71,7 @@
               :key="`initial-hand-${seat}`"
               class="replay-wall__section replay-wall__section--hand"
             >
-              <h3>{{ winds[seat] }}家初始手牌</h3>
+              <h3>{{ tr('{wind}家初始手牌', { wind: tr(winds[seat]) }) }}</h3>
               <div class="replay-wall__hand-tiles">
                 <span v-for="(tile, index) in hand" :key="`${seat}-${index}-${tile}`">
                   <TileFaceImage :src="mmcrTileAsset(tile)" :face-id="mmcrFaceId(tile)" :scale="0.86" />
@@ -86,7 +79,7 @@
               </div>
             </section>
             <section v-for="group in wallGroups" :key="group.label" class="replay-wall__section replay-wall__section--wall">
-              <h3>{{ group.label }}</h3>
+              <h3>{{ tr(group.label) }}</h3>
               <div class="replay-wall__rows">
                 <div v-for="row in Math.ceil(group.tiles.length / 4)" :key="`wall-row-${row}`" class="replay-wall__row">
                   <span
@@ -112,8 +105,9 @@
           selectable
           :players="scoreboardPlayers"
           :settlements="scoreboardSettlements"
+          :rule="detail?.rule"
           :round-label-format="appearance.roundLabelFormat"
-          :round-labeler="isHangzhouReplay ? hangzhouRoundLabel : null"
+          :round-labeler="replayRoundLabeler"
           @select-row="jumpToScoreboardRound"
           @close="scoreboardOpen = false"
         />
@@ -164,7 +158,7 @@
           <section
             v-if="roundResult.kind === 'draw'"
             class="end-result-panel end-result-panel--draw"
-            aria-label="本局流局"
+            :aria-label="tr('本局流局')"
           >
             <div
               v-for="seat in resultPlayers"
@@ -180,12 +174,17 @@
                 {{ seat.value > 0 ? '+' : '' }}{{ seat.value }}
               </span>
             </div>
-            <div class="end-result-draw-title">流局</div>
-            <button type="button" class="end-result-ready-button" @click="finishTerminalResult">确定</button>
+            <div class="end-result-draw-title">{{ tr('流局') }}</div>
+            <button type="button" class="end-result-ready-button" @click="finishTerminalResult">{{ tr('确定') }}</button>
           </section>
 
-          <section v-else class="end-result-panel end-result-panel--win" aria-label="本局和牌结算">
-            <div v-if="resultClosedTiles.length || resultWinTile" class="end-result-hand">
+          <section v-else class="end-result-panel end-result-panel--win" :aria-label="tr('本局和牌结算')">
+            <div v-if="changshaInfo?.exchange?.settlements.length > 1" class="replay-viewpoints replay-winners">
+              <button v-for="win in changshaInfo.exchange.settlements" :key="win.winner" type="button" :class="{ 'is-active': roundResult.winnerSeat === win.winner }" @click="exchangeResultSeat = win.winner">
+                {{ replay?.playerForSeat(currentRound, win.winner)?.username || `玩家 ${win.winner + 1}` }} +{{ win.payment }}分
+              </button>
+            </div>
+            <div v-if="resultClosedTiles.length || resultWinTile" class="end-result-hand" :style="resultHandStyle">
               <span v-for="(tile, index) in resultClosedTiles" :key="`closed-${index}`" class="end-result-tile">
                 <TileFaceImage :src="mmcrTileAsset(tile)" :face-id="mmcrFaceId(tile)" />
               </span>
@@ -195,11 +194,17 @@
               </span>
               <span class="end-result-hand__split" />
               <span v-if="resultWinTile" class="end-result-tile is-winning">
-                <TileFaceImage :src="mmcrTileAsset(resultWinTile)" :face-id="mmcrFaceId(resultWinTile)" alt="和牌张" />
+                <TileFaceImage :src="mmcrTileAsset(resultWinTile)" :face-id="mmcrFaceId(resultWinTile)" :alt="tr('和牌张')" />
+              </span>
+            </div>
+            <div v-if="changshaInfo?.birds.length" class="end-result-flowers" :aria-label="tr('鸟牌')">
+              <span class="end-result-flowers__label">{{ tr('鸟牌') }}</span>
+              <span v-for="(tile, index) in changshaInfo.birds" :key="`bird-${index}`" class="end-result-tile end-result-tile--flower">
+                <TileFaceImage :src="mmcrTileAsset(salasasaTileToMmcr(tile))" :face-id="mmcrFaceId(salasasaTileToMmcr(tile))" />
               </span>
             </div>
             <div v-if="resultFlowerTiles.length" class="end-result-flowers">
-              <span class="end-result-flowers__label">花</span>
+              <span class="end-result-flowers__label">{{ tr('花') }}</span>
               <span v-for="(tile, index) in resultFlowerTiles" :key="`flower-${index}`" class="end-result-tile end-result-tile--flower">
                 <TileFaceImage :src="mmcrTileAsset(tile)" :face-id="mmcrFaceId(tile)" />
               </span>
@@ -210,16 +215,16 @@
                 :key="`${fan.name}-${index}`"
                 class="end-result-fan"
                 :class="{ 'is-visible': index < revealedFanCount }"
-                :style="{ '--fan-name-size': `${fanNameFontSize(fan.name)}px` }"
+                :style="{ '--fan-name-size': `${fanNameFontSize(translateFanName(fan.name, locale, replayRule))}px` }"
               >
-                <span>{{ fan.name }}</span>
-                <strong>{{ fan.value }}</strong>
+                <span>{{ translateFanName(fan.name, locale, replayRule) }}</span>
+                <strong>{{ translateRuleText(fan.value, locale, replayRule) }}</strong>
               </div>
             </div>
             <div class="end-result-total" :class="{ 'is-visible': showResultTotal }">
               <div class="end-result-total__line">
                 <span class="end-result-total__method">{{ winMethodLabel }}</span>
-                <strong>{{ roundResult.fan }}</strong><span>{{ detail?.rule === 'guizhou' ? '基本分' : ['yixing', 'hangzhou'].includes(detail?.rule || '') ? '分' : detail?.rule === 'wenzhou' ? '倍' : '番' }}</span>
+                <strong>{{ roundResult.fan }}</strong><span>{{ translateRuleText(detail?.rule === 'beijing' ? '点' : detail?.rule === 'changchun' ? '基础番' : detail?.rule === 'guizhou' ? '基本分' : ['fuzhou', 'malaysia', 'yixing', 'hangzhou', 'jiujiang', 'shanxi', 'nanchang', 'shangrao', 'changsha'].includes(detail?.rule || '') ? '分' : detail?.rule === 'wenzhou' ? '倍' : '番', locale, replayRule, roundResult.fan) }}</span>
               </div>
             </div>
             <div class="end-result-diamond">
@@ -238,40 +243,59 @@
                 </div>
               </article>
             </div>
-            <button v-if="showResultConfirm" type="button" class="end-result-ready-button" @click="finishTerminalResult">
-              确定
-            </button>
+            <button v-if="showResultConfirm" type="button" class="end-result-ready-button" @click="finishTerminalResult">{{ tr('确定') }}</button>
           </section>
         </div>
 
         <HongzhongReplayDetail v-if="detail?.rule === 'hongzhong'" :info="hongzhongInfo" :ledger="hongzhongKongEvents" />
         <ChangchunReplayDetail v-if="changchunInfo" :info="changchunInfo" />
-        <section v-if="wenzhouInfo" class="wenzhou-replay-info" aria-label="温州翻财与结算">
-          <strong>财神 {{ wenzhouTileName(wenzhouInfo.caishen) }} · 连庄{{ wenzhouInfo.dealer_streak || 0 }}次</strong>
-          <p>{{ wenzhouInfo.caishen === 46 ? '白板为财神' : `白板固定代${wenzhouTileName(wenzhouInfo.white_natural)}` }}；牌面保留实体身份。</p>
-          <p v-for="row in wenzhouLedgerRows(wenzhouInfo)" :key="row.seat">{{ ['东起','南起','西起','北起'][row.original] }}：财神{{ row.count }}张，财分{{ row.caishen }}，本局{{ row.total }}分</p>
-          <p v-for="(entry, index) in wenzhouLedgerEntries(wenzhouInfo)" :key="`ledger-${index}`">{{ entry }}</p>
+        <section v-if="beijingInfo" class="nanchang-replay-info" aria-label="北京混儿与结算">
+          <strong>混儿皮儿 {{ wenzhouTileName(beijingInfo.indicator) }} · 混儿 {{ wenzhouTileName(beijingInfo.hun) }}</strong>
+          <p>连庄 {{ beijingInfo.repeat || 0 }} 次 · 天听 {{ (beijingInfo.tian_ting || []).map((on, i) => on ? ['东', '南', '西', '北'][i] : '').filter(Boolean).join('、') || '无' }}</p>
+          <p v-if="beijingInfo.ledger">本局净分：{{ beijingInfo.ledger.changes.join(' / ') }}</p>
+        </section>
+        <section v-if="shangraoInfo" class="nanchang-replay-info" aria-label="上饶宝牌与结算">
+          <strong>指示牌 {{ wenzhouTileName(shangraoInfo.indicator) }} · 宝牌 {{ wenzhouTileName(shangraoInfo.bao) }}</strong>
+          <p>仅自摸；蓝色牌为杠补自动弃牌，不能吃碰杠。宝牌杠弃不计飞宝。</p>
+          <p v-if="shangraoInfo.ledger">本副净分：{{ shangraoInfo.ledger.changes.join(' / ') }}</p>
+        </section>
+        <section v-if="nanchangInfo" class="nanchang-replay-info" :aria-label="tr('南昌精牌与结算')">
+          <strong v-if="!nanchangInfo.new_rule">{{ tr('正精 {primary} · 副精 {secondary}', { primary: tr(wenzhouTileName(nanchangInfo.indicator)), secondary: tr(wenzhouTileName(nanchangInfo.secondary)) }) }}<template v-if="nanchangInfo.lower_indicator != null"> · {{ tr('下精 {tile}', { tile: tr(wenzhouTileName(nanchangInfo.lower_indicator)) }) }}</template></strong>
+          <p v-if="!nanchangInfo.new_rule">{{ tr('四人单打 · 精牌翻开后仍在牌墙中，可正常摸取。') }}</p>
+          <p v-for="row in nanchangLedgerRows(nanchangInfo)" :key="row.seat">{{ nanchangInfo.new_rule ? tr('{seat}：杠分{kong}子，和牌{win}子，本副{total}子', { seat: tr(['东起','南起','西起','北起'][row.original]), kong: row.kong, win: row.win, total: row.total }) : tr('{seat}：精分{jing}，杠分{kong}，和牌{win}，本副{total}分', { seat: tr(['东起','南起','西起','北起'][row.original]), jing: row.jing, kong: row.kong, win: row.win, total: row.total }) }}</p>
+        </section>
+        <section v-if="fuzhouInfo" class="wenzhou-replay-info" aria-label="福州开金与宣言">
+          <strong>金牌 {{ fuzhouInfo.gold_tile ? wenzhouTileName(fuzhouInfo.gold_tile) : '未开金' }} · 连庄 {{ fuzhouInfo.dealer_streak || 0 }} 次</strong>
+          <p>留牌 {{ fuzhouDisplay.reserve }} 张；{{ fuzhouDisplay.lastFour ? '末四张，只摸不打' : '字牌及八花均作花牌' }}</p>
+          <p v-for="(decl,index) in fuzhouInfo.declarations" :key="index">{{ ['东起','南起','西起','北起'][fuzhouInfo.seat_to_original?.[index] ?? index] }}：{{ decl.youjin === 2 ? '二游' : decl.youjin === 1 ? '一游' : decl.golden_middle ? '听金坎' : decl.discarded_gold ? '已打金，仅自摸' : '普通行牌' }}</p>
+        </section>
+        <section v-if="wenzhouInfo" class="wenzhou-replay-info" :aria-label="tr('温州翻财与结算')">
+          <strong>{{ tr('财神 {tile} · 连庄{count}次', { tile: tr(wenzhouTileName(wenzhouInfo.caishen)), count: wenzhouInfo.dealer_streak || 0 }) }}</strong>
+          <p>{{ wenzhouInfo.caishen === 46 ? tr('白板为财神；牌面保留实体身份。') : tr('白板固定代{tile}；牌面保留实体身份。', { tile: tr(wenzhouTileName(wenzhouInfo.white_natural)) }) }}</p>
+          <p v-for="row in wenzhouLedgerRows(wenzhouInfo)" :key="row.seat">{{ tr('{seat}：财神{count}张，财分{caishen}，本局{total}分', { seat: tr(['东起','南起','西起','北起'][row.original]), count: row.count, caishen: row.caishen, total: row.total }) }}</p>
+          <p v-for="(entry, index) in wenzhouLedgerEntries(wenzhouInfo)" :key="`ledger-${index}`">{{ tr(entry) }}</p>
         </section>
         <GuizhouReplayLedger v-if="guizhouInfo?.ledger" :info="guizhouInfo" :players="detail?.players || []" />
         <HangzhouReplayState :info="hangzhouInfo" />
-        <GuangdongReplayLedger v-if="guangdongInfo" :info="guangdongInfo" :players="detail?.players || []" :seats="currentRound?.seats || [0, 1, 2, 3]" />
+        <ChangshaReplayState v-if="changshaInfo" :info="changshaInfo" :tile-asset="mmcrTileAsset" />
+        <GuangdongReplayLedger v-if="guangdongInfo" :info="guangdongInfo" :standard="isGuangdongStandardRecord(detail)" :players="detail?.players || []" :seats="currentRound?.seats || [0, 1, 2, 3]" />
         <div v-if="loading || errorMessage" class="replay-state">
           <div class="replay-state__card">
-            <strong>{{ errorMessage ? '无法打开牌谱' : '正在读取牌谱' }}</strong>
-            <span>{{ errorMessage || '正在重建 2D 牌桌…' }}</span>
-            <button v-if="errorMessage" type="button" @click="router.push('/2d')">返回 2D 大厅</button>
+            <strong>{{ tr(errorMessage ? '无法打开牌谱' : '正在读取牌谱') }}</strong>
+            <span>{{ tr(errorMessage || '正在重建 2D 牌桌…') }}</span>
+            <button v-if="errorMessage" type="button" @click="router.push('/2d')">{{ tr('返回 2D 大厅') }}</button>
           </div>
         </div>
 
-        <div v-if="replay && sceneReady" class="replay-controls" aria-label="牌谱播放控制">
+        <div v-if="replay && sceneReady" class="replay-controls" :aria-label="tr('牌谱播放控制')">
           <div class="replay-controls__row">
-            <button type="button" title="上一局" :disabled="terminalLocked" @click="changeRound(-1)">«</button>
-            <button type="button" title="上一步" :disabled="terminalLocked" @click="step(-1)">‹</button>
-            <button type="button" class="is-play" :disabled="terminalLocked" @click="togglePlaying">{{ playing ? '暂停' : '播放' }}</button>
-            <button type="button" title="下一步" :disabled="terminalLocked" @click="step(1)">›</button>
-            <button type="button" title="下一局" :disabled="terminalLocked" @click="changeRound(1)">»</button>
+            <button type="button" :title="tr('上一局')" :disabled="terminalLocked" @click="changeRound(-1)">«</button>
+            <button type="button" :title="tr('上一步')" :disabled="terminalLocked" @click="step(-1)">‹</button>
+            <button type="button" class="is-play" :disabled="terminalLocked" @click="togglePlaying">{{ tr(playing ? '暂停' : '播放') }}</button>
+            <button type="button" :title="tr('下一步')" :disabled="terminalLocked" @click="step(1)">›</button>
+            <button type="button" :title="tr('下一局')" :disabled="terminalLocked" @click="changeRound(1)">»</button>
             <label class="replay-controls__select">
-              <span>局</span>
+              <span>{{ tr('局') }}</span>
               <select :value="roundIndex" :disabled="terminalLocked" @change="selectRound(Number(($event.target as HTMLSelectElement).value))">
                 <option v-for="(round, index) in replay.rounds" :key="`round-select-${index}`" :value="index">
                   {{ roundSelectLabel(round, index) }}
@@ -279,71 +303,80 @@
               </select>
             </label>
             <label class="replay-controls__select">
-              <span>巡目</span>
+              <span>{{ tr('巡目') }}</span>
               <select :value="xunmuSelectValue" :disabled="terminalLocked" @change="selectXunmu(($event.target as HTMLSelectElement).value)">
                 <option v-for="(_, index) in currentXunmuNodes" :key="`xunmu-${index}`" :value="String(index)">
-                  {{ index }}巡
+                  {{ tr('{count}巡', { count: index }) }}
                 </option>
-                <option v-if="currentXunmuNodes.at(-1) !== maxNode" value="end">本局终点</option>
+                <option v-if="currentXunmuNodes.at(-1) !== maxNode" value="end">{{ tr('本局终点') }}</option>
               </select>
             </label>
             <span class="replay-controls__status">
-              {{ tr(actionLabel) }} · {{ node }}/{{ maxNode }}
+              {{ tr(actionLabel) }}<template v-if="node >= 0"> · {{ node }}/{{ maxNode }}</template>
+            </span>
+          </div>
+          <div v-if="sichuanOpening?.transfers?.length" class="replay-sichuan-transfers">
+            <span v-for="transfer in sichuanOpening.transfers" :key="transfer.from">
+              {{ transfer.label }}
+              <template v-if="showOtherHands || transfer.from === sichuanViewerSeat">
+                <TileFaceImage v-for="(tile, index) in transfer.tiles" :key="index"
+                  :src="mmcrTileAsset(salasasaTileToMmcr(tile))" :face-id="mmcrFaceId(salasasaTileToMmcr(tile))" />
+              </template>
             </span>
           </div>
           <input
             v-model.number="node"
             class="replay-controls__range"
             type="range"
-            min="0"
+            :min="minNode"
             :max="maxNode"
             step="1"
             :disabled="terminalLocked"
-            aria-label="牌谱节点"
+            :aria-label="tr('牌谱节点')"
           />
         </div>
       </section>
 
-      <aside class="replay-sidebar">
+      <aside class="replay-sidebar" :class="{ 'replay-sidebar--review': isStandardFourRiichi(detail) }">
         <header class="replay-header">
           <div>
-            <p class="replay-header__eyebrow">SALASASA 2D 牌谱</p>
+            <p class="replay-header__eyebrow">{{ tr('SALASASA 2D 牌谱') }}</p>
             <h1>{{ detail?.game_id || route.params.gameId }}</h1>
           </div>
-          <button type="button" class="replay-icon-button" title="返回大厅" @click="router.push('/2d')">×</button>
+          <button type="button" class="replay-icon-button" :title="tr('返回大厅')" @click="router.push('/2d')">×</button>
         </header>
 
         <div v-if="!localRecord" class="replay-share">
           <div class="replay-share__split">
             <div class="replay-share__row">
               <button type="button" class="replay-primary-button replay-primary-button--2d" @click="copyShareLink('2d')">
-                {{ copiedKind === '2d' ? '链接已复制' : '复制分享链接' }}
+                {{ tr(copiedKind === '2d' ? '链接已复制' : '复制分享链接') }}
               </button>
               <button
                 type="button"
                 class="replay-primary-button replay-primary-button--2d-node"
                 @click="copyShareLink('2d-node')"
               >
-                {{ copiedKind === '2d-node' ? '已复制' : '复制当前Node' }}
+                {{ tr(copiedKind === '2d-node' ? '已复制' : '复制当前Node') }}
               </button>
             </div>
             <div class="replay-share__row">
               <button type="button" class="replay-primary-button replay-primary-button--3d" @click="copyShareLink('3d')">
-                {{ copiedKind === '3d' ? '已复制' : '复制3D链接' }}
+                {{ tr(copiedKind === '3d' ? '已复制' : '复制3D链接') }}
               </button>
               <button
                 type="button"
                 class="replay-primary-button replay-primary-button--3d-node"
                 @click="copyShareLink('3d-node')"
               >
-                {{ copiedKind === '3d-node' ? '已复制' : '复制3D Node' }}
+                {{ tr(copiedKind === '3d-node' ? '已复制' : '复制3D Node') }}
               </button>
             </div>
           </div>
         </div>
 
         <section v-if="replay" class="replay-section">
-          <h2>选择小局</h2>
+          <h2>{{ tr('选择小局') }}</h2>
           <div class="replay-rounds">
             <button
               v-for="(_, index) in replay.rounds"
@@ -366,7 +399,7 @@
             class="replay-round-tooltip"
             :style="{ left: `${roundTooltipPosition.x}px`, top: `${roundTooltipPosition.y}px` }"
           >
-            <strong>第 {{ hoveredRoundIndex + 1 }} 局分数变动</strong>
+            <strong>{{ tr('第 {round} 局分数变动', { round: hoveredRoundIndex + 1 }) }}</strong>
             <span
               v-for="row in roundScoreChangeRows(hoveredRoundIndex)"
               :key="`${hoveredRoundIndex}-${row.original}`"
@@ -381,7 +414,7 @@
         </section>
 
         <section v-if="replay" class="replay-section">
-          <h2>查看视角</h2>
+          <h2>{{ tr('查看视角') }}</h2>
           <div class="replay-viewpoints">
             <button
               v-for="player in viewpointPlayers"
@@ -390,34 +423,40 @@
               :class="{ 'is-active': viewerOriginal === player.original }"
               @click="viewerOriginal = player.original"
             >
-              <span>{{ player.wind }}</span>
+              <span :title="tr(player.wind)">{{ player.windShort }}</span>
               <strong data-no-translate>{{ player.username }}</strong>
               <small>{{ player.score }}</small>
             </button>
           </div>
         </section>
 
+        <RiichiReview v-if="sceneReady && !loading && !errorMessage && isStandardFourRiichi(detail)" :record="detail!.record" :game-id="localRecord ? null : detail!.game_id" :viewer="viewerOriginal"
+          :round="roundIndex" :node="node" :locked="terminalLocked" @seek="seekReviewChoice" />
+
         <section v-if="detail" class="replay-section replay-meta">
-          <h2>对局信息</h2>
+          <h2>{{ tr('对局信息') }}</h2>
           <div ref="gameInfoScrollElement" class="replay-meta__scroll" @wheel.prevent="onGameInfoWheel">
             <dl>
               <div v-for="row in gameInfoRows" :key="row.label">
-                <dt>{{ row.label }}</dt>
-                <dd :class="{ 'is-code': row.code }" :data-no-translate="/^玩家 |^入场顺序$/.test(row.label) ? '' : null">{{ row.value }}</dd>
+                <dt>{{ translateRuleText(row.label, locale, replayRule) }}</dt>
+                <dd :class="{ 'is-code': row.code }" :data-no-translate="row.verbatim ? '' : null">{{ row.verbatim ? row.value : translateRuleText(row.value, locale, replayRule) }}</dd>
               </div>
             </dl>
           </div>
         </section>
 
-        <p class="replay-keyboard">鼠标左键下一步、右键上一步，滚轮切换巡目；键盘 ←/→ 步进，Shift + ←/→ 切换小局，空格播放或暂停。</p>
+        <p class="replay-keyboard">{{ tr('鼠标左键下一步、右键上一步，滚轮切换巡目；键盘 ←/→ 步进，Shift + ←/→ 切换小局，空格播放或暂停。') }}</p>
       </aside>
     </div>
   </main>
 </template>
 
 <script setup lang="ts">
+import { huahunFanPoints } from "../../utils/guobiaoHuahun.js"
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { washizuDoublesSummary, captainResultReason } from '@/utils/washizuDoubles.js'
+import { sichuanDoublesSummary } from '@/utils/sichuanReplay.js'
 import { usePlayerAuthStore } from '@/stores/playerAuth'
 import { ElMessage } from 'element-plus'
 import { MahjongScene } from '@/game2d/game/scene/MahjongScene'
@@ -450,9 +489,12 @@ import { buildShanxiWaitData, shanxiWaits, shanxiMeldTiles, shanxiKnownConcealed
 import { mmcrTileToSalasasa, salasasaTileToMmcr } from '@/game2d/salasasa/gameAdapter'
 import { formatFanField, resolveFanLabel } from '@/constants/guessFanCatalog'
 import { lanshiFanPoints } from '@/game2d/calc/guobiao/lanshiV4'
-import { formatFanCount, translateFanName } from '@/i18n/fanNames'
+import { formatFanCount, translateFanName, translateRuleText } from '@/i18n/fanNames'
 import { locale, roundLabelKey, tr } from '@/i18n'
-import { replaySharePath } from '@/utils/recordShareLink'
+import { replaySharePath, shareInteger } from '@/utils/recordShareLink'
+import { replayTableView, replayLinkNode } from '@/utils/replayTable'
+import { sichuanOpeningFrames } from '@/utils/sichuanOpeningReplay.js'
+import { riichiWinLineLabel } from '@/utils/riichiWinRequirements.js'
 import {
   mmcrSettlementSortKey,
   splitSettlementHand,
@@ -461,22 +503,39 @@ import { mmcrFaceId, tileFaceAssetUrl } from '@/game2d/lib/tileFaceAsset'
 import { shouldShowTileLabels } from '@/game2d/lib/tileLabels'
 import type { ActiveSessionSnapshot, MeldSnapshot } from '@/game2d/game/scene/types'
 import GameScoreboardPanel from './GameScoreboardPanel.vue'
+import GuobiaoFanTable from '@/components/GuobiaoFanTable.vue'
+import RiichiReview from './RiichiReview.vue'
+import { isStandardFourRiichi } from '@/utils/riichiReview.js'
 import ReplayIndependentWall from './ReplayIndependentWall.vue'
 import SceneAppearancePanel from './SceneAppearancePanel.vue'
 import TileFaceImage from './TileFaceImage.vue'
 import GuizhouReplayLedger from '@/components/GuizhouReplayLedger.vue'
 import { guizhouInfoAt, guizhouReadyAt, parseGuizhouFan } from '@/utils/guizhouReplay.js'
 import { buildGuizhouWaitData, guizhouRonWaitingTiles } from '@/game2d/calc/guizhou/waitTips'
+import { relativeSeat } from '@/game2d/lib/seatLayout.js'
+import { parseFuzhouFan, fuzhouInfoAt, fuzhouHintsAt, fuzhouWaitDataAt, fuzhouReserve, isFuzhouV2 } from '@/utils/fuzhouReplay.js'
+import { parseMalaysiaFan, malaysiaInfoAt } from '@/utils/malaysiaReplay.js'
 import { parseYixingFan } from '@/utils/yixingReplay.js'
 import { parseWenzhouFan, wenzhouInfoAt, wenzhouTileName, wenzhouLedgerRows, wenzhouLedgerEntries, wenzhouWaitData, wenzhouWaitsAt } from '@/utils/wenzhouReplay.js'
+import { parseNanchangFan, nanchangInfoAt, nanchangLedgerRows, nanchangWaitData, nanchangWaitsAt } from '@/utils/nanchangReplay.js'
+import {parseBeijingFan,beijingInfoAt} from '@/utils/beijingReplay.js'
+import {parseShangraoFan,shangraoInfoAt,shangraoWallAt,shangraoVisibleIndicators} from '@/utils/shangraoReplay.js'
+import { jokerFirstSortKey } from '@/game2d/lib/handJokers.js'
 import { parseHangzhouFan, hangzhouInfoAt, hangzhouKnownTiles, hangzhouWaitDataAt, hangzhouNormalDrawableWallIndices } from '@/utils/hangzhouReplay.js'
 import HangzhouReplayState from '@/components/HangzhouReplayState.vue'
+import ChangshaReplayState from '@/components/ChangshaReplayState.vue'
+import { isChangshaRecord, changshaInfoAt } from '@/utils/changshaReplay.js'
+import { changshaWaits, changshaMeldTiles, buildChangshaWaitData, exchangeSixWaits } from '@/utils/changshaWaits.js'
+import { exchangeSixResultTick } from '@/utils/changshaExchangeSixReplay.js'
 import HongzhongReplayDetail from '@/components/HongzhongReplayDetail.vue'
 import ChangchunReplayDetail from '@/components/ChangchunReplayDetail.vue'
-import { changchunInfoAt, isChangchunRecord, CHANGCHUN_FANS } from '@/utils/changchunReplay.js'
+import { changchunInfoAt, changchunWallAt, isChangchunRecord, CHANGCHUN_FANS } from '@/utils/changchunReplay.js'
 import { buildChangchunWaitData, qualifiedWaits as changchunQualifiedWaits } from '@/game2d/calc/changchun'
+import { jiujiangWaitDataAt, jiujiangHintsAt, jiujiangKnownTiles, parseJiujiangFan } from '@/utils/jiujiangReplay.js'
+import { parseShanxiFan } from '@/utils/shanxiPresentation.js'
 import { hongzhongInfoAt, hongzhongKongEventsAt, parseHongzhongFan, hongzhongWaitDataAt, hongzhongKnownTiles } from '@/utils/hongzhongReplay.js'
-import { guangdongInfoAt, isGuangdongMilRecord, parseGuangdongFan } from '@/utils/guangdongReplay.js'
+import { guangdongInfoAt, isGuangdongStandardRecord, parseGuangdongFan, usesGuangdongLedger } from '@/utils/guangdongReplay.js'
+import { regionalReplayHints, regionalReplayWaitData } from '@/utils/regionalReplayHints.js'
 import GuangdongReplayLedger from '@/components/GuangdongReplayLedger.vue'
 
 const route = useRoute()
@@ -486,6 +545,7 @@ const stageElement = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const errorMessage = ref('')
 const detail = ref<PublicGameRecord | null>(null)
+const replayRule = computed(() => detail.value?.sub_rule || detail.value?.rule || detail.value?.record?.game_title?.sub_rule || detail.value?.record?.game_title?.rule || 'guobiao')
 const replay = ref<RecordReplay | null>(null)
 const roundIndex = ref(0)
 const node = ref(0)
@@ -496,13 +556,19 @@ const sceneReady = ref(false)
 const copiedKind = ref<'2d' | '2d-node' | '3d' | '3d-node' | null>(null)
 const localRecord = computed(() => {
   const gameId = String(route.params.gameId || '')
-  return isLocalReplayRecord(gameId) || isLocalOnlyGameId(gameId)
+  return isLocalReplayRecord(gameId) || (detail.value?.cloud_saved != null ? !detail.value.cloud_saved : isLocalOnlyGameId(gameId))
 })
 const currentScores = ref<number[]>([])
 const showOtherHands = ref(true)
 const playWinAnimation = ref(false)
 const chongHintEnabled = ref(true)
 const isHangzhouReplay = computed(() => detail.value?.rule === 'hangzhou')
+const replayRoundLabeler = computed(() => isHangzhouReplay.value || detail.value?.rule === 'fuzhou' ? hangzhouRoundLabel
+  : detail.value?.rule === 'shanxi' ? shanxiRoundLabel : null)
+
+function shanxiRoundLabel(round: number) {
+  return tr('第{round}庄', { round })
+}
 const hangzhouRoundLabel = (number: number) => tr(`第${number}局`)
 const showMoqieMode = ref(true)
 const gameInfoScrollElement = ref<HTMLElement | null>(null)
@@ -529,17 +595,25 @@ let resultTimers: number[] = []
 let activeTerminalKey = ''
 
 const maxNode = computed(() => replay.value?.rounds[roundIndex.value]?.action_ticks?.length ?? 0)
+const sichuanFrames = computed(() => sichuanOpeningFrames(detail.value, replay.value?.rounds[roundIndex.value]))
+const minNode = computed(() => -sichuanFrames.value.length)
+const sichuanOpening = computed(() => node.value < 0 ? sichuanFrames.value[sichuanFrames.value.length + node.value] : null)
+const sichuanViewerSeat = computed(() => replay.value?.rounds[roundIndex.value]?.seats?.[viewerOriginal.value] ?? viewerOriginal.value)
 const currentRound = computed(() => replay.value?.rounds[roundIndex.value])
 const winds = ['东', '南', '西', '北']
 const viewpointPlayers = computed(() => {
   if (!replay.value || !currentRound.value) return []
-  return [0, 1, 2, 3].map((original) => {
+  return Array.from({length: replay.value?.playerCount || 4}, (_, original) => {
     const seat = replay.value!.rounds[roundIndex.value].seats?.[original] ?? original
     const player = replay.value!.playerForSeat(currentRound.value!, seat)
     return {
       original,
       wind: winds[seat] || String(seat + 1),
-      username: player?.username || `玩家 ${original + 1}`,
+      windShort: locale.value === 'en' ? ['E', 'S', 'W', 'N'][seat]
+        : locale.value === 'fr' ? ['E', 'S', 'O', 'N'][seat]
+        : locale.value === 'de' ? ['O', 'S', 'W', 'N'][seat]
+        : locale.value === 'ru' ? ['В', 'Ю', 'З', 'С'][seat] : tr(winds[seat] || String(seat + 1)),
+      username: player?.username || tr(`玩家 ${original + 1}`),
       score: currentScores.value[original] ?? player?.score ?? 0,
     }
   })
@@ -548,7 +622,7 @@ const viewpointPlayers = computed(() => {
 const formattedCreatedAt = computed(() => {
   if (!detail.value?.created_at) return '—'
   const date = new Date(detail.value.created_at)
-  return Number.isNaN(date.getTime()) ? detail.value.created_at : date.toLocaleString('zh-CN', { hour12: false })
+  return Number.isNaN(date.getTime()) ? detail.value.created_at : date.toLocaleString(locale.value, { hour12: false })
 })
 
 const roomLabel = computed(() => {
@@ -561,6 +635,7 @@ interface GameInfoRow {
   label: string
   value: string
   code?: boolean
+  verbatim?: boolean
 }
 
 function hasGameTitleField(title: Record<string, unknown>, key: string): boolean {
@@ -568,8 +643,7 @@ function hasGameTitleField(title: Record<string, unknown>, key: string): boolean
 }
 
 function enabledLabel(value: unknown): string {
-  if (value === true || value === 1 || String(value).toLowerCase() === 'true') return '开启'
-  return locale.value === 'fr' ? tr('关') : '关闭'
+  return tr(value === true || value === 1 || String(value).toLowerCase() === 'true' ? '开' : '关')
 }
 
 function compactRecordTime(value: unknown): string {
@@ -590,10 +664,16 @@ function ruleDisplayName(rule: unknown): string {
     hongkong: '香港麻将',
     guangdong: '广东麻将',
     guizhou: '贵州麻将',
+    malaysia: '马来西亚三人麻将',
     yixing: '宜兴麻将',
+    fuzhou: '福州麻将',
     wenzhou: '温州麻将',
+    nanchang: '南昌麻将',
+    beijing: '北京麻将（吃碰提）',
+    shangrao: '上饶麻将',
     hangzhou: '杭州麻将',
     hongzhong: '红中麻将',
+    jiujiang: '九江麻将',
     changchun: '长春麻将',
     shanxi: '山西麻将',
   }
@@ -604,18 +684,42 @@ function ruleDisplayName(rule: unknown): string {
 function subRuleDisplayName(subRule: unknown): string {
   const names: Record<string, string> = {
     'guobiao/standard': '国标标准',
+    'guobiao/huahun': '国标（花混癞子）',
+  'guobiao/sixteen': '国标麻将（十六张）',
+  'guobiao/four_jokers': '国标麻将(四癞子)',
+    'riichi/kansai': '关西三人麻将',
+    'riichi/washizu_doubles': '鹫巢麻将（双打）',
+    'sichuan/doubles': '血战双打·2V2', 'sichuan/xueliu_doubles': '血流双打·2V2',
     'hongzhong/mil2024': 'MIL 红中2024',
+    'jiujiang/standard': '九江麻将',
     'changchun/mil2024': 'MIL 长春2024',
     'hangzhou/mil2025': 'MIL 杭州2025',
+    'shanxi/mil2023': 'MIL 山西2023',
+    'fuzhou/standard': '福州十六张',
   }
   const key = String(subRule ?? '')
   return names[key] || key || '—'
 }
 
 function roundModeLabel(maxRound: unknown, queueType: unknown): string {
+  if (detail.value?.rule === 'changsha') {
+    const title = detail.value?.record?.game_title || {}
+    const subRule = title.sub_rule ?? detail.value?.sub_rule
+    const customHands = Number(title.exchange_round_count ?? title.detailed_config?.exchange_round_count)
+    if (subRule === 'changsha/exchange_six' && Number.isInteger(customHands) && customHands > 0) {
+      return tr('{count} 局', { count: customHands })
+    }
+    const count = Number(maxRound)
+    return Number.isFinite(count) && count > 0 ? tr('{count} 局', { count: Math.trunc(count) * 4 }) : '—'
+  }
+  if (detail.value?.rule === 'fuzhou') return tr('{count} 局', { count: Math.max(1, Number(maxRound) || 1) * (isFuzhouV2(detail.value?.record?.game_title?.rule_version) ? 4 : 6) })
+  if (detail.value?.rule === 'shanxi') {
+    const count = Number(maxRound)
+    return Number.isFinite(count) && count > 0 ? tr('{count}庄', { count: Math.trunc(count) * 4 }) : '—'
+  }
   if (isHangzhouReplay.value) {
     const count = Number(maxRound)
-    return Number.isFinite(count) && count > 0 ? `${Math.trunc(count) * 4}局` : '—'
+    return Number.isFinite(count) && count > 0 ? tr('{count} 局', { count: Math.trunc(count) * 4 }) : '—'
   }
   const queue = String(queueType ?? '').toLowerCase()
   if (queue.endsWith('_dongfeng')) return '东风'
@@ -625,7 +729,7 @@ function roundModeLabel(maxRound: unknown, queueType: unknown): string {
   if (count === 1) return '东风'
   if (count === 2) return '半庄'
   if (count === 4) return '全庄'
-  return Number.isFinite(count) && count > 0 ? `${count} 圈` : '—'
+  return Number.isFinite(count) && count > 0 ? tr('{count} 圈', { count }) : '—'
 }
 
 function matchTierLabel(value: unknown): string {
@@ -642,21 +746,49 @@ function matchTierLabel(value: unknown): string {
 const gameInfoRows = computed<GameInfoRow[]>(() => {
   const title = detail.value?.record?.game_title || {}
   const rows: GameInfoRow[] = []
-  const push = (label: string, value: unknown, code = false) => {
+  const push = (label: string, value: unknown, code = false, verbatim = code || /^玩家 |^入场顺序$/.test(label)) => {
     const text = String(value ?? '').trim()
-    if (text) rows.push({ label, value: text, code })
+    if (text) rows.push({ label, value: text, code, verbatim })
   }
   const queueType = title.match_queue_type
   const queueTier = String(queueType ?? '').split('_')[0]
 
   push('规则', ruleDisplayName(title.rule ?? detail.value?.rule))
+  const captain = washizuDoublesSummary(detail.value)
+  if (captain) {
+    for (const player of captain.players) push(player.role, player.name, false, true)
+    if (captain.result) {
+      const result = captain.result
+      push('主将点数', `A队 ${result.scores[0]} / B队 ${result.scores[1]}`)
+      push('比赛分', `A队 ${result.match_points[0]} / B队 ${result.match_points[1]}`)
+      push('胜负判定', captainResultReason(result))
+      if (result.busted_captain_scores) push('击飞时主将点数', `A队 ${result.busted_captain_scores[0]} / B队 ${result.busted_captain_scores[1]}`)
+    }
+  }
+  const doubles = sichuanDoublesSummary(detail.value)
+  if (doubles) {
+    for (const team of doubles.teams) push(team.name, team.players.join(' / '), false, true)
+    if (doubles.result) {
+      const result = doubles.result
+      const scoreText = (scores: Record<number, number>) => doubles.teams.map(team => `${tr(team.name)} ${scores[team.id]}`).join(' / ')
+      if (result.small_scores && result.imp_scores) {
+        push('团队累计副分', scoreText(result.small_scores))
+        push('团队累计 IMP', scoreText(result.imp_scores))
+        push('胜负依据', result.reason === 'imp' ? 'IMP' : '副分')
+      } else push(result.reason === 'imp' ? '团队累计 IMP' : '团队累计副分', scoreText(result.scores))
+      push('盘分', scoreText(result.match_points))
+      push('胜负判定', result.reason === 'last_positive_board' ? '同分，追平队胜' : result.reason === 'draw' ? '平局，各0.5盘分' : '按团队累计副分')
+    }
+  }
   push('房间', roomLabel.value)
   push('完成时间', hasGameTitleField(title, 'end_time') ? compactRecordTime(title.end_time) : formattedCreatedAt.value)
   if (hasGameTitleField(title, 'sub_rule') || detail.value?.sub_rule) {
     push('子规则', subRuleDisplayName(title.sub_rule ?? detail.value?.sub_rule))
   }
-  if (detail.value?.match_type) {
-    push('对局类型', String(detail.value.match_type).includes('rank') ? '排位对局' : detail.value.match_type)
+  if (detail.value?.match_type && detail.value?.rule !== 'fuzhou') {
+    const rawMatchType = String(detail.value.match_type)
+    const customHandMatch = /^([1-9][0-9]*)h\/4$/.exec(rawMatchType)
+    push('对局类型', rawMatchType.includes('rank') ? '排位对局' : customHandMatch ? tr('{count} 局', { count: Number(customHandMatch[1]) }) : detail.value.match_type)
   }
   if (hasGameTitleField(title, 'match_tier') || queueTier) {
     push('场次', matchTierLabel(title.match_tier ?? queueTier))
@@ -664,9 +796,27 @@ const gameInfoRows = computed<GameInfoRow[]>(() => {
   if (hasGameTitleField(title, 'max_round') || queueType) {
     push('局制', roundModeLabel(title.max_round, queueType))
   }
-  if (hasGameTitleField(title, 'hepai_limit')) push('起和番', `${Number(title.hepai_limit) || 0} 番`)
-  if (hasGameTitleField(title, 'round_timer')) push('局时', `${Number(title.round_timer) || 0} 秒`)
-  if (hasGameTitleField(title, 'step_timer')) push('步时', `${Number(title.step_timer) || 0} 秒`)
+  if (title.rule === 'fuzhou') push('底分', `${title.detailed_config?.base_score ?? (isFuzhouV2(title.rule_version) ? 15 : 10)}分`)
+  else if (title.rule === 'jiujiang') push('起和分', '1分（含花分）')
+  else if (detail.value?.rule === 'shanxi') push('起和牌值', '自摸≥3点，点和≥6点（须报听）')
+  else if (hasGameTitleField(title, 'hepai_limit')) push('起和番', translateRuleText(title.rule === 'riichi' ? '{count} 番（不含宝牌）' : '{count} 番', locale.value, replayRule.value, 1, { count: Number(title.hepai_limit) || 0 }))
+  if (title.rule === 'riichi') push('起和线', riichiWinLineLabel(title.detailed_config?.minimum_win_score ?? 0))
+  if (title.rule === 'shanghai' && (title.sub_rule || 'shanghai/qiaoma') === 'shanghai/qiaoma') {
+    push('清三混二碰二', enabledLabel(title.detailed_config?.qing3_hun2_peng2 === true))
+    push('开启天敲', title.detailed_config?.enable_tian_qiao === true ? '开（2番）' : '关')
+    if (Number(title.hepai_limit) === 1) push('禁止垃圾和/大吊', enabledLabel(title.detailed_config?.forbid_lajihe_dadiao === true))
+  }
+  if (title.rule === 'shanghai' && title.sub_rule === 'shanghai/lajihe') {
+    push('自摸再加一底', enabledLabel(title.detailed_config?.self_draw_extra_base === true))
+  }
+  if (isChangshaRecord(detail.value)) {
+    const config = changshaInfoAt(currentRound.value, node.value, title)
+    push('开杠张数', `${config.openKongCount}张`)
+    push('卡摸（小胡仅自摸）', enabledLabel(config.kamo))
+    push('封顶方式', config.capType === 'big_hu' ? `${config.capValue}大胡（鸟另计）` : config.capType === 'score' ? `${config.capValue}分（含鸟）` : '不封顶')
+  }
+  if (hasGameTitleField(title, 'round_timer')) push('局时', tr('{count} 秒', { count: Number(title.round_timer) || 0 }))
+  if (hasGameTitleField(title, 'step_timer')) push('步时', tr('{count} 秒', { count: Number(title.step_timer) || 0 }))
   if (hasGameTitleField(title, 'open_cuohe')) push('错和', enabledLabel(title.open_cuohe))
   if (hasGameTitleField(title, 'tips')) push('对局提示', enabledLabel(title.tips))
   if (hasGameTitleField(title, 'allow_spectator')) push('允许观战', enabledLabel(title.allow_spectator))
@@ -675,11 +825,16 @@ const gameInfoRows = computed<GameInfoRow[]>(() => {
   if (hasGameTitleField(title, 'is_player_set_random_seed')) {
     push('场景复现', enabledLabel(title.is_player_set_random_seed))
   }
-  if (hasGameTitleField(title, 'duplicate_wall_type')) push('复式', ({ manual: '手动牌山', seed: '复现牌山', key: '密钥牌山' } as Record<string, string>)[String(title.duplicate_wall_type)] || title.duplicate_wall_type)
+  if (hasGameTitleField(title, 'duplicate_wall_type')) push('复式', ({ training: '训练牌山', manual: '手动牌山', seed: '复现牌山', key: '密钥牌山' } as Record<string, string>)[String(title.duplicate_wall_type)] || title.duplicate_wall_type)
   if (hasGameTitleField(title, 'duplicate_key')) push('复式密钥', title.duplicate_key, true)
-  if (hasGameTitleField(title, 'duplicate_round_count')) push('复式局数', `${title.duplicate_round_count} 局`)
+  if (hasGameTitleField(title, 'duplicate_round_count')) push('复式局数', tr('{count} 局', { count: title.duplicate_round_count }))
   if (hasGameTitleField(title, 'duplicate_seed')) push('复式种子', title.duplicate_seed, true)
   if (hasGameTitleField(title, 'use_flowers')) push('花牌', enabledLabel(title.use_flowers))
+  if (title.sub_rule === 'guobiao/huahun') {
+    push('无癞子奖励', title.no_joker_bonus === 'none' ? '不额外加分' : title.no_joker_bonus === 'double' ? '无癞子翻倍' : '无癞子+8分')
+    push('黑花递增计分', enabledLabel(title.black_flower_progressive !== false))
+  }
+  if (['guobiao/huahun', 'guobiao/four_jokers'].includes(title.sub_rule)) push('癞子多面听', enabledLabel(!!title.joker_multi_wait))
   if (title.tian_di_ren_he) push('天地人和', '开启（各8番）')
   if (hasGameTitleField(title, 'start_time')) push('开始时间', compactRecordTime(title.start_time))
 
@@ -718,30 +873,46 @@ function isCuoheTick(tick: RecordTick | undefined): boolean {
 }
 
 const hongzhongKongEvents = computed(() => detail.value?.rule === 'hongzhong' ? hongzhongKongEventsAt(currentRound.value, node.value) : [])
+const changshaInfo = computed(() => isChangshaRecord(detail.value) ? changshaInfoAt(currentRound.value, node.value, detail.value?.record?.game_title) : null)
 const hongzhongInfo = computed(() => detail.value?.rule === 'hongzhong' ? hongzhongInfoAt(currentRound.value, node.value) : null)
 const changchunInfo = computed(() => detail.value?.rule === 'changchun' ? changchunInfoAt(currentRound.value, node.value, currentRound.value?.seats?.[viewerOriginal.value] ?? viewerOriginal.value) : null)
 const hangzhouInfo = computed(() => detail.value?.rule === 'hangzhou' ? hangzhouInfoAt(currentRound.value, node.value) : null)
+const fuzhouInfo = computed(() => detail.value?.rule === 'fuzhou' ? fuzhouInfoAt(currentRound.value,node.value) : null)
+const fuzhouDisplay = computed(() => {
+  if (!fuzhouInfo.value || !replay.value) return {reserve:18,lastFour:false}
+  const snapshot=replay.value.build(roundIndex.value,node.value).snapshot
+  const reserve=fuzhouReserve(snapshot.seats.map(seat=>({melds:seat.melds,flowers:(seat.flower_tiles || []).map(mmcrTileToSalasasa)})), fuzhouInfo.value.rule_version ?? detail.value?.record?.game_title?.rule_version)
+  return {reserve,lastFour:snapshot.state.remaining_tile_count<=4}
+})
 const wenzhouInfo = computed(() => detail.value?.rule === 'wenzhou' ? wenzhouInfoAt(currentRound.value, node.value) : null)
+const beijingInfo = computed(() => detail.value?.rule === 'beijing' ? beijingInfoAt(currentRound.value,node.value) : null)
+const shangraoInfo = computed(() => detail.value?.rule === 'shangrao' ? shangraoInfoAt(currentRound.value,node.value) : null)
+const nanchangInfo = computed(() => detail.value?.rule === 'nanchang' ? nanchangInfoAt(currentRound.value, node.value) : null)
 const guizhouInfo = computed(() => detail.value?.rule === 'guizhou' ? guizhouInfoAt(currentRound.value, node.value) : null)
-const guangdongInfo = computed(() => isGuangdongMilRecord(detail.value) ? guangdongInfoAt(currentRound.value, node.value) : null)
+const guangdongInfo = computed(() => usesGuangdongLedger(detail.value) ? guangdongInfoAt(currentRound.value, node.value) : null)
 
+const exchangeResultSeat = ref<number | null>(null)
+watch([roundIndex, node], () => { exchangeResultSeat.value = null })
 const roundResult = computed(() => {
   const round = currentRound.value
   if (!round || node.value <= 0) return null
   const ticks = (round.action_ticks || []).slice(0, node.value)
-  const tick = [...ticks].reverse().find((item) => {
+  let tick = [...ticks].reverse().find((item) => {
     if (isCuoheTick(item)) return false
     const action = String(item?.[0] ?? '')
     return action.startsWith('hu_') || action === 'liuju' || action === 'ryuukyoku'
   })
   if (!tick) return null
+  if (changshaInfo.value?.exchange) tick = exchangeSixResultTick(tick, changshaInfo.value.exchange.settlements, exchangeResultSeat.value)
   const action = String(tick[0] ?? '')
-  const scoreValues = wenzhouInfo.value?.round_changes ? wenzhouInfo.value.round_changes : action === 'liuju' && guizhouInfo.value?.ledger ? guizhouInfo.value.ledger.score_changes
-    : action === 'ryuukyoku' || action === 'liuju' ? tick[2] : tick[4]
+  const malaysiaInfo = detail.value?.rule === 'malaysia' ? malaysiaInfoAt(round, node.value) : null
+  const scoreValues = beijingInfo.value?.ledger?.changes ?? shangraoInfo.value?.ledger?.changes ?? (malaysiaInfo?.round_changes ? round.seats!.map((_, seat) => malaysiaInfo.round_changes[round.seats!.indexOf(seat)]) : nanchangInfo.value?.ledger?.changes ? nanchangInfo.value.ledger.changes : wenzhouInfo.value?.round_changes ? wenzhouInfo.value.round_changes : action === 'liuju' && guizhouInfo.value?.ledger ? guizhouInfo.value.ledger.score_changes
+    : action === 'liuju' && changshaInfo.value?.exchange ? [...ticks].reverse().find(t => t[0] === 'changsha_exchange_six_draw_scores')?.[1]
+    : action === 'ryuukyoku' || action === 'liuju' ? tick[2] : tick[4])
   const changes = Array.isArray(scoreValues)
     ? scoreValues.slice(0, 4).map((value, seat) => ({
       seat,
-      player: replay.value?.playerForSeat(round, seat)?.username || `玩家 ${seat + 1}`,
+      player: replay.value?.playerForSeat(round, seat)?.username || tr(`玩家 ${seat + 1}`),
       value: Number(value) || 0,
     }))
     : []
@@ -749,7 +920,7 @@ const roundResult = computed(() => {
   const winnerSeat = Number(tick[1]) || 0
   return {
     kind: 'win' as const,
-    player: replay.value?.playerForSeat(round, winnerSeat)?.username || `玩家 ${winnerSeat + 1}`,
+    player: replay.value?.playerForSeat(round, winnerSeat)?.username || tr(`玩家 ${winnerSeat + 1}`),
     fan: guangdongInfo.value ? Number(guangdongInfo.value.result?.fan ?? (Array.isArray(tick[3]) ? tick[3].reduce((sum, label) => { const parts = String(label).split('|'); return sum + (parts[0] === 'GD' && /^\d+$/.test(parts[2] || '') ? Number(parts[2]) : 0) }, 0) : 0)) : Number(tick[2]) || 0,
     fans: Array.isArray(tick[3]) ? tick[3].map(String) : [],
     changes,
@@ -774,12 +945,15 @@ const resultWinTile = computed(() => {
 })
 const resultClosedTiles = computed(() => {
   const tiles = [...(resultWinner.value?.hand_tiles ?? [])]
+  if (isChangshaRecord(detail.value) && resultWinner.value?.drawn_tile != null) {
+    return tiles.sort((left, right) => mmcrSettlementSortKey(left) - mmcrSettlementSortKey(right))
+  }
   if (resultWinner.value?.drawn_tile != null) tiles.push(resultWinner.value.drawn_tile)
   return splitSettlementHand(
     tiles,
     resultWinTile.value,
     resultWinner.value?.melds.length ?? 0,
-    mmcrSettlementSortKey,
+    tile => jokerFirstSortKey(tile, resultPosition.value?.snapshot.hand_joker_tiles ?? [], mmcrSettlementSortKey),
   )
 })
 function expandResultMeld(meld: MeldSnapshot): number[] {
@@ -787,24 +961,49 @@ function expandResultMeld(meld: MeldSnapshot): number[] {
   return Array(meld.type === 'kong' ? 4 : 3).fill(meld.tile)
 }
 const resultMeldTiles = computed(() => (resultWinner.value?.melds ?? []).flatMap(expandResultMeld))
+// Five melds and extra kong tiles should leave the winning tile visible.
+// On narrow screens keep readable tiles and the existing horizontal scroll.
+const resultHandStyle = computed(() => {
+  if (detail.value?.rule !== 'fuzhou') return undefined
+  const tileCount = resultClosedTiles.value.length + resultMeldTiles.value.length + (resultWinTile.value ? 1 : 0)
+  return { '--end-result-tile-width': `clamp(24px, calc((100% - 40px) / ${Math.max(1, tileCount)}), 42px)` }
+})
 const resultFlowerTiles = computed(() => resultWinner.value?.flower_tiles ?? [])
 const resultFans = computed(() => roundResult.value?.kind === 'win'
   ? roundResult.value.fans.map((name) => {
+    if (isChangshaRecord(detail.value)) return { name, value: '' }
+    if ((detail.value?.sub_rule || detail.value?.record?.game_title?.sub_rule) === "guobiao/huahun" && huahunFanPoints(name) != null) return {name, value: `${huahunFanPoints(name)}番`}
+    if (detail.value?.rule === 'shanxi') return parseShanxiFan(name)
     const guizhouFan = detail.value?.rule === 'guizhou' ? parseGuizhouFan(name) : null
     if (guizhouFan) return guizhouFan
+    const fuzhouFan = detail.value?.rule === 'fuzhou' ? parseFuzhouFan(name) : null
+    if (fuzhouFan) return fuzhouFan
+    const malaysiaFan = detail.value?.rule === 'malaysia' ? parseMalaysiaFan(name) : null
+    if (malaysiaFan) return malaysiaFan
     const yixingFan = detail.value?.rule === 'yixing' ? parseYixingFan(name) : null
     if (yixingFan) return yixingFan
     const wenzhouFan = detail.value?.rule === 'wenzhou' ? parseWenzhouFan(name) : null
     if (wenzhouFan) return wenzhouFan
+    if (detail.value?.rule === 'beijing') return parseBeijingFan(name) || {name,value:''}
+    if (detail.value?.rule === 'shangrao') return parseShangraoFan(name) || {name,value:''}
+    if (detail.value?.rule === 'nanchang') return parseNanchangFan(name) || {name,value:""}
     const hangzhouFan = detail.value?.rule === 'hangzhou' ? parseHangzhouFan(name) : null
     if (hangzhouFan) return hangzhouFan
+    if (detail.value?.rule === 'jiujiang') return parseJiujiangFan(name)
     if (detail.value?.rule === 'hongzhong') return parseHongzhongFan(name) || { name, value: `${hongzhongInfo.value?.detail?.fan_values?.[name] ?? 0}番` }
     if (detail.value?.rule === 'changchun') return { name, value: `${CHANGCHUN_FANS[name] ?? 0}番` }
+    if (detail.value?.rule === 'shanghai' && (detail.value.sub_rule || detail.value.record?.game_title?.sub_rule || 'shanghai/qiaoma') === 'shanghai/qiaoma') {
+      const encoded = name.match(/^(.+)（(\d+)(番|花)）$/)
+      if (encoded) return { name: encoded[1], value: `${encoded[2]}${encoded[3]}` }
+      const profile = detail.value.record?.game_title?.detailed_config?.qing3_hun2_peng2 === true
+      const fans: Record<string, number> = { '清一色': profile ? 3 : 2, '混一色': profile ? 2 : 1, '碰碰和': profile ? 2 : 1, '门清': 1, '大吊车': 1, '杠开': 1, '抢杠': 1, '天敲': 2 }
+      return { name, value: fans[name] == null ? '' : `${fans[name]}番` }
+    }
     const guangdongFan = guangdongInfo.value ? parseGuangdongFan(name) : null
     if (guangdongFan) return guangdongFan
     if ((detail.value?.sub_rule || detail.value?.record?.game_title?.sub_rule) === 'guobiao/lanshi') {
       const points = lanshiFanPoints(name)
-      return { name: translateFanName(name), value: points == null ? '' : `${points}分` }
+      return { name, value: points == null ? '' : `${points}分` }
     }
     const { definition, totalValue } = resolveFanLabel(name, ['guobiao'])
     const openingFan = detail.value?.record?.game_title?.tian_di_ren_he && ['天和', '地和', '人和'].includes(name)
@@ -812,8 +1011,8 @@ const resultFans = computed(() => roundResult.value?.kind === 'win'
       ? `${totalValue ?? formatFanField(definition.fan)}番`
       : ''
     return {
-      name: translateFanName(name),
-      value: value ? formatFanCount(value.replace(/番$/, '')) : '',
+      name,
+      value: value ? formatFanCount(value.replace(/番$/, ''), locale.value, replayRule.value) : '',
     }
   })
   : [])
@@ -838,8 +1037,8 @@ const resultPlayers = computed(() => {
   const changes = new Map((roundResult.value?.changes ?? []).map((change) => [change.seat, change.value]))
   return snapshot.seats.map((seat) => ({
     seat: seat.seat_index,
-    relative: (seat.seat_index - viewerSeat + 4) % 4,
-    player: seat.username || `玩家 ${seat.seat_index + 1}`,
+    relative: relativeSeat(seat.seat_index, viewerSeat, replay.value?.playerCount || 4),
+    player: seat.username || tr(`玩家 ${seat.seat_index + 1}`),
     score: seat.score,
     value: changes.get(seat.seat_index) ?? 0,
   }))
@@ -881,6 +1080,15 @@ const predictedWallIndices = computed(() => {
   const predicted = new Set<number>()
   if (!snapshot || !chongHintEnabled.value || tiles.length === 0) return predicted
   if (tiles.some(item => item.originalPlayer !== undefined)) {
+    if (tiles.some(item => item.commonActive)) {
+      const anchor = waitingForDrawAfterCut(snapshot) ? Number(snapshot.state.last_actor) : Number(snapshot.state.current_player)
+      const offset = (Number(snapshot.viewer.seat_index) - anchor + 3) % 4
+      let remaining = 0
+      tiles.forEach((item, index) => {
+        if (!item.consumed && remaining++ % 4 === offset) predicted.add(index)
+      })
+      return predicted
+    }
     tiles.forEach((item, index) => {
       if (!item.consumed && item.originalPlayer === viewerOriginal.value) predicted.add(index)
     })
@@ -894,13 +1102,27 @@ const predictedWallIndices = computed(() => {
     ? Number(snapshot.state.last_actor)
     : currentPlayer
   const viewerSeat = Number(snapshot.viewer.seat_index)
-  const offset = (viewerSeat - anchor + 4) % 4
+  const seatCount = snapshot.seats.length
+  const offset = (viewerSeat - anchor + seatCount) % seatCount
+
+  if (detail.value?.rule === 'shangrao') {
+    shangraoWallAt(currentRound.value, node.value).normalIndices.forEach((index: number, order: number) => {
+      if ((order + 1) % 4 === offset) predicted.add(index)
+    })
+    return predicted
+  }
 
   const hangzhouDrawable = detail.value?.rule === 'hangzhou' || detail.value?.record.game_title?.rule === 'hangzhou'
     ? hangzhouNormalDrawableWallIndices(tiles) : null
-  for (let index = front + offset - 1; index < tiles.length; index += 4) {
-    if (index < front) continue
-    if (!tiles[index].consumed && (!hangzhouDrawable || hangzhouDrawable.has(index))) predicted.add(index)
+  const title = detail.value?.record.game_title
+  const drawLimit = isChangchunRecord(detail.value) ? changchunWallAt(currentRound.value, node.value).forecast
+    : title?.sub_rule === 'zhongyong/standard' || ['fuzhou','guangdong','taiwan','singapore','vietnamese','wenzhou'].includes(title?.rule || detail.value?.rule || '')
+      ? snapshot.state.remaining_tile_count : tiles.length
+  let drawableOrder = 0
+  for (let index = front; index < tiles.length && drawableOrder < drawLimit; index++) {
+    if (tiles[index].consumed || (hangzhouDrawable && !hangzhouDrawable.has(index))) continue
+    if ((drawableOrder + 1) % seatCount === offset) predicted.add(index)
+    drawableOrder++
   }
   return predicted
 })
@@ -915,7 +1137,7 @@ const wallTilesWithHints = computed(() => {
     isPredicted: chongHintEnabled.value && predictedWallIndices.value.has(index),
   }))
 })
-const initialHands = computed(() => replay.value?.initialHandsAt(roundIndex.value) ?? [])
+const initialHands = computed(() => replay.value?.initialHandsAt(roundIndex.value, node.value) ?? [])
 const duplicateInitialPartitions = computed(() => {
   const title = detail.value?.record.game_title
   const tiles = title?.duplicate_round_tiles?.[Number(currentRound.value?.current_round || 1) - 1] || title?.duplicate_tiles
@@ -925,7 +1147,9 @@ const duplicateInitialPartitions = computed(() => {
 })
 const wallGroups = computed(() => {
   if (Array.isArray(currentRound.value?.duplicate_walls)) {
-    return [0, 1, 2, 3].map(original => ({ label: `${original + 1} 号玩家固定牌山`, tiles: wallTilesWithHints.value.filter(item => item.originalPlayer === original) }))
+    const groups = [0, 1, 2, 3].map(original => ({ label: tr('{player} 号玩家固定牌山', { player: original + 1 }), tiles: wallTilesWithHints.value.filter(item => item.originalPlayer === original && !item.shared) }))
+    if (currentRound.value.duplicate_wall_layout === 'xueliu') groups.push({ label: '公共牌墙', tiles: wallTilesWithHints.value.filter(item => item.shared) })
+    return groups
   }
   return [{ label: '牌山', tiles: wallTilesWithHints.value }]
 })
@@ -944,14 +1168,14 @@ const xunmuSelectValue = computed(() => (
 ))
 const scoreboardPlayers = computed(() => {
   if (!replay.value || !detail.value) return []
-  return [0, 1, 2, 3].map((original) => {
+  return Array.from({length: replay.value?.playerCount || 4}, (_, original) => {
     const player = detail.value!.players.find((item) => item.original_player_index === original)
       || detail.value!.players[original]
     return {
       player_index: original,
       original_player_index: original,
       user_id: player?.user_id ?? 0,
-      username: player?.username ?? `玩家 ${original + 1}`,
+      username: player?.username ?? tr(`玩家 ${original + 1}`),
       score: Number(player?.score ?? 0),
       score_history: replay.value!.rounds.map((_, index) => {
         const value = replay.value!.roundScoreChangesByOriginal(index)[original] ?? 0
@@ -970,7 +1194,10 @@ const scoreboardSettlements = computed(() => replay.value?.rounds.map((round) =>
   if (action === 'liuju' || action === 'ryuukyoku') return '流局'
   const fans = Array.isArray(terminal[3]) ? terminal[3].map(String) : []
   const mainFan = fans.find((fan) => !fan.startsWith('花牌')) || fans[0]
-  return (detail.value?.rule === 'guizhou' ? parseGuizhouFan(mainFan)?.name : detail.value?.rule === 'yixing' ? parseYixingFan(mainFan)?.name : detail.value?.rule === 'wenzhou' ? parseWenzhouFan(mainFan)?.name : detail.value?.rule === 'hangzhou' ? parseHangzhouFan(mainFan)?.name : isGuangdongMilRecord(detail.value) ? parseGuangdongFan(mainFan)?.name : mainFan) || `${Number(terminal[2]) || 0}${['guizhou', 'yixing', 'hangzhou'].includes(detail.value?.rule || '') ? '分' : '番'}`
+  if (detail.value?.rule === 'beijing') return parseBeijingFan(mainFan)?.name || `${Number(terminal[2]) || 0}点`
+  if (detail.value?.rule === 'shangrao') return parseShangraoFan(mainFan)?.name || `${Number(terminal[2]) || 0}分`
+  if (isGuangdongStandardRecord(detail.value)) return parseGuangdongFan(mainFan)?.name || `${Number(terminal[2]) || 0}分`
+  return (detail.value?.rule === 'fuzhou' ? parseFuzhouFan(mainFan)?.name : detail.value?.rule === 'malaysia' ? parseMalaysiaFan(mainFan)?.name : detail.value?.rule === 'guizhou' ? parseGuizhouFan(mainFan)?.name : detail.value?.rule === 'yixing' ? parseYixingFan(mainFan)?.name : detail.value?.rule === 'nanchang' ? parseNanchangFan(mainFan)?.name : detail.value?.rule === 'wenzhou' ? parseWenzhouFan(mainFan)?.name : detail.value?.rule === 'hangzhou' ? parseHangzhouFan(mainFan)?.name : detail.value?.rule === 'shanxi' ? parseShanxiFan(mainFan).name : usesGuangdongLedger(detail.value) ? parseGuangdongFan(mainFan)?.name : mainFan) || `${Number(terminal[2]) || 0}${['fuzhou', 'malaysia', 'guizhou', 'yixing', 'hangzhou', 'jiujiang', 'shanxi', 'nanchang', 'shangrao'].includes(detail.value?.rule || '') ? '分' : '番'}`
 }) ?? [])
 
 function stopPlaying() {
@@ -988,7 +1215,7 @@ function startPlaying() {
       advanceAnimatedStep()
     } else if (roundIndex.value < replay.value!.rounds.length - 1) {
       roundIndex.value += 1
-      node.value = 0
+      node.value = minNode.value
     } else {
       stopPlaying()
     }
@@ -1020,6 +1247,13 @@ function finishTerminalResult() {
   if (!terminalLocked.value) return
   const nextRound = roundIndex.value + 1
   resetTerminalPresentation()
+  // A Changsha batch may pay several winners, or the same winner for two tiles.
+  // Confirm each recorded payment before leaving the round.
+  if (isChangshaRecord(detail.value) && currentRound.value?.action_ticks?.slice(node.value)
+    .some(tick => String(tick?.[0]).startsWith('hu_') && !isCuoheTick(tick))) {
+    advanceAnimatedStep()
+    return
+  }
   if (replay.value && nextRound < replay.value.rounds.length) {
     roundIndex.value = nextRound
     node.value = 0
@@ -1102,21 +1336,21 @@ function presentTerminalResult(action: string, handRevealApplied = false) {
 
 function nextVisibleNode(ticks: RecordTick[], node: number): number {
   let index = node
-  while (index < ticks.length && isRecordSilentTick(ticks[index])) index += 1
+  while (index < ticks.length && isRecordSilentTick(ticks[index], detail.value?.rule)) index += 1
   return index
 }
 
 function previousUserStepNode(ticks: RecordTick[], node: number): number {
   let lastVisible = -1
   for (let index = node - 1; index >= 0; index -= 1) {
-    if (!isRecordSilentTick(ticks[index])) {
+    if (!isRecordSilentTick(ticks[index], detail.value?.rule)) {
       lastVisible = index
       break
     }
   }
   if (lastVisible < 0) return 0
   let start = lastVisible
-  while (start > 0 && isRecordSilentTick(ticks[start - 1])) start -= 1
+  while (start > 0 && isRecordSilentTick(ticks[start - 1], detail.value?.rule)) start -= 1
   return start
 }
 
@@ -1130,6 +1364,10 @@ function step(delta: number) {
     return
   }
   if (delta < 0) {
+    if (node.value <= 0 && node.value > minNode.value) {
+      node.value -= 1
+      return
+    }
     const prev = previousUserStepNode(ticks, node.value)
     if (prev < node.value) {
       node.value = prev
@@ -1146,7 +1384,7 @@ function step(delta: number) {
     node.value = next
   } else if (next > maxNode.value && replay.value && roundIndex.value < replay.value.rounds.length - 1) {
     roundIndex.value += 1
-    node.value = 0
+    node.value = minNode.value
   }
 }
 
@@ -1164,6 +1402,10 @@ function roundBackTargetNode(index: number): number {
 
 function advanceAnimatedStep() {
   if (!scene || !replay.value || node.value >= maxNode.value) return
+  if (node.value < 0) {
+    node.value += 1
+    return
+  }
   const ticks = currentRound.value?.action_ticks ?? []
   const playNode = nextVisibleNode(ticks, node.value)
   if (playNode >= ticks.length) {
@@ -1172,7 +1414,7 @@ function advanceAnimatedStep() {
   }
   // Guizhou has silent physical mutations (opening-kong reveals and the
   // unique source tile of multi-ron). Apply those before the next animation.
-  if (ticks.slice(node.value, playNode).some((entry) => ['guizhou', 'wenzhou'].includes(String(entry[0])))) {
+  if (ticks.slice(node.value, playNode).some((entry) => ['beijing', 'fuzhou', 'malaysia', 'guizhou', 'wenzhou', 'nanchang', 'shangrao'].includes(String(entry[0])))) {
     const before = replay.value.build(roundIndex.value, playNode, viewerOriginal.value, showOtherHands.value)
     decorateSnapshotRanks(before.snapshot)
     scene.flushFromSnapshot(before.snapshot)
@@ -1201,9 +1443,14 @@ function advanceAnimatedStep() {
     // Replay stepping uses the same board mutation path as the live game. In
     // particular, chow/pung/kong now move tiles out of the river and hand instead
     // of replacing the whole table with the post-action snapshot.
-    if (detail.value?.rule === 'wenzhou' && ['cl', 'cm', 'cr', 'p', 'g', 'ag', 'jg'].includes(action)) {
+    if (update.replay_snapshot_required) {
+      // A public replacement batch is a separate row, never an ordinary hand draw.
+      // Rebuild its physical state before playing a win's call/reveal animation.
+      scene.flushFromSnapshot(nextPosition.snapshot)
+      if (action.startsWith('hu_')) scene.handleEvent(update)
+    } else if (['beijing', 'fuzhou', 'malaysia', 'wenzhou', 'nanchang', 'shangrao'].includes(detail.value?.rule || '') && ['cl', 'cm', 'cr', 'p', 'g', 'ag', 'jg'].includes(action)) {
       let physicalNode = nextNode
-      while (physicalNode < ticks.length && isRecordSilentTick(ticks[physicalNode])) physicalNode++
+      while (physicalNode < ticks.length && isRecordSilentTick(ticks[physicalNode], detail.value?.rule)) physicalNode++
       const physical = replay.value.build(roundIndex.value, physicalNode, viewerOriginal.value, showOtherHands.value)
       scene.flushFromSnapshot(physical.snapshot)
       nextPosition.snapshot = physical.snapshot
@@ -1285,12 +1532,12 @@ function roundOutcomeClass(index: number) {
 function roundScoreChangeRows(index: number) {
   if (!replay.value) return []
   const changes = replay.value.roundScoreChangesByOriginal(index)
-  return [0, 1, 2, 3].map((original) => {
+  return Array.from({length: replay.value?.playerCount || 4}, (_, original) => {
     const player = detail.value?.players.find((item) => item.original_player_index === original)
       || detail.value?.players[original]
     return {
       original,
-      username: player?.username || `玩家 ${original + 1}`,
+      username: player?.username || tr(`玩家 ${original + 1}`),
       change: changes[original] ?? 0,
     }
   })
@@ -1316,7 +1563,7 @@ function showRoundTooltipFromFocus(index: number, event: FocusEvent) {
 
 function roundSelectLabel(round: RecordRound, index: number) {
   const number = Number(round.current_round ?? index + 1)
-  if (isHangzhouReplay.value) return hangzhouRoundLabel(number)
+  if (replayRoundLabeler.value) return replayRoundLabeler.value(number)
   return tr(roundLabelKey(number, appearance.value.roundLabelFormat, locale.value))
 }
 
@@ -1325,7 +1572,13 @@ function selectRound(index: number) {
   stopPlaying()
   resetTerminalPresentation()
   roundIndex.value = index
-  node.value = 0
+  node.value = minNode.value
+}
+
+function seekReviewChoice(point: { round: number; node: number }) {
+  if (terminalLocked.value || !point) return
+  selectRound(point.round)
+  node.value = point.node
 }
 
 function selectXunmu(value: string) {
@@ -1374,6 +1627,7 @@ function renderPosition() {
 }
 
 function meldKey(meld: MeldSnapshot): string {
+  if(meld.duocai_code)return meld.duocai_code
   if (isChangchunRecord(detail.value) && meld.special_kind && meld.physical_tiles && meld.logical_tiles) {
     return `C${meld.special_kind}:${meld.physical_tiles.map(mmcrTileToSalasasa).join(',')}:${meld.logical_tiles.map(mmcrTileToSalasasa).join(',')}`
   }
@@ -1388,12 +1642,22 @@ function waitDataForSnapshot(snapshot: ActiveSessionSnapshot) {
   if (!viewer?.hand_tiles) return null
   const hand = viewer.hand_tiles.map(mmcrTileToSalasasa)
   if (viewer.drawn_tile != null) hand.push(mmcrTileToSalasasa(viewer.drawn_tile))
+  if ((detail.value?.rule || detail.value?.record?.game_title?.rule) === 'changsha') {
+    const known = [...hand, ...snapshot.seats.flatMap(seat => [
+      ...seat.discard_pile.map(mmcrTileToSalasasa),
+      ...(seat.public_kong_tiles || []).map(mmcrTileToSalasasa),
+      ...seat.melds.filter(meld => !meld.concealed || seat.seat_index === viewer.seat_index || snapshot.reveal_all_hands)
+        .flatMap(meld => changshaMeldTiles(meldKey(meld))),
+    ])]
+    return buildChangshaWaitData(hand, viewer.melds.map(meldKey), changshaInfo.value?.kamo, known, changshaInfo.value?.exchange, viewer.seat_index)
+  }
   if (isChangchunRecord(detail.value)) return buildChangchunWaitData({
     hand, combinations: viewer.melds.map(meldKey), playerIndex: viewer.seat_index,
     seatDiscards: snapshot.seats.map(seat => seat.discard_pile.map(mmcrTileToSalasasa)),
     seatCombinations: snapshot.seats.map(seat => seat.melds.map(meldKey)),
     knownTiles: changchunInfo.value?.tile ? [changchunInfo.value.tile] : [],
   }, viewer.drawn_tile != null)
+  if (detail.value?.rule === 'jiujiang') return jiujiangWaitDataAt(currentRound.value, node.value, viewer.seat_index, hand, viewer.melds.map(meldKey), jiujiangKnownTiles(snapshot, mmcrTileToSalasasa))
   if (detail.value?.rule === 'hongzhong') return hongzhongWaitDataAt(currentRound.value, node.value, viewer.seat_index, hand, viewer.melds.map(meldKey), hongzhongKnownTiles(snapshot, mmcrTileToSalasasa))
   if (detail.value?.rule === 'hangzhou') return hangzhouWaitDataAt(currentRound.value, node.value, viewer.seat_index, hand, viewer.melds.map(meldKey), hangzhouKnownTiles(snapshot, mmcrTileToSalasasa))
   if (detail.value?.rule === 'shanxi') {
@@ -1405,6 +1669,12 @@ function waitDataForSnapshot(snapshot: ActiveSessionSnapshot) {
     return buildShanxiWaitData({ hand, combinations: viewer.melds.map(meldKey), publicTiles }, viewer.drawn_tile != null)
   }
   const title = detail.value?.record.game_title ?? {}
+  if (['beijing', 'guangdong', 'wuhan', 'nanjing', 'singapore', 'shenyang', 'shangrao', 'duocai'].includes(detail.value?.rule ?? '')) {
+    return regionalReplayWaitData(detail.value.rule, currentRound.value, node.value, viewer.seat_index,
+      hand, viewer.melds.map(meldKey), [...hangzhouKnownTiles(snapshot, mmcrTileToSalasasa), ...shangraoVisibleIndicators(shangraoInfo.value), ...(beijingInfo.value ? [beijingInfo.value.indicator] : [])], title.detailed_config ?? {})
+  }
+  if (detail.value?.rule === 'malaysia') return null
+  if (detail.value?.rule === 'fuzhou') return fuzhouWaitDataAt(currentRound.value,node.value,viewer.seat_index,hand,viewer.melds.map(meldKey),hangzhouKnownTiles(snapshot,mmcrTileToSalasasa))
   if (detail.value?.rule === 'wenzhou') return wenzhouWaitData(currentRound.value, node.value, viewer.seat_index, hand, snapshot, mmcrTileToSalasasa)
   if (detail.value?.rule === 'guizhou') return buildGuizhouWaitData({
     hand, combinations: viewer.melds.map(meldKey),
@@ -1412,6 +1682,7 @@ function waitDataForSnapshot(snapshot: ActiveSessionSnapshot) {
     seatDiscards: snapshot.seats.map((seat) => seat.discard_pile.map(mmcrTileToSalasasa)),
     seatCombinations: snapshot.seats.map((seat) => seat.melds.map(meldKey)),
   }, { includeDiscards: viewer.drawn_tile != null })
+  if (detail.value?.rule && detail.value.rule !== 'guobiao') return null
   return buildLocalWaitData({
     tips: true,
     hand,
@@ -1420,6 +1691,8 @@ function waitDataForSnapshot(snapshot: ActiveSessionSnapshot) {
     playerIndex: viewer.seat_index,
     currentRound: Number(currentRound.value?.current_round ?? roundIndex.value + 1),
     hepaiLimit: Number(title.hepai_limit ?? 8),
+    jokerMultiWait: !!title.joker_multi_wait,
+    noJokerBonus: title.no_joker_bonus, blackFlowerProgressive: title.black_flower_progressive,
     subRule: String(detail.value?.sub_rule ?? 'guobiao'),
     seatDiscards: snapshot.seats.map((seat) => seat.discard_pile.map(mmcrTileToSalasasa)),
     seatCombinations: snapshot.seats.map((seat) => seat.melds.map(meldKey)),
@@ -1429,9 +1702,28 @@ function waitDataForSnapshot(snapshot: ActiveSessionSnapshot) {
 function waitingTilesForSnapshotSeat(seat: ActiveSessionSnapshot['seats'][number]): Set<number> {
   const hand = (seat.hand_tiles ?? []).map(mmcrTileToSalasasa)
   if (hand.length === 0) return new Set<number>()
+  if ((detail.value?.rule || detail.value?.record?.game_title?.rule) === 'changsha') return new Set((changshaInfo.value?.exchange
+    ? exchangeSixWaits(hand, seat.melds.map(meldKey), changshaInfo.value.exchange, seat.seat_index)
+    : changshaWaits(hand, seat.melds.map(meldKey), changshaInfo.value?.kamo))
+    .filter(wait => wait.canRon).map(wait => salasasaTileToMmcr(wait.tile)))
   if (detail.value?.rule === 'shanxi') return new Set(shanxiWaits(hand, seat.melds.map(meldKey)).map(salasasaTileToMmcr))
   if (isChangchunRecord(detail.value)) return new Set(changchunQualifiedWaits(hand, seat.melds.map(meldKey)).map(salasasaTileToMmcr))
+  if (detail.value?.rule === 'jiujiang') {
+    const hints = jiujiangHintsAt(currentRound.value,node.value,seat.seat_index,hand,seat.melds.map(meldKey))
+    return new Set<number>((hints?.waiting_tiles || []).filter((tile: number)=>hints.waiting_details?.[tile]?.kind === 'dianhe').map(salasasaTileToMmcr))
+  }
+  if (detail.value?.rule === 'malaysia') return new Set<number>()
+  if (['beijing', 'guangdong', 'wuhan', 'nanjing', 'singapore', 'shenyang', 'shangrao', 'duocai'].includes(detail.value?.rule ?? '')) {
+    const hints = regionalReplayHints(detail.value.rule, currentRound.value, node.value, seat.seat_index,
+      hand, seat.melds.map(meldKey), detail.value?.record.game_title?.detailed_config ?? {})
+    return new Set<number>((hints?.waiting_tiles ?? []).filter((tile: number) =>
+      ['ron', 'dianhe', 'win'].includes(hints.waiting_details?.[tile]?.status ?? hints.waiting_details?.[tile]?.kind)).map(salasasaTileToMmcr))
+  }
   if (detail.value?.rule === 'hongzhong') return new Set<number>() // This rule never permits a discard win.
+  if (detail.value?.rule === 'fuzhou') {
+    const hints=fuzhouHintsAt(currentRound.value,node.value,seat.seat_index,hand,seat.melds.map(meldKey))
+    return new Set<number>((hints?.waiting_tiles || []).filter((tile: number)=>hints.waiting_details?.[tile]?.kind === 'ron').map(salasasaTileToMmcr))
+  }
   if (detail.value?.rule === 'wenzhou') return new Set<number>(wenzhouWaitsAt(currentRound.value, node.value, seat.seat_index, hand).map((wait: { tile: number }) => salasasaTileToMmcr(wait.tile)))
   if (detail.value?.rule === 'guizhou') return new Set(guizhouRonWaitingTiles(hand, seat.melds.map(meldKey),
     guizhouReadyAt(currentRound.value, node.value, seat.seat_index)).map(salasasaTileToMmcr))
@@ -1447,6 +1739,7 @@ function waitingForDrawAfterCut(snapshot: ActiveSessionSnapshot): boolean {
   const ticks = currentRound.value?.action_ticks ?? []
   for (let index = Math.min(node.value, ticks.length) - 1; index >= 0; index -= 1) {
     const action = String(ticks[index]?.[0] ?? '')
+    // A claim announcement is a visible step, but the last discard remains live.
     if (!action || isRecordSilentTick(ticks[index])) continue
     return action === 'c'
   }
@@ -1458,14 +1751,14 @@ function refreshReplayHints(snapshot: ActiveSessionSnapshot) {
   if (waitData?.type === 'waits') {
     scene?.setReplayWaitTips({
       type: 'waits',
-      details: waitData.details.map((item) => ({ ...item, tile: salasasaTileToMmcr(item.tile) })),
+      details: waitData.details.map((item) => ({ ...item, rule: replayRule.value, tile: salasasaTileToMmcr(item.tile) })),
     })
   } else if (waitData?.type === 'waits_all') {
     scene?.setReplayWaitTips({
       type: 'waits_all',
       details: waitData.details.map((item) => ({
         discard_tile: salasasaTileToMmcr(item.discard_tile),
-        adds: item.adds.map((add) => ({ ...add, tile: salasasaTileToMmcr(add.tile) })),
+        adds: item.adds.map((add) => ({ ...add, rule: replayRule.value, tile: salasasaTileToMmcr(add.tile) })),
       })),
     })
   } else {
@@ -1539,6 +1832,7 @@ function mmcrTileAsset(tid: number) {
   return tileFaceAssetUrl(faceId, {
     baseUrl: import.meta.env.BASE_URL,
     black: appearance.value.tileFaceTheme === 'black',
+    guobiao: appearance.value.tileFaceTheme === 'guobiao',
     unityFlower: appearance.value.flowerFaceTheme === 'unity' && faceId >= 51 && faceId <= 58,
   })
 }
@@ -1593,7 +1887,7 @@ async function uploadBackgroundImage(file: File) {
     persistAppearance({ ...appearance.value, backgroundImageEnabled: true })
     scene?.setBackgroundImage(backgroundImage.value.dataUrl)
   } catch {
-    ElMessage.error('背景图片保存失败')
+    ElMessage.error(tr('背景图片保存失败'))
   }
 }
 
@@ -1604,7 +1898,7 @@ async function clearBackgroundImage() {
     persistAppearance({ ...appearance.value, backgroundImageEnabled: false })
     scene?.setBackgroundImage(null)
   } catch {
-    ElMessage.error('背景图片移除失败')
+    ElMessage.error(tr('背景图片移除失败'))
   }
 }
 
@@ -1629,18 +1923,19 @@ function changeVolume(next: number) {
 async function copyShareLink(kind: '2d' | '2d-node' | '3d' | '3d-node') {
   const gameId = String(detail.value?.game_id || route.params.gameId)
   const round = roundIndex.value + 1
-  const url = new URL(replaySharePath(kind, gameId, round, node.value), window.location.origin).toString()
+  const player = replay.value?.userIdForOriginal(viewerOriginal.value)
+  const url = new URL(replaySharePath(kind, gameId, round, node.value, player, viewerOriginal.value, detail.value?.selected_table_id), window.location.origin).toString()
   try {
     await navigator.clipboard.writeText(url)
     copiedKind.value = kind
     if (kind === '2d-node' || kind === '3d-node') {
-      ElMessage.success(`已复制${kind === '3d-node' ? '3D' : '2D'}当前位置（第${round}局 node ${node.value}）`)
+      ElMessage.success(tr('已复制{mode}当前位置（第{round}局 node {node}）', { mode: kind === '3d-node' ? '3D' : '2D', round, node: node.value }))
     }
     window.setTimeout(() => {
       if (copiedKind.value === kind) copiedKind.value = null
     }, 1800)
   } catch {
-    ElMessage.error(`复制失败，请手动复制：${url}`)
+    ElMessage.error(tr('复制失败，请手动复制：{url}', { url }))
   }
 }
 
@@ -1661,8 +1956,9 @@ function onKeydown(event: KeyboardEvent) {
 async function mountScene() {
   if (!stageElement.value || scene) return
   const currentScene = new MahjongScene(() => {})
+  currentScene.localizationRule = detail.value?.rule || 'guobiao'
   currentScene.setPresentationMode('replay')
-  currentScene.setRoundLabelFormatter(isHangzhouReplay.value ? hangzhouRoundLabel : null)
+  currentScene.setRoundLabelFormatter(replayRoundLabeler.value)
   currentScene.setReplayRecordVersion(6)
   currentScene.setReplayMoqieHintEnabled(showMoqieMode.value)
   currentScene.setReplayWaitTips(null)
@@ -1707,8 +2003,13 @@ async function loadRecord() {
       value = cached?.record
         ? cached as PublicGameRecord
         : await publicApiGet<PublicGameRecord>(publicRecordUrl(gameId))
+      if (!cached?.record && !isStandardFourRiichi(replayTableView(value, { tableId: route.query.table })) && !['guobiao', 'hongzhong', 'hangzhou', 'jiujiang', 'shanxi', 'fuzhou', 'sichuan'].includes(value.rule)) {
+        throw new Error('2D 牌谱阅览暂不支持这套规则，请使用 3D 阅览')
+      }
     }
-    if (isLocalReplayRecord(gameId) || isLocalOnlyGameId(gameId)) currentRanks.value = {}
+    if (!value) throw new Error('没有找到这份牌谱')
+    value = replayTableView(value, { tableId: route.query.table }) as PublicGameRecord
+    if (isLocalReplayRecord(gameId) || (value.cloud_saved != null ? !value.cloud_saved : isLocalOnlyGameId(gameId))) currentRanks.value = {}
     else await loadCurrentRanks(value)
     if (isExternalRecord(value.record.game_title)) {
       value.players = value.players.map((player) => ({
@@ -1721,7 +2022,7 @@ async function loadRecord() {
     replay.value = new RecordReplay(value)
     detail.value = value
     roundIndex.value = 0
-    node.value = 0
+    node.value = minNode.value
     viewerOriginal.value = replay.value.defaultViewerOriginal(playerAuth.isLoggedIn ? playerAuth.userId : null)
     showOtherHands.value = true
     playWinAnimation.value = false
@@ -1742,20 +2043,28 @@ async function loadRecord() {
 }
 
 /**
- * 分享链接形如 /2d/record/{gameId}?round={第几局，从 1 开始}&node={节点下标，从 0 开始}。
- * 打开链接时直接跳转到对应局数与节点；参数缺失或越界时回退到开头。
+ * round 从 1 开始，node 是已执行动作数；player / playerIndex 指定玩家和开局席位。
+ * 链接视角优先于登录玩家；无效玩家保留默认视角，局数和节点按牌谱范围夹取。
  */
 function applyDeepLinkPosition() {
   if (!replay.value) return
+  viewerOriginal.value = replay.value.sharedViewerOriginal(
+    shareInteger(route.query.player), shareInteger(route.query.playerIndex, 0, 3), viewerOriginal.value,
+  )
   const rawRound = Number(route.query.round)
   if (Number.isFinite(rawRound) && rawRound >= 1) {
     const targetRound = Math.min(replay.value.rounds.length - 1, Math.floor(rawRound) - 1)
     roundIndex.value = Math.max(0, targetRound)
+    node.value = minNode.value
   }
   const rawNode = Number(route.query.node)
-  if (Number.isFinite(rawNode) && rawNode >= 0) {
+  if (Number.isInteger(rawNode) && rawNode < 0) {
+    node.value = Math.max(minNode.value, rawNode)
+  } else if (Number.isFinite(rawNode) && rawNode >= 0) {
     const ticks = replay.value.rounds[roundIndex.value]?.action_ticks ?? []
-    node.value = Math.max(0, Math.min(ticks.length, Math.floor(rawNode)))
+    const key = replay.value.roundKeys[roundIndex.value]
+    const mapped = replayLinkNode(rawNode, detail.value?.round_meta?.[key], route.query.cursor === 'v2' || !!route.query.table)
+    node.value = Math.max(0, Math.min(ticks.length, mapped))
   }
 }
 
@@ -1770,20 +2079,30 @@ watch([roundIndex, node, viewerOriginal], () => {
 watch(locale, () => {
   scene?.setAppearance(appearance.value)
 })
-watch(() => route.params.gameId, loadRecord)
+watch(() => [route.params.gameId, route.query.table], loadRecord)
+watch(() => [route.query.round, route.query.node, route.query.player, route.query.playerIndex, route.query.cursor], () => {
+  stopPlaying()
+  applyDeepLinkPosition()
+})
 
 onMounted(() => {
+  window.addEventListener('four-jokers-waits-ready', refreshFourJokersHints)
   window.addEventListener('keydown', onKeydown)
   void loadRecord()
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('four-jokers-waits-ready', refreshFourJokersHints)
   window.removeEventListener('keydown', onKeydown)
   stopPlaying()
   clearResultTimers()
   scene?.destroy()
   scene = null
 })
+
+function refreshFourJokersHints() {
+  if (resultPosition.value?.snapshot) refreshReplayHints(resultPosition.value.snapshot)
+}
 </script>
 
 <style src="./Game.css"></style>

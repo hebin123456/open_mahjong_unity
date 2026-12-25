@@ -1,5 +1,7 @@
 # open_mahjong_unity 开发文档
 
+[简体中文](README.md) | [繁體中文](other/readme/README.zh-TW.md) | [日本語](other/readme/README.ja.md) | [English](other/readme/README.en.md) | [Français](other/readme/README.fr.md) | [Deutsch](other/readme/README.de.md) | [Русский](other/readme/README.ru.md) | [Español](other/readme/README.es.md)
+
 ## 概述
 
 欢迎使用 open_mahjong_unity！
@@ -12,7 +14,7 @@ Salasasa麻将平台测试群 906497522
 
 ## 项目简介
 
-open_mahjong_unity是一款基于unity/python-fastapi的麻将平台项目，该项目遵循MIT许可协议、免费、开源、支持PC/安卓/Web三端互通；目标是支持全世界所有的麻将规则、并且提供给玩家自定义规则的选项。欢迎加入qq群参与讨论、协助和测试。
+open_mahjong_unity是一款基于unity/python-fastapi的麻将平台项目，该项目遵循MIT许可协议、免费、开源、支持PC/安卓/Web三端互通；目标是支持全世界所有的麻将规则、并且提供给玩家自定义规则的选项。目前已支持几十种麻将规则，欢迎加入qq群参与讨论、协助和测试。
 
 ## 1.许可说明
 
@@ -26,7 +28,8 @@ open_mahjong_unity是一款基于unity/python-fastapi的麻将平台项目，该
 
 资源文件夹下仅授权用于本项目的资产，以及遵循其他声明或开源协议的借物、包括open_mahjong_unity/Assets/Resources 目录及其所有子目录和文件，不适用 MIT 许可证。该目录中的内容（包括但不限于图像、音频、模型、配置文件等资源）仅供本项目内部使用，未经版权所有者事先书面许可，不得被提取、复制、修改、分发、再许可、用于其他项目，或用于任何商业或非商业用途，版权所有者保留对未明确授权内容的全部权利。
 若 open_mahjong_unity/Assets/Resources 下的某个子目录中包含独立的许可证文件（如 LICENSE、LICENSE.txt 等），则该子目录中的内容以该独立许可证为准，优先于上述限制。
-此外，如果您仅以非商业目的在个人服务器或私有环境中部署本项目（包括采用本相同声明的修改版或分支），则视为在本项目范围内获得了对 Resources 文件夹中资源的使用授权，这一声明超出上述许可证限制，这代表如果您部署时不考虑任何商业用途，就自动拥有了Resources下任意资源的使用和修改权；但该授权仍然不得扩展至独立提取或在其他项目中单独使用这些资源，如果您想要以商业形式部署本项目，需要替换Resources文件夹中未被授权的资产，也可以尝试联系项目维护者或资源提供者、获得个别资源的书面授权。
+
+此外，如果您仅以非商业目的在个人服务器或私有环境中部署本项目（包括采用本相同声明的修改版或分支），则视为在本项目范围内获得了对 Resources 文件夹中资源的使用授权，这一声明超出上述许可证限制，这代表如果您部署时不考虑任何商业用途，就自动拥有了Resources下任意资源的使用和修改权；但该授权仍然不得扩展至独立提取或在其他项目中单独使用这些资源，并且该 Resources 文件夹可能包括其他来源或许可证的商用/非商用素材。如果您想要以商业形式部署本项目，需要替换Resources文件夹中未被授权的资产，也可以尝试联系项目维护者或资源提供者、获得个别资源的书面授权。
 
 ### 1.2 第三方规则贡献者的权利保留声明
 
@@ -134,7 +137,7 @@ open_mahjong_unity/
 
 ### 游戏客户端 (open_mahjong_unity)
 
-- **引擎**: Unity 6.4 (6000.4.7f1)
+- **引擎**: Unity 6.3 (6000.3.28f1)
 - **语言**: C#
 - **网络**: WebSocket (Nativewebsocket)
 - **平台**: PC/Web/Android/iOS
@@ -142,7 +145,7 @@ open_mahjong_unity/
 ### 游戏服务器 (open_mahjong_server、open_mahjong_chat_server)
 
 - **框架**: FastAPI
-- **语言**: Python 3.12 Golang
+- **语言**: Python 3.14.2 Golang
 - **网络**: WebSocket, HTTP
 - **数据库**: PostgreSQL 18
 - **部署**: supervisor 或 任意您喜欢的任务管理器
@@ -164,19 +167,19 @@ open_mahjong_unity/
 - **语雀文档(未完成)**: [https://www.yuque.com/xelnaga-yjcgq/zkwfgr/lusmvid200iez36q?singleDoc#](https://www.yuque.com/xelnaga-yjcgq/zkwfgr/lusmvid200iez36q?singleDoc#)
 - **开发进度表**: [https://docs.qq.com/sheet/DZkh2a2VBQkpucXNr?tab=BB08J2](https://docs.qq.com/sheet/DZkh2a2VBQkpucXNr?tab=BB08J2)
 - **赞助**: q1448826180
-- **其他**: 上海-苏州-无锡-常州-南京-杭州 岗位可联系
+- **其他**: 苏南上海杭州的岗位或定制麻将规则、平台私有部署等其他合作可联系qq或微信
 
 ### 5.鸣谢
 
-开发团队：Xelnaga(主程)  雪枫XueFun9(牌面提供者)  Zoe(随机种子设计)  Natsuki(新编MCR编著者)  坏狗影子(表情包提供者)  GitHub/baisebaoma(高性能罗伯特设计) troooobot(长沙麻将实现)  Zoe(台湾麻将实现)  二階堂 ヒロ(中心盘设计)  莫莫柴(青雀、2D桌面)  Shq、Zoe、ShiauLo(bug修复)  salasasa数据bot(PCX1078)  大海(k麻计分)  插件开发(新手求教)
+开发团队：Xelnaga(主程)  雪枫XueFun9(牌面提供者)  Zoe(随机种子设计)  Natsuki(新编MCR编著者)  坏狗影子(表情包提供者)  GitHub/baisebaoma(高性能罗伯特设计) troooobot(长沙麻将实现)  Zoe(台湾麻将实现)  二階堂 ヒロ(中心盘设计)  莫莫柴(青雀、2D桌面)  Shq、Zoe、ShiauLo(bug修复)  PCX1078(salasasa数据bot)  大海(k麻计分)  新手求教(插件开发)
 
-自定义规则设计：莫莫柴(青雀)  关兆豪先生(中庸麻将)  Null(虹雀)  K神传说(K神麻将)  恋绘色(香港清章恋绘色魔改)  小林(国标小林改)  蓝十(国标蓝十改)  自恧(浪涌麻将)  南瓜饼(南雀)
+自定义规则设计：莫莫柴(青雀)  关兆豪先生(中庸麻将)  Null(虹雀)  K神传说(K神麻将)  恋绘色(香港清章恋绘色魔改)  小林(国标小林改)  蓝十(国标蓝十改)  自恧(浪涌麻将)  南瓜饼(南雀)  Gostop(新中式麻将)  soka(散花天才麻将)  百里子明(四海麻将)
 
-地方规则考据：上海清混碰(何苏)  古典麻将(莫莫柴、何苏、古明地梦)  宜兴麻将(苦鱼)  Mil推广规则(MIL国际麻将联盟)
+地方规则考据：上海清混碰(何苏)  古典麻将(莫莫柴、何苏、古明地梦)  宜兴麻将(苦鱼)  Mil推广规则(MIL国际麻将联盟)  越南麻将(Bridget Young)  芋蔗(九江麻将)  星海(关西三人麻将)  Rride(广东麻将-标准)
 
 直播宣传：Cloud980Ti  轻轻的飘  等候1234  立直喵  Ce/Est1al  鬼头刀鱼fish  神源之心  方片杰克  Ni9e_9  大柠劳斯  大口啃排骨
 
-赞助：九曜、kiki、健哥、何苏、Null、莫莫柴、恋绘色、Zazaka、中山大学国标麻将同好会、东西喵、山东大学老年人活动中心、Sw123
+赞助：九曜、soka、kiki、健哥、何苏、Null、莫莫柴、恋绘色、Zazaka、中山大学国标麻将同好会、东西喵、山东大学老年人活动中心、Sw123
 
 特别感谢：莫莫柴、码龙、Null、坏狗影子、何苏、FFMJ法国麻将协会(翻译支持)
 
@@ -186,4 +189,4 @@ open_mahjong_unity/
 
 以及游玩salasasa平台的所有玩家！
 
-*最后更新：2026年10月18日 ver 1.0.0*
+*最后更新：2026年12月17日 dev ver 0.5.95.0*

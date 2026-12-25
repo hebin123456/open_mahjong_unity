@@ -8,7 +8,8 @@ clear_tactical_grace_passes 清掉。
 仅在当前打断窗口内 pass 的玩家在本轮申请等待中不再重复询问；切换到新的低优先级申请时清空。
 
 国标（tactical_commit_lock=True）：玩家成功提交非 pass 鸣牌后本张弃牌区间内不可改选其他鸣牌；
-grace 多轮抢断时已承诺者不再作为竞争者。川麻 / 青雀不启用承诺锁。
+grace 多轮抢断时已承诺者不再作为竞争者。川麻只锁定已确认和牌者，保留一炮多响；
+碰/杠申请不锁定。青雀不启用承诺锁。
 """
 from __future__ import annotations
 
@@ -62,7 +63,7 @@ def tactical_commit_lock_enabled(gs) -> bool:
 # 「保存已确定行为」：玩家提交非 pass 后即锁定本次选择；后续只询问尚未
 # 承诺且能以更高优先级打断的玩家，已确定者不再改选。
 def tactical_mark_player_committed(gs, player_index: int) -> None:
-    """国标：玩家已成功提交非 pass 鸣牌，本张弃牌区间内不可改选。"""
+    """锁定已确认的申请；国标用于非 pass 鸣牌，川麻用于和牌。"""
     if not tactical_commit_lock_enabled(gs):
         return
     committed = getattr(gs, "_tactical_committed_players", None)
@@ -163,6 +164,13 @@ def tactical_action_rank(gs, action_type, player_index):
     return rank(action_type, player_index) if callable(rank) else (gs.action_priority.get(action_type, -1),)
 
 
+def tactical_rank_can_interrupt(gs, action_type, player_index, current_rank):
+    """Timed multi-ron adapters may retain equal-priority win confirmations."""
+    extra = getattr(gs, "tactical_extra_competitor", None)
+    return (tactical_action_rank(gs, action_type, player_index) > current_rank
+            or callable(extra) and extra(action_type, player_index, current_rank))
+
+
 def get_higher_priority_snapshot(gs, action_type, player_index):
     """从开局冻结快照重算「更高优先级竞争者」；主询问 pass 不排除。"""
     current_rank = tactical_action_rank(gs, action_type, player_index)
@@ -180,7 +188,7 @@ def get_higher_priority_snapshot(gs, action_type, player_index):
         declines = [a for a in source_actions if is_decline_action(a)]
         filtered = [
             a for a in source_actions
-            if not is_decline_action(a) and tactical_action_rank(gs, a, pid) > current_rank
+            if not is_decline_action(a) and tactical_rank_can_interrupt(gs, a, pid, current_rank)
         ]
         if filtered:
             higher_action_dict[pid] = filtered + declines
@@ -239,7 +247,7 @@ def _take_pre_submitted_claim(gs, competitors, current_priority, submitted_actio
                 continue
             d_priority = gs.action_priority.get(d_type, -1)
             candidate_rank = tactical_action_rank(gs, d_type, pid)
-            if candidate_rank <= current_rank:
+            if not tactical_rank_can_interrupt(gs, d_type, pid, current_rank):
                 continue
             if pre_submitted is None or candidate_rank > tactical_action_rank(gs, pre_submitted[1], pre_submitted[2]):
                 pre_submitted = (d_priority, d_type, pid, dict(drained))
@@ -365,7 +373,7 @@ async def tactical_grace_phase(
                 gs.action_dict[temp_pid] = []
                 temp_priority = gs.action_priority.get(temp_type, -1)
                 candidate_rank = tactical_action_rank(gs, temp_type, temp_pid)
-                if candidate_rank <= current_rank:
+                if not tactical_rank_can_interrupt(gs, temp_type, temp_pid, current_rank):
                     continue
                 if best_submitted is None or candidate_rank > tactical_action_rank(gs, best_submitted[1], best_submitted[2]):
                     best_submitted = (temp_priority, temp_type, temp_pid, dict(temp_data))

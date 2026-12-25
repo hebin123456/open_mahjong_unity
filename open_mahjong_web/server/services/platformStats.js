@@ -1,10 +1,16 @@
+const { statisticsSelection, statisticsLadderTiers, subRuleSql } = require('./statisticsCatalog');
+const { INFO_FAN_DICT } = require('../constants/playerFanDicts');
 const { withRecordMetadataQuery } = require('./recordMetadataQuery');
 const pool = require('../config/database');
 const { GUOBIAO_FAN_KEYS } = require('../constants/guobiaoFanDict');
 const { queryRiichiHomeStats } = require('./riichiHomeStats');
 const { queryRecordHomeStats } = require('./recordHomeStats');
+const { createTtlCache } = require('../utils/ttlCache');
 
-const LADDER_TIERS = ['beginner', 'intermediate', 'advanced', 'mcrpl'];
+const recentCountCache = createTtlCache({ maxEntries: 128 });
+const RECENT_COUNT_TTL_MS = 30_000;
+
+const LADDER_TIERS = ['beginner', 'intermediate', 'advanced', 'mcrpl', 'elo'];
 const EVENT_ALL = 'all';
 const STAT_DATE_EXPR = "((created_at AT TIME ZONE 'Asia/Shanghai') - interval '4 hours')::date";
 const CURRENT_STAT_DATE_EXPR = "((NOW() AT TIME ZONE 'Asia/Shanghai') - interval '4 hours')::date";
@@ -80,19 +86,17 @@ function appendSceneTotalRow(rows, enabled) {
   return [...rows, total];
 }
 
-function buildSceneTotalsQuery(groupByTierOnly, extraWhere, params, { roomType = 'match' } = {}) {
-  const innerWhere = [
-    roomType === 'events'
-      ? "room_type = 'events' AND event_id IS NOT NULL"
-      : "room_type = 'match'",
-  ];
-  if (roomType !== 'events') {
-    const tierPlaceholders = LADDER_TIERS.map((_, i) => `$${i + 1}`).join(', ');
-    innerWhere.push(`match_tier IN (${tierPlaceholders})`);
-  }
+function buildSceneTotalsQuery(groupByTierOnly, extraWhere, params, { roomType = 'match', tiers = LADDER_TIERS } = {}) {
+  const tierPlaceholders = tiers.map((_, i) => `$${i + 1}`).join(', ');
+  const ladderWhere = tiers.length ? `room_type = 'match' AND match_tier IN (${tierPlaceholders})` : 'FALSE';
+  const innerWhere = [roomType === 'events'
+    ? "room_type = 'events' AND event_id IS NOT NULL"
+    : roomType === 'custom' ? "room_type = 'custom'"
+      : roomType === 'all' ? `(room_type = 'custom' OR (${ladderWhere}))` : ladderWhere];
   innerWhere.push(...extraWhere);
+  const sceneTier = "CASE WHEN room_type = 'custom' THEN 'custom' ELSE match_tier END";
   const inner = `
-    SELECT game_id, room_type, match_tier, event_id, rule, game_type,
+    SELECT game_id, room_type, ${sceneTier} AS match_tier, event_id, rule, game_type,
            MAX(total_rounds) AS per_game_rounds,
            SUM(win_count) AS win_count,
            SUM(self_draw_count) AS self_draw_count,
@@ -114,7 +118,7 @@ function buildSceneTotalsQuery(groupByTierOnly, extraWhere, params, { roomType =
   if (groupByTierOnly) {
     const orderSql = roomType === 'events'
       ? 'ORDER BY match_tier'
-      : "ORDER BY array_position(ARRAY['beginner','intermediate','advanced','mcrpl']::varchar[], match_tier)";
+      : "ORDER BY array_position(ARRAY['beginner','intermediate','advanced','mcrpl','elo','custom']::varchar[], match_tier)";
     return {
       sql: `
         SELECT match_tier, MAX(event_id) AS event_id, MAX(room_type) AS room_type, ${SCENE_METRIC_SUMS}
@@ -141,10 +145,10 @@ async function getAsOfStatDate() {
   return formatStatDate(result.rows[0]?.as_of);
 }
 
-async function querySceneTotals({ asOfDate, tier, gameType, rule, detail, eventId } = {}) {
+async function querySceneTotals({ asOfDate, tier, gameType, rule, detail, eventId, roomType = 'match' } = {}) {
   const extraWhere = [];
   let params;
-  let roomType = 'match';
+  const tiers = roomType === 'all' ? statisticsLadderTiers(rule || 'guobiao') : LADDER_TIERS;
   if (isEventScope(eventId)) {
     roomType = 'events';
     params = [];
@@ -152,9 +156,11 @@ async function querySceneTotals({ asOfDate, tier, gameType, rule, detail, eventI
       params.push(String(eventId).trim());
       extraWhere.push(`(event_id = $${params.length} OR match_tier = $${params.length})`);
     }
+  } else if (roomType === 'custom') {
+    params = [];
   } else {
-    params = [...LADDER_TIERS];
-    if (tier && LADDER_TIERS.includes(tier)) {
+    params = [...tiers];
+    if (tier && tiers.includes(tier)) {
       params.push(tier);
       extraWhere.push(`match_tier = $${params.length}`);
     }
@@ -167,28 +173,29 @@ async function querySceneTotals({ asOfDate, tier, gameType, rule, detail, eventI
     params.push(gameType);
     extraWhere.push(`game_type = $${params.length}`);
   }
-  if (rule) {
-    params.push(rule);
-    extraWhere.push(`rule = $${params.length}`);
-  }
+  const def = statisticsSelection(rule || "guobiao");
+  if (!def) return [];
+  params.push(def.sub_rule);
+  extraWhere.push(`sub_rule = $${params.length}`);
   const groupByTierOnly = detail !== '1';
   const { sql, params: queryParams } = buildSceneTotalsQuery(
-    groupByTierOnly, extraWhere, params, { roomType },
+    groupByTierOnly, extraWhere, params, { roomType, tiers },
   );
   const result = await pool.query(sql, queryParams);
   return appendSceneTotalRow(result.rows.map(mapTotalsRow), groupByTierOnly);
 }
 
-function fillFanByKeys(rawByTier, keys) {
+function fillFanByKeys(rawByTier, keys, fanKeys = GUOBIAO_FAN_KEYS) {
+  fanKeys = [...new Set([...fanKeys, ...keys.flatMap(key => Object.keys(rawByTier[key] || {}))])];
   const byTier = {};
   for (const key of keys) {
     byTier[key] = {};
-    for (const fanKey of GUOBIAO_FAN_KEYS) {
+    for (const fanKey of fanKeys) {
       byTier[key][fanKey] = Number(rawByTier[key]?.[fanKey]) || 0;
     }
   }
   const total = {};
-  for (const fanKey of GUOBIAO_FAN_KEYS) {
+  for (const fanKey of fanKeys) {
     total[fanKey] = keys.reduce((sum, key) => sum + (byTier[key][fanKey] || 0), 0);
   }
   byTier.total = total;
@@ -199,7 +206,32 @@ function fillFanByTier(rawByTier) {
   return fillFanByKeys(rawByTier, LADDER_TIERS);
 }
 
-async function querySceneTotalsFans({ asOfDate, tier, rule, eventId } = {}) {
+// 自定义没有 match_tier，不在 scene_tier_fan_daily 中；直接按相同统计日汇总原始番种。
+async function queryCustomFans(subRule, asOfDate) {
+  const params = [subRule];
+  const where = ["room_type = 'custom'", 'sub_rule = $1'];
+  if (asOfDate) {
+    params.push(asOfDate);
+    where.push(`${STAT_DATE_EXPR} <= $${params.length}::date`);
+  }
+  const result = await pool.query(
+    `SELECT fan.key AS fan_field, SUM(fan.value::int)::int AS fan_count
+     FROM game_player_metrics
+     CROSS JOIN LATERAL jsonb_each_text(COALESCE(fan_stats, '{}'::jsonb)) fan
+     WHERE ${where.join(' AND ')}
+     GROUP BY fan.key`, params,
+  );
+  return Object.fromEntries(result.rows.map(row => [row.fan_field, Number(row.fan_count) || 0]));
+}
+
+async function querySceneTotalsFans({ asOfDate, tier, rule, eventId, roomType = 'match' } = {}) {
+  const def = statisticsSelection(rule || "guobiao");
+  if (!def?.fan_stats) return {};
+  const fanKeys = Object.keys(INFO_FAN_DICT[def.sub_rule] || {});
+  if (!isEventScope(eventId) && roomType === 'custom') {
+    return fillFanByKeys({ custom: await queryCustomFans(def.sub_rule, asOfDate) }, ['custom'], fanKeys);
+  }
+  const tiers = roomType === 'all' ? statisticsLadderTiers(def.key) : LADDER_TIERS;
   const where = [];
   const params = [];
   if (isEventScope(eventId)) {
@@ -211,9 +243,9 @@ async function querySceneTotalsFans({ asOfDate, tier, rule, eventId } = {}) {
     }
   } else {
     const start = params.length;
-    params.push(...LADDER_TIERS);
-    where.push(`match_tier IN (${LADDER_TIERS.map((_, i) => `$${start + i + 1}`).join(', ')})`);
-    if (tier && LADDER_TIERS.includes(tier)) {
+    params.push(...tiers);
+    where.push(tiers.length ? `match_tier IN (${tiers.map((_, i) => `$${start + i + 1}`).join(', ')})` : 'FALSE');
+    if (tier && tiers.includes(tier)) {
       params.push(tier);
       where.push(`match_tier = $${params.length}`);
     }
@@ -222,12 +254,8 @@ async function querySceneTotalsFans({ asOfDate, tier, rule, eventId } = {}) {
     params.push(asOfDate);
     where.push(`stat_date <= $${params.length}::date`);
   }
-  if (rule) {
-    params.push(rule);
-    where.push(`rule = $${params.length}`);
-  } else {
-    where.push("rule = 'guobiao'");
-  }
+  params.push(def.sub_rule);
+  where.push(`sub_rule = $${params.length}`);
   const result = await pool.query(
     `SELECT match_tier, fan_field, SUM(fan_count)::int AS fan_count
      FROM scene_tier_fan_daily
@@ -245,12 +273,16 @@ async function querySceneTotalsFans({ asOfDate, tier, rule, eventId } = {}) {
     const keys = isAllEvents(eventId)
       ? Object.keys(rawByTier)
       : [String(eventId).trim()];
-    return fillFanByKeys(rawByTier, keys);
+    return fillFanByKeys(rawByTier, keys, fanKeys);
   }
-  return fillFanByTier(rawByTier);
+  if (roomType === 'all') {
+    rawByTier.custom = await queryCustomFans(def.sub_rule, asOfDate);
+    return fillFanByKeys(rawByTier, [...tiers, 'custom'], fanKeys);
+  }
+  return fillFanByKeys(rawByTier, tiers, fanKeys);
 }
 
-async function querySceneDailyGames({ dateFrom, dateTo, asOfDate, tier, gameType, rule, eventId } = {}) {
+async function querySceneDailyGames({ dateFrom, dateTo, asOfDate, tier, gameType, rule, eventId, roomType = 'match' } = {}) {
   const where = [];
   const params = [];
   if (isEventScope(eventId)) {
@@ -259,6 +291,11 @@ async function querySceneDailyGames({ dateFrom, dateTo, asOfDate, tier, gameType
       params.push(String(eventId).trim());
       where.push(`(event_id = $${params.length} OR match_tier = $${params.length})`);
     }
+  } else if (roomType === 'custom') {
+    where.push("room_type = 'custom'");
+  } else if (roomType === 'all') {
+    params.push(statisticsLadderTiers(rule || 'guobiao'));
+    where.push("(room_type = 'custom' OR (room_type = 'match' AND match_tier = ANY($1::varchar[])))");
   } else {
     where.push("room_type = 'match'");
     params.push(...LADDER_TIERS);
@@ -283,15 +320,16 @@ async function querySceneDailyGames({ dateFrom, dateTo, asOfDate, tier, gameType
     params.push(gameType);
     where.push(`game_type = $${params.length}`);
   }
-  if (rule) {
-    params.push(rule);
-    where.push(`rule = $${params.length}`);
-  }
+  const def = statisticsSelection(rule || "guobiao");
+  if (!def) return [];
+  params.push(def.sub_rule);
+  where.push(`sub_rule = $${params.length}`);
+  const sceneTier = "CASE WHEN room_type = 'custom' THEN 'custom' ELSE match_tier END";
   const result = await pool.query(
-    `SELECT stat_date, match_tier, SUM(total_games)::int AS total_games
+    `SELECT stat_date, ${sceneTier} AS match_tier, SUM(total_games)::int AS total_games
      FROM scene_daily_stats
      WHERE ${where.join(' AND ')}
-     GROUP BY stat_date, match_tier
+     GROUP BY stat_date, ${sceneTier}
      ORDER BY stat_date ASC, match_tier`,
     params
   );
@@ -338,16 +376,17 @@ async function queryHomeHierarchyStats() {
 }
 
 /**
- * 平台最近牌谱（天梯或比赛场，与数据站对局记录字段对齐，含同桌玩家）
- * @param {{ matchTier?: string|null, eventId?: string|null, limit?: number, offset?: number }} opts
+ * 平台最近牌谱（匹配、自定义或比赛场，与数据站对局记录字段对齐，含同桌玩家）
+ * @param {{ matchTier?: string|null, eventId?: string|null, roomType?: string, limit?: number, offset?: number }} opts
  */
-async function queryRecentLadderRecords({ matchTier = null, eventId = null, limit = 20, offset = 0 } = {}) {
+async function queryRecentLadderRecords({ rule = "guobiao", matchTier = null, eventId = null, roomType = 'match', limit = 20, offset = 0 } = {}) {
   return withRecordMetadataQuery(pool, async (db) => {
     const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
     const off = Math.max(0, parseInt(offset, 10) || 0);
     const params = [];
     // A list exposes game summaries; full replay endpoints enforce unlock state.
-    const conditions = [];
+    const def = statisticsSelection(rule);
+    const conditions = def ? [`gpr.sub_rule=$${params.push(def.sub_rule)}`] : ["FALSE"];
 
     if (isEventScope(eventId)) {
       conditions.push(`gpr.room_type = 'events'`);
@@ -355,6 +394,11 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
         params.push(String(eventId).trim());
         conditions.push(`gpr.event_id = $${params.length}`);
       }
+    } else if (roomType === 'custom') {
+      conditions.push("gpr.room_type = 'custom'");
+    } else if (roomType === 'all') {
+      params.push(statisticsLadderTiers(rule));
+      conditions.push(`(gpr.room_type = 'custom' OR (gpr.room_type = 'match' AND gpr.match_tier = ANY($${params.length}::varchar[])))`);
     } else {
       conditions.push(`gpr.room_type = 'match'`);
       if (matchTier && LADDER_TIERS.includes(matchTier)) {
@@ -374,10 +418,10 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
     const listRes = await db.query(
       `WITH page AS MATERIALIZED (
          SELECT gr.game_id, gr.created_at
-         FROM game_records gr
+         FROM game_replays gr
          WHERE EXISTS (
-           SELECT 1 FROM game_player_records gpr
-           WHERE gpr.game_id = gr.game_id AND ${whereSql}
+           SELECT 1 FROM game_record_tables t JOIN game_player_records gpr USING(game_id)
+           WHERE t.replay_id = gr.game_id AND ${whereSql}
          )
          ORDER BY gr.created_at DESC, gr.game_id DESC
          LIMIT $${limitIdx} OFFSET $${offsetIdx}
@@ -392,7 +436,8 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
                 MAX(gpr.match_tier) AS match_tier,
                 MAX(gpr.event_id) AS event_id
          FROM page
-         JOIN game_player_records gpr ON gpr.game_id = page.game_id
+         JOIN game_record_tables t ON t.replay_id=page.game_id
+         JOIN game_player_records gpr ON gpr.game_id=t.game_id
          WHERE ${whereSql}
          GROUP BY page.game_id, page.created_at
        ) x
@@ -402,24 +447,28 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
     );
 
     const countParams = params.slice(0, -2);
-    const countRes = await db.query(
-      `SELECT COUNT(*)::int AS cnt
-       FROM game_records gr
-       WHERE EXISTS (
-         SELECT 1 FROM game_player_records gpr
-         WHERE gpr.game_id = gr.game_id AND ${whereSql}
-       )`,
-      countParams
-    );
+    const countCacheKey = `cnt:${rule}:${matchTier || ''}:${eventId || ''}:${roomType}`;
+    const totalCount = await recentCountCache.getOrCompute(countCacheKey, RECENT_COUNT_TTL_MS, async () => {
+      const countRes = await db.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM game_replays gr
+         WHERE EXISTS (
+           SELECT 1 FROM game_record_tables t JOIN game_player_records gpr USING(game_id)
+           WHERE t.replay_id = gr.game_id AND ${whereSql}
+         )`,
+        countParams
+      );
+      return countRes.rows[0]?.cnt || 0;
+    });
 
     const gameIds = listRes.rows.map((r) => r.game_id);
     const playersByGame = new Map();
     if (gameIds.length > 0) {
       const playersRes = await db.query(
-        `SELECT game_id, user_id, username, score, rank, pt_change
-         FROM game_player_records
-         WHERE game_id = ANY($1::varchar[])
-         ORDER BY rank`,
+        `SELECT t.replay_id AS game_id,t.table_id,p.user_id,p.username,p.score,p.rank,p.pt_change
+         FROM game_player_records p JOIN game_record_tables t USING(game_id)
+         WHERE t.replay_id = ANY($1::varchar[])
+         ORDER BY t.table_id,rank`,
         [gameIds]
       );
       for (const row of playersRes.rows) {
@@ -446,7 +495,7 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
 
     return {
       items,
-      total: countRes.rows[0]?.cnt || 0,
+      total: totalCount,
       limit: lim,
       offset: off,
     };
@@ -456,10 +505,11 @@ async function queryRecentLadderRecords({ matchTier = null, eventId = null, limi
 async function listPlatformEvents() {
   const result = await pool.query(
     `SELECT e.event_id, e.name, e.status, e.created_at,
-            COUNT(DISTINCT gpr.game_id)::int AS game_count
+            COUNT(DISTINCT t.replay_id)::int AS game_count
      FROM events e
      LEFT JOIN game_player_records gpr
        ON gpr.event_id = e.event_id AND gpr.room_type = 'events'
+     LEFT JOIN game_record_tables t ON t.game_id=gpr.game_id
      GROUP BY e.event_id, e.name, e.status, e.created_at
      ORDER BY
        CASE e.status WHEN 'active' THEN 0 WHEN 'registered' THEN 1 ELSE 2 END,

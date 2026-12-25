@@ -45,6 +45,8 @@ const TAG_MAP = {
   'mil-hangzhou': ['mil-hangzhou', '杭州麻将（推广）'],
   huama: ['huama', '花麻', '算花'],
   suzhou: ['suzhou', '苏州麻将', '苏麻'],
+  shenyang: ['shenyang', '沈阳麻将', '喜杠', '旋风杠'],
+  'mil-shenyang': ['mil-shenyang', '沈阳麻将（推广）'],
   nanjing: ['nanjing', '南京麻将', '论花'],
   wenzhou: ['wenzhou', '温州麻将'],
   'mil-wenzhou': ['mil-wenzhou', '温州麻将（试点）'],
@@ -64,11 +66,14 @@ const TAG_MAP = {
   changchun: ['changchun', '长春', '长春麻将'],
   'sichuan-hongzhong': ['sichuan-hongzhong', '四川红中', '川麻红中'],
   'mil-red-center': ['mil-red-center', '红中麻将（推广）'],
-  beijing: ['beijing', '北京麻将', '京麻'],
+  new_chinese: ['new_chinese', '新中式', '新中式麻将'],
+  beijing: ['beijing', '北京麻将', '京麻', '吃碰提'],
   tianjin: ['tianjin', '天津麻将', '津麻', '混儿吊', '捉伍'],
   wuhan: ['wuhan', '武汉麻将'],
   kawuxing: ['kawuxing', '卡五星', '掐五星'],
   nanchang: ['nanchang', '南昌麻将'],
+  shangrao: ['shangrao', '上饶麻将'],
+  duocai: ['duocai', '夺彩麻将', 'X计划'],
   dongbei: ['dongbei', '东北麻将'],
   'dongbei-yaobao': ['yaobao', '摇宝'],
   'dongbei-xiadan': ['xiadan', '下蛋'],
@@ -100,7 +105,6 @@ const TAG_MAP = {
   zungjung: ['zungjung', 'zhongyong', '中庸'],
   zhongyong: ['zungjung', 'zhongyong', '中庸'],
   shiyangjin: ['shiyangjin', '十样锦'],
-  jiandan: ['jiandan', '南雀'],
 }
 
 export function useMahjongCatalog() {

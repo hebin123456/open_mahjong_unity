@@ -1,13 +1,22 @@
+from ..public.settlement_sync import send_game_packet
+from .four_jokers_runtime import evaluate_actions
+from ...game_calculation import guobiao_jinluo as jinluo
+from ...game_calculation import guobiao_sixteen as sixteen
 from ..public.duplicate_wall import DuplicateFinished, finish_duplicate_game, draw_tile_for_player, duplicate_remaining_tile_counts, duplicate_match_complete
-from . import blood_battle
+from . import blood_battle, transparent
+from ...game_calculation import guobiao_four_jokers as four_jokers
+from ...game_calculation import guobiao_huahun as huahun
 from .duplicate_rules import duplicate_rules_for
 import random
 import asyncio
+import time
+from ..public.ai.pacing import is_bot
+from ..public.outbound_pipe import drain_viewer
 from typing import Any, Dict, List, Optional
 import logging
 from .action_check import check_action_after_cut, check_action_buhua, check_action_hand_action, refresh_waiting_tiles
 from .wait_action import wait_action
-from .boardcast import (
+from .broadcast import (
     broadcast_game_start,
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
@@ -22,6 +31,7 @@ from .boardcast import (
 )
 from ..public.logic_common import player_index_go_to, player_index_next, next_current_num, assign_competition_final_ranks
 from .init_tiles import init_guobiao_tiles
+from ..game_riichi import realtime_hand
 from ..public.next_game_round import next_game_round_guobiao_switchseat
 from ..public.round_end_timing import (
     liuju_ready_wait_seconds,
@@ -40,10 +50,12 @@ from .guobiao_debug import (
 )
 from .lanshi_scoring import calculate_lanshi_score_changes
 from .sanma import SUB_RULE as SANMA_SUB_RULE, standard_score_changes, cuohe_payments
-from .buhua_broadcast import HAND_SETTLE_GAP_SEC, perform_buhua_and_broadcast
+from .buhua_broadcast import HAND_SETTLE_GAP_SEC, OpeningFlowerTiming, perform_buhua_and_broadcast
 from ..public.game_record_manager import init_game_record, init_game_round, player_action_record_deal, player_action_record_hu, player_action_record_liuju, player_action_record_round_end, end_game_record, build_score_changes_by_seat, build_score_changes_dict, capture_player_entry_order, player_action_record_reset, remember_local_record_detail
 from ...game_calculation.game_calculation_service import GameCalculationService
 from ...database.db_manager import DatabaseManager
+from ...database.pool_retry import run_with_pool_retry
+from ...database.record_persistence import store_single_table_record
 from ..public.random_seed_manager import setup_random_seed_system
 from ...database.fulu_utils import record_fulu_rounds_for_players
 
@@ -177,8 +189,14 @@ class GuobiaoGameState:
         self.room_rule = room_data["room_rule"]
         self.room_type = room_data["room_type"]
         self.sub_rule = room_data.get("sub_rule", "guobiao/standard") # 子规则
-        self.use_flowers = self.sub_rule != "guobiao/lanshi" and bool(room_data.get("use_flowers", True))
-        self.tian_di_ren_he = self.sub_rule in ("guobiao/standard", SANMA_SUB_RULE, "guobiao/blood_battle") and bool(room_data.get("tian_di_ren_he", False))
+        self.jinluo_mode = bool(room_data.get("jinluo_mode", False))
+        self.jinluo_weather = room_data.get("jinluo_weather", jinluo.DEFAULT_WEATHER)
+        jinluo.validate_room_config(self.sub_rule, self.jinluo_mode, self.jinluo_weather)
+        self.joker_multi_wait = four_jokers.enabled(self) and bool(room_data.get("joker_multi_wait", False))
+        self.no_joker_bonus = room_data.get("no_joker_bonus", "add8") if huahun.enabled(self) else "add8"
+        self.black_flower_progressive = bool(room_data.get("black_flower_progressive", True))
+        self.use_flowers = huahun.enabled(self) or (self.sub_rule != "guobiao/lanshi" and bool(room_data.get("use_flowers", True)))
+        self.tian_di_ren_he = self.sub_rule in ("guobiao/standard", SANMA_SUB_RULE, "guobiao/blood_battle", transparent.SUB_RULE, four_jokers.SUB_RULE, huahun.SUB_RULE, sixteen.SUB_RULE) and bool(room_data.get("tian_di_ren_he", False))
         # 排位场次等级(beginner/intermediate/advanced/mcrpl)与比赛场 event_id，默认 None
         self.match_tier = room_data.get("match_tier")
         self.event_id = room_data.get("event_id")
@@ -187,7 +205,10 @@ class GuobiaoGameState:
         self.open_cuohe = room_data.get("open_cuohe", False) # 是否开启错和（默认为False）
         self.cuohe_type = room_data.get("cuohe_type", 0) # 错和形式：0=-30/+10，1=-40/+0
         self.show_moqie_hint = room_data.get("show_moqie_hint", False) # 是否显示手摸切灰显（默认为False）
-        self.hepai_limit = room_data.get("hepai_limit", 8) # 起和番限制（默认8）
+        self.hepai_limit = 8 if huahun.enabled(self) else room_data.get("hepai_limit", 8) # 起和番限制（默认8）
+        if self.jinluo_mode:
+            self.open_cuohe, self.hepai_limit = True, 8
+            self.tian_di_ren_he = True
         if self.sub_rule == "guobiao/lanshi":
             # 蓝十改固定为 5 分起和；错和者单独扣 40 分并停和续局。
             self.hepai_limit = 5
@@ -306,6 +327,15 @@ class GuobiaoGameState:
         from ..public.lifecycle import close_if_all_humans_offline
         await close_if_all_humans_offline(self)
 
+    def decorate_record_cut_tick(self, tick):
+        if self.sub_rule != transparent.REALTIME_SUB_RULE:
+            return
+        key = getattr(self.player_list[self.current_player_index], '_realtime_cut_key', None)
+        if key is not None:
+            while len(tick) < 4:
+                tick.append('')
+            tick.extend(['wk', key])
+
     async def player_reconnect(self, user_id: int):
         """玩家重连：移除 offline 标签并广播，然后向该玩家发送游戏状态"""
         for p in self.player_list:
@@ -335,8 +365,13 @@ class GuobiaoGameState:
                         "action_tick": self.server_action_tick,
                         'max_round': self.max_round,
                         'tile_count': len(self.tiles_list),
+                        'washizu_hands': transparent.public_hands(self),
+                        'washizu_layouts': realtime_hand.layouts_for_viewer(self, p.player_index),
                         'use_flowers': self.use_flowers,
                         'tian_di_ren_he': self.tian_di_ren_he,
+                        'joker_multi_wait': self.joker_multi_wait,
+                        'no_joker_bonus': getattr(self, 'no_joker_bonus', 'add8'),
+                        'black_flower_progressive': getattr(self, 'black_flower_progressive', True),
                         'duplicate_remaining_tiles': duplicate_remaining_tile_counts(self),
                         'commitment': self.commitment,  # 承诺值
                         'salt': self.salt,  # 盐字符串
@@ -347,6 +382,8 @@ class GuobiaoGameState:
                         'room_rule': self.room_rule,
                         'sub_rule': self.sub_rule,
                         'hepai_limit': self.hepai_limit,
+                        'jinluo_mode': self.jinluo_mode,
+                        'jinluo_weather': self.jinluo_weather,
                         'open_cuohe': self.open_cuohe,
                         'show_moqie_hint': self.show_moqie_hint,
                         'tactical_call': getattr(self, 'tactical_call', False),
@@ -397,7 +434,7 @@ class GuobiaoGameState:
                     )
 
                     if blood_battle.enabled(self):
-                        from .boardcast import _build_game_start_payload_for_viewer
+                        from .broadcast import _build_game_start_payload_for_viewer
                         game_info = GameInfo(**_build_game_start_payload_for_viewer(self, p.player_index))
 
                     response = Response(
@@ -407,7 +444,7 @@ class GuobiaoGameState:
                         game_info=game_info
                     )
 
-                    await player_conn.websocket.send_json(response.dict(exclude_none=True))
+                    await send_game_packet(self, player_conn.websocket, response.model_dump(exclude_none=True))
                     logger.info(f"已向重连玩家 {p.username} 发送游戏状态信息")
                     await reconnected_send_pending_ask(self, user_id)
                 break
@@ -504,7 +541,7 @@ class GuobiaoGameState:
 
             # 换位：仅在本局设置下会实际进行该风圈对局时广播（半庄不播西/北圈换位，末局后不推进局数）
             _switch_min_max_round = {len(self.player_list) * circle + 1: circle + 1 for circle in range(1, 4)}
-            if self.current_round in _switch_min_max_round and self.max_round >= _switch_min_max_round[self.current_round]:
+            if len(self.player_list) == 4 and self.current_round in _switch_min_max_round and self.max_round >= _switch_min_max_round[self.current_round]:
                 await broadcast_switch_seat(self)
                 await asyncio.sleep(4)
 
@@ -526,6 +563,7 @@ class GuobiaoGameState:
 
             # 遍历每个玩家,直到玩家选择pass或没有新的补花行为
             self.game_status = "waiting_buhua_round"
+            opening_timing = OpeningFlowerTiming()
             buhua_start = get_debug_buhua_start_index(self) if self.Debug else 0
             for offset in range(len(self.player_list)):
                 i = (buhua_start + offset) % len(self.player_list)
@@ -544,6 +582,7 @@ class GuobiaoGameState:
                                 refresh_waiting=False,
                                 huapai_before_draw=True,
                                 instant=True,
+                                opening_timing=opening_timing,
                             )
                         # 如果玩家选择pass 则下一轮循环
                         else:
@@ -553,21 +592,33 @@ class GuobiaoGameState:
                         action_anymore = False
 
             # 初始行为
-            self.game_status = "waiting_hand_action" # 初始行动
             self.player_index_go_to(get_debug_buhua_start_index(self) if self.Debug else self.dealer_index)
             player_action_record_reset(self, self.current_player_index)
-            self._opening_buhua_complete_pending = not self.Debug
             # 开局补花结束只清闲家临时槽。首个出牌者若补过花，保留其
             # 最后一张替代牌作为一次性摸牌槽；未补花则仍按普通首打手切。
             retain_opening_first_player_draw_slot(
                 self.player_list,
                 self.current_player_index,
             )
+            realtime_hand.merge_draw_slots(self)
 
-            self.refresh_waiting_tiles(self.current_player_index, is_first_action=True) # 检查手牌等待牌
+            await evaluate_actions(self, refresh_waiting_tiles, self.current_player_index, is_first_action=True) # 检查手牌等待牌
             logger.info(f"第一位行动玩家{self.current_player_index}的手牌等待牌为{self.player_list[self.current_player_index].waiting_tiles}")
-            self.action_dict = check_action_hand_action(self,self.current_player_index,is_first_action=True) # 允许可执行的手牌操作
+            first_actions = await evaluate_actions(self, check_action_hand_action, self.current_player_index, is_first_action=True)
+            ready_at = opening_timing.replacements_ready_at
+            pace_first_bot = ready_at is not None and is_bot(self, self.current_player_index)
+            if pace_first_bot:
+                while (remaining := ready_at - time.monotonic()) > 0:
+                    await asyncio.sleep(remaining)
+            # 等待结束才发布首问，重连也只能补发已经打开的操作窗口。
+            self.game_status = "waiting_hand_action"
+            self.action_dict = first_actions
+            self._opening_buhua_complete_pending = not self.Debug
             await self.broadcast_ask_hand_action() # 广播手牌操作
+            if pace_first_bot and self._opening_buhua_complete_pending:
+                # 闲家收到首问才开始全桌收拢。机器人此时已在思考，两段时间重叠。
+                await asyncio.gather(*(drain_viewer(self, i) for i in range(len(self.player_list))))
+                await asyncio.sleep(opening_timing.HANDOFF_SECONDS)
             await self.wait_action() # 等待手牌操作
             # 保持到首操作真正结束，确保这段时间发生重连时补发的 ask 仍会
             # 告知 2D 客户端收拢开局补花的替代牌并回到庄家 playindex。
@@ -594,7 +645,7 @@ class GuobiaoGameState:
                             self.hu_class = "liuju"
                             self.game_status = "END"
                             break
-                        self.refresh_waiting_tiles(self.current_player_index) # 摸牌前更新听牌
+                        await evaluate_actions(self, refresh_waiting_tiles, self.current_player_index) # 摸牌前更新听牌
                         self.player_list[self.current_player_index].get_tile(self.tiles_list) # 摸牌
                         # 牌谱记录摸牌
                         player_action_record_deal(self,deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],deal_type = "d")
@@ -604,7 +655,7 @@ class GuobiaoGameState:
                             action_player = self.current_player_index,
                             deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],
                         )
-                        self.action_dict = check_action_hand_action(self,self.current_player_index) # 允许可执行的手牌操作
+                        self.action_dict = await evaluate_actions(self, check_action_hand_action,self.current_player_index) # 允许可执行的手牌操作
                         self.game_status = "waiting_hand_action" # 切换到摸牌后状态
 
                     # 杠后摸牌操作：当前玩家进行摸牌
@@ -612,7 +663,7 @@ class GuobiaoGameState:
                         if self.pending_kan_hand_settle_delay:
                             await asyncio.sleep(HAND_SETTLE_GAP_SEC)
                             self.pending_kan_hand_settle_delay = False
-                        self.refresh_waiting_tiles(self.current_player_index) # 摸牌前更新听牌
+                        await evaluate_actions(self, refresh_waiting_tiles, self.current_player_index) # 摸牌前更新听牌
                         self.player_list[self.current_player_index].get_gang_tile(self.tiles_list, self) # 倒序摸牌
                         # 牌谱记录摸牌
                         player_action_record_deal(self,deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],deal_type = "gd")
@@ -622,7 +673,7 @@ class GuobiaoGameState:
                             action_player = self.current_player_index,
                             deal_tile = self.player_list[self.current_player_index].hand_tiles[-1],
                         )
-                        self.action_dict = check_action_hand_action(self,self.current_player_index,is_get_gang_tile=True) # 允许岭上
+                        self.action_dict = await evaluate_actions(self, check_action_hand_action,self.current_player_index,is_get_gang_tile=True) # 允许岭上
                         self.game_status = "waiting_hand_action" # 切换到摸牌后状态
                     
                     # 补花摸牌操作：当前玩家进行摸牌
@@ -633,7 +684,7 @@ class GuobiaoGameState:
                             refresh_waiting=True,
                             huapai_before_draw=False,
                         )
-                        self.action_dict = check_action_hand_action(self,self.current_player_index) # 允许可执行的手牌操作
+                        self.action_dict = await evaluate_actions(self, check_action_hand_action,self.current_player_index) # 允许可执行的手牌操作
                         self.game_status = "waiting_hand_action" # 切换到摸牌后状态
                         
                     # 等待手牌操作：
@@ -672,7 +723,16 @@ class GuobiaoGameState:
                         huapai_count = sum(int(fan.split("*")[1]) for fan in hu_fan if fan.startswith("花牌*"))
                         
                         # 正确和牌则执行end程序（判断时减去花牌数量，使用可配置的起和番限制）
-                        if hu_score - huapai_count >= self.hepai_limit:
+                        winner = self.resolve_hepai_player_index(self.hu_class)
+                        winning_hand = list(self.player_list[winner].hand_tiles)
+                        if self.hu_class != "hu_self":
+                            winning_hand.append(self.jiagang_tile if is_qianggang else self.player_list[self.current_player_index].discard_tiles[-1])
+                        enough = (huahun.qualifying_fan((hu_score, hu_fan)) >= huahun.minimum(winning_hand, self.player_list[winner].combination_tiles)
+                                  if huahun.enabled(self) else hu_score - huapai_count >= self.hepai_limit)
+                        if self.jinluo_mode:
+                            enough = jinluo.allows_state_win(self, (hu_score, hu_fan), winning_hand,
+                                                            self.player_list[winner].combination_tiles, winner)
+                        if enough:
                             # 荣和/抢杠确认后才写入手牌，供局终展示/牌谱；错和路径永不污染 hand_tiles
                             if self.hu_class in ("hu_first", "hu_second", "hu_third"):
                                 hepai_idx = self.resolve_hepai_player_index(self.hu_class)
@@ -752,7 +812,13 @@ class GuobiaoGameState:
                                                 score_changes = cuohe_score_changes_dict,
                                                 )
                             # 与正常和牌相同：结算面板 + ready，全部确认后再恢复手牌并续局
-                            await self.run_hu_result_ready_phase(len(cuohe_hu_fan))
+                            # 错和后继续本盘，结算确认只是临时借用玩家的剩余局时。
+                            saved_times = [(player, player.remaining_time) for player in self.player_list]
+                            try:
+                                await self.run_hu_result_ready_phase(len(cuohe_hu_fan))
+                            finally:
+                                for player, remaining_time in saved_times:
+                                    player.remaining_time = remaining_time
                             await self.apply_cuohe_resume_after_ready(
                                 hepai_player_index, saved_hu_class, is_qianggang=is_qianggang
                             )
@@ -885,7 +951,7 @@ class GuobiaoGameState:
 
                 score_changes_dict = build_score_changes_dict(self.player_list, scores_before)
                 from .combination_mask_view import build_revealed_angang_masks
-                revealed_angang = build_revealed_angang_masks(self.player_list)
+                revealed_angang = None if transparent.enabled(self) else build_revealed_angang_masks(self.player_list)
 
                 # 广播和牌结算结果
                 await broadcast_result(self,
@@ -916,7 +982,18 @@ class GuobiaoGameState:
                 self.hu_class = "liuju"
                 liuju_score_changes = build_score_changes_dict(self.player_list, scores_before)
                 from .combination_mask_view import build_revealed_angang_masks
-                revealed_angang = build_revealed_angang_masks(self.player_list)
+                revealed_angang = None if transparent.enabled(self) else build_revealed_angang_masks(self.player_list)
+                tenpai_tiles = {}
+                tenpai_hands = {}
+                if self.sub_rule == "guobiao/standard":
+                    for player in self.player_list:
+                        if "peida" in player.tag_list:
+                            continue
+                        index = player.player_index
+                        await evaluate_actions(self, refresh_waiting_tiles, index)
+                        if player.waiting_tiles:
+                            tenpai_tiles[index] = sorted(player.waiting_tiles)
+                            tenpai_hands[index] = list(player.hand_tiles)
                 await broadcast_result(self,
                                        hepai_player_index = None, # 和牌玩家索引
                                        player_to_score = None, # 所有玩家分数
@@ -928,6 +1005,8 @@ class GuobiaoGameState:
                                        hepai_player_combination_mask = None, # 和牌玩家组合掩码
                                        score_changes = liuju_score_changes,
                                        revealed_angang_masks = revealed_angang,
+                                       tenpai_tiles = tenpai_tiles or None,
+                                       tenpai_hands = tenpai_hands or None,
                                        next_status = self.next_status,
                                        )
 
@@ -964,7 +1043,7 @@ class GuobiaoGameState:
             # 局终：ready → 下一局或整场结束
             if self.next_status != "match_end":
                 if self.hu_class == "liuju":
-                    await asyncio.sleep(liuju_ready_wait_seconds())
+                    await asyncio.sleep(liuju_ready_wait_seconds(include_hand_reveal=bool(tenpai_hands)))
                 else:
                     fan_count = len(hu_fan) if hu_fan else 0
                     await self.run_hu_result_ready_phase(fan_count)
@@ -985,20 +1064,28 @@ class GuobiaoGameState:
         if getattr(self, "duplicate_key", None):
             # Pending messages use this round's seat indices, including after a seat rotation.
             self.player_list.sort(key=lambda player: player.player_index)
-        player_count = len(self.player_list)
-
         # 排位赛 PT 计算（同名次均摊其占用名次区间的加/扣分）
         from ...match.settlement import settle_ranked_game
-        is_match = self.room_type == "match"
-        match_queue_type = getattr(self, 'match_queue_type', None)
-        match_type = settle_ranked_game(self)
+        # The final hand is complete. An all-offline cleanup must not cancel its writes.
+        self.finish_round_when_offline = True
+        match_type = await run_with_pool_retry(settle_ranked_game, self)
+        db = self.db_manager
+
+        async def refresh_statistics(game_id, record, players, room_type, match_type):
+            await run_with_pool_retry(db.store_guobiao_game_stats, game_id, players, room_type, match_type,
+                                      len(record.get("game_round", {})))
+            await run_with_pool_retry(db.store_guobiao_fan_stats, game_id, players, room_type, match_type)
+
+        save_stats = refresh_statistics if self._records_standard_statistics() else None
         game_id = None
         try:
-            game_id = self.db_manager.store_guobiao_game_record(
+            game_id = await store_single_table_record(
+                self.db_manager.store_guobiao_game_record,
                 self.game_record,
                 self.player_list,
                 self.room_type,
-                match_type
+                match_type,
+                after_deferred_save=save_stats,
             )
         except Exception as e:
             logger.error(f"存储国标牌谱失败: {e}", exc_info=True)
@@ -1011,49 +1098,20 @@ class GuobiaoGameState:
         if hasattr(self, 'spectator_manager'):
             await self.spectator_manager.send_final_record_and_close()
         
-        # 判断是否应该保存对局数据和番种统计
-        # 小林规或修改了起和番限制的对局不保存统计数据，仅保存牌谱
-        is_xiaolin = (self.sub_rule == "guobiao/xiaolin")
-        is_kshen = (self.sub_rule == "guobiao/kshen")
-        is_lanshi = (self.sub_rule == "guobiao/lanshi")
-        is_custom_hepai = (self.hepai_limit != 8)
-        has_ai_player = any(player.user_id <= 10 for player in self.player_list)
-        
-        if self.sub_rule == SANMA_SUB_RULE:
-            logger.info("三人国标仅保存子规则牌谱，不计四人标准国标累计统计")
-        elif blood_battle.enabled(self):
-            logger.info("国标血战仅保存子规则牌谱，不计标准国标累计统计")
-        elif is_xiaolin or is_kshen or is_lanshi:
-            rule_label = "小林规" if is_xiaolin else ("K神规" if is_kshen else "蓝十改")
-            logger.info(f'{rule_label}对局，仅保存牌谱，跳过统计数据保存，game_id: {game_id}')
-        elif is_custom_hepai:
-            logger.info(f'自定义起和番限制({self.hepai_limit})，仅保存牌谱，跳过统计数据保存，game_id: {game_id}')
-        elif has_ai_player:
-            logger.info(f'游戏记录包含AI玩家，跳过统计数据保存，game_id: {game_id}')
-        elif self.room_type == "events":
-            logger.info(f'比赛场对局，仅保存牌谱，跳过统计数据保存，game_id: {game_id}')
-        elif game_id:
-            total_rounds = len(self.game_record.get("game_round", {}))
-            self.db_manager.store_guobiao_game_stats(
-                game_id,
-                self.player_list,
-                self.room_type,
-                match_type,
-                total_rounds
-            )
-            self.db_manager.store_guobiao_fan_stats(
-                game_id,
-                self.player_list,
-                self.room_type,
-                match_type
-            )
-
         # 结束游戏生命周期：使用统一的清理方法。
         # 排位匹配对局的匹配状态（承诺锁 / 游戏中人数 / 房间号）统一在 cleanup_game_state_complete
         # 内通过 match_manager.release_match 释放，无需在此单独处理。
         await self.game_server.gamestate_manager.cleanup_game_state_complete(gamestate_id=self.gamestate_id)
 
+        if game_id and save_stats:
+            await save_stats(game_id, self.game_record, self.player_list, self.room_type, match_type)
         logger.info(f"游戏实例已清理，room_id: {self.room_id},goodbye!")
+
+    def _records_standard_statistics(self):
+        return (self.sub_rule not in (SANMA_SUB_RULE, "guobiao/xiaolin", "guobiao/kshen", "guobiao/lanshi")
+                and not (sixteen.enabled(self) or four_jokers.enabled(self) or blood_battle.enabled(self))
+                and self.hepai_limit == 8 and not self.jinluo_mode and self.room_type != "events"
+                and all(player.user_id > 10 for player in self.player_list))
 
     def resolve_hepai_player_index(self, hu_class: str) -> int:
         """与局终正和一致：由切牌者与 hu_class 推算实际和牌玩家座位索引。"""
@@ -1086,7 +1144,7 @@ class GuobiaoGameState:
             self.result_dict = {}
 
         if hu_class == "hu_self":
-            self.action_dict = check_action_hand_action(self, self.current_player_index)
+            self.action_dict = await evaluate_actions(self, check_action_hand_action, self.current_player_index)
             self.game_status = "waiting_hand_action"
         elif hu_class in ("hu_first", "hu_second", "hu_third"):
             if is_qianggang:
@@ -1120,7 +1178,7 @@ class GuobiaoGameState:
                     self.game_status = "deal_card_after_gang"
             else:
                 cut_tile = self.player_list[self.current_player_index].discard_tiles[-1]
-                self.action_dict = check_action_after_cut(self, cut_tile)
+                self.action_dict = await evaluate_actions(self, check_action_after_cut, cut_tile)
                 if any(self.action_dict[i] for i in self.action_dict):
                     self.game_status = "waiting_action_after_cut"
                 else:
@@ -1130,7 +1188,7 @@ class GuobiaoGameState:
             self.game_status = "deal_card"
 
         for player in self.player_list:
-            refresh_waiting_tiles(self, player.player_index)
+            await evaluate_actions(self, refresh_waiting_tiles, player.player_index)
 
     # ========== 观战系统方法（委托给观战管理器） ==========
     

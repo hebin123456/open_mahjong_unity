@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
-	"github.com/gorilla/websocket"
 	"log"
 	"net/http"
+	"os"
 	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // 全局连接池实例
@@ -15,7 +19,6 @@ var Pool = ConnectionPool{
 
 // 房间管理器实例
 var roomManager = RoomManager{
-	secretKey:      GetSecretKey(),
 	uuidToUsername: make(map[string]string),
 	usernameToUUID: make(map[string]string),
 	usernameRooms:  make(map[string]map[int]struct{}),
@@ -70,7 +73,9 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 4. 处理来自客户端的消息
-	authenticated := false
+	var accountID int64
+	done := make(chan struct{})
+	defer close(done)
 	for {
 		_, message, err := client.ReadMessage()
 		if err != nil {
@@ -83,8 +88,9 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var jsonMsg struct {
-			Type string          `json:"type"`
-			Data json.RawMessage `json:"data"`
+			Type      string          `json:"type"`
+			Data      json.RawMessage `json:"data"`
+			RequestID string          `json:"requestId"`
 		}
 
 		type LoginMsg struct {
@@ -110,13 +116,23 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Error parsing JSON message from player %s: %v", playerId, err)
 			continue // 跳过当前消息，继续处理下一条
 		}
-		log.Printf("收到消息 type: %s, data: %s", jsonMsg.Type, string(jsonMsg.Data))
+		// Never log credentials or chat contents.
+		if len(jsonMsg.RequestID) > 64 {
+			jsonMsg.RequestID = ""
+		}
+		reply := func(response ChatResponse) error {
+			response.RequestType = jsonMsg.Type
+			response.RequestID = jsonMsg.RequestID
+			response.Success = response.ResponseType != "False"
+			response.ProtocolVersion = 2
+			return client.WriteJSON(response)
+		}
 		// 处理不同类型的消息
 		switch jsonMsg.Type {
 		// 登录游戏大厅
 		case "login":
-			if authenticated {
-				if err := client.WriteJSON(ChatResponse{
+			if accountID != 0 {
+				if err := reply(ChatResponse{
 					ResponseType: "False",
 					TargetRoomID: 0,
 					Content:      "当前聊天连接已经登录",
@@ -132,7 +148,10 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			// 登录游戏大厅 发送登录大厅结果
 			result := roomManager.loginChatHall(playerId, loginMsg.Username, loginMsg.Userkey)
-			authenticated = result.Success
+			if result.Success {
+				accountID = result.UserID
+				go roomManager.watchAccount(client, accountID, done)
+			}
 			if result.Success && result.ReplacedConnectionID != "" {
 				if oldClient, exists := Pool.Get(result.ReplacedConnectionID); exists {
 					kickout := ChatResponse{
@@ -144,10 +163,11 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 						log.Printf("Failed to notify replaced connection %s: %v", result.ReplacedConnectionID, err)
 					}
 					Pool.Remove(result.ReplacedConnectionID, oldClient)
-					oldClient.CloseWithReason(4001, "login_kickout")
+					// NativeWebSocket preserves standard codes; custom 4001 was lost.
+					oldClient.CloseWithReason(websocket.ClosePolicyViolation, "login_kickout")
 				}
 			}
-			if err := client.WriteJSON(result.Response); err != nil {
+			if err := reply(result.Response); err != nil {
 				log.Printf("Error sending login message to player %s: %v", playerId, err)
 				return
 			}
@@ -161,7 +181,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			// 加入聊天房间 发送加入房间结果
 			resp := roomManager.joinRoom(playerId, joinRoomMsg.RoomId)
-			if err := client.WriteJSON(resp); err != nil {
+			if err := reply(resp); err != nil {
 				log.Printf("Error sending join room success message to player %s: %v", playerId, err)
 				return
 			}
@@ -175,7 +195,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			// 处理离开房间消息 发送离开房间结果
 			resp := roomManager.exitRoom(playerId, leaveRoomMsg.RoomId)
-			if err := client.WriteJSON(resp); err != nil {
+			if err := reply(resp); err != nil {
 				log.Printf("Error sending leave room success message to player %s: %v", playerId, err)
 				return
 			}
@@ -187,13 +207,49 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				log.Printf("Error parsing send chat message from player %s: %v", playerId, err)
 				continue
 			}
-			if roomManager.broadcastChat(playerId, sendChatMsg.Content, sendChatMsg.RoomId, &Pool) {
+			if _, _, allowed := roomManager.chatRecipients(playerId, sendChatMsg.RoomId); !allowed {
+				if err := reply(ChatResponse{ResponseType: "False", TargetRoomID: sendChatMsg.RoomId,
+					Content: "聊天频道尚未连接，请稍后重试", Code: "not_joined"}); err != nil {
+					return
+				}
+				continue
+			}
+			access, err := roomManager.lookupAccount("", accountID)
+			if err != nil || !access.CanLogin || !access.CanSend {
+				code, message := "chat_banned", "账号当前已被禁言"
+				if err != nil {
+					code, message = "access_unavailable", "暂时无法验证聊天权限，请稍后重试"
+				} else if !access.CanLogin {
+					code, message = "account_banned", "账号已被禁止登录"
+				}
+				if reply(ChatResponse{ResponseType: "False", TargetRoomID: sendChatMsg.RoomId, Content: message, Code: code}) != nil {
+					return
+				}
+				if err == nil && !access.CanLogin {
+					client.CloseWithReason(websocket.ClosePolicyViolation, code)
+					return
+				}
+				continue
+			}
+			if roomManager.broadcastChat(playerId, sendChatMsg.Content, sendChatMsg.RoomId, access, &Pool) {
 				// 聊天成功，向客户端发送聊天成功消息
 				resp := ChatResponse{ResponseType: "sendChatOk", TargetRoomID: sendChatMsg.RoomId, Content: sendChatMsg.Content} // 发送接受到的聊天信息原句
-				if err := client.WriteJSON(resp); err != nil {
+				if err := reply(resp); err != nil {
 					log.Printf("Error sending chat success message to player %s: %v", playerId, err)
 					return
 				}
+			} else {
+				if err := reply(ChatResponse{ResponseType: "False", TargetRoomID: sendChatMsg.RoomId,
+					Content: "消息发送未确认，请核对聊天记录后重试", Code: "delivery_failed"}); err != nil {
+					return
+				}
+			}
+		case "ping":
+			// Heartbeating clients must not remain registered forever after a
+			// silent network loss. Legacy clients without ping keep their behavior.
+			_ = client.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+			if err := reply(ChatResponse{ResponseType: "pong"}); err != nil {
+				return
 			}
 		default:
 			log.Printf("Unknown message type from player %s: %s", playerId, jsonMsg.Type)
@@ -202,17 +258,63 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func handleInternalRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	secret := r.Header.Get("X-Chat-Secret")
+	if roomManager.secretKey == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(roomManager.secretKey)) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var payload struct {
+		UserID int64  `json:"user_id"`
+		Kick   bool   `json:"kick"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&payload); err != nil || payload.UserID <= 0 {
+		http.Error(w, "invalid payload", http.StatusBadRequest)
+		return
+	}
+	if roomManager.accessCache != nil {
+		roomManager.accessCache.Invalidate(payload.UserID)
+	}
+	kicked := false
+	if payload.Kick {
+		kicked = roomManager.disconnectByUserID(payload.UserID, &Pool, payload.Reason)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"success": true,
+		"kicked":  kicked,
+	})
+}
+
 func main() {
+	roomManager.secretKey = GetSecretKey()
+	cacheTTL := envDurationSeconds("MAHJONG_CHAT_ACCESS_CACHE_TTL_SEC", 60)
+	roomManager.accessCache = newAccountAccessCache(gameAccountLookup(roomManager.secretKey), cacheTTL)
+	roomManager.lookupAccount = roomManager.accessCache.Lookup
 
-	// 设置路由处理函数
-	http.HandleFunc("/chat/", handleWebSocket) // 匹配所有 /chat/ 开头的路径
+	mux := http.NewServeMux()
+	mux.HandleFunc("/chat/", handleWebSocket) // 匹配所有 /chat/ 开头的路径
+	mux.HandleFunc("/internal/chat/revoke", handleInternalRevoke)
 
-	port := "8083"
-	log.Printf("WebSocket server starting on ws://localhost:%s", port)
+	port := os.Getenv("MAHJONG_CHAT_PORT")
+	if port == "" {
+		port = "8083"
+	}
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	log.Printf("WebSocket server starting on ws://localhost:%s (access cache TTL=%s)", port, cacheTTL)
 	log.Printf("Expecting connections on paths like: ws://localhost:%s/chat/<playerId>", port)
 
-	// 启动 HTTP 服务器
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatal("ListenAndServe error:", err)
 	}
 

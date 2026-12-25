@@ -22,7 +22,7 @@ public class PlayerInfoClass
     public int voice_used;
     public List<string> score_history;
     public List<int> round_number_history;
-    public int original_player_index;
+    public int original_player_index = -1;
     public string[] tag_list;
     public bool? post_hu_lock;
     public bool? has_won;
@@ -51,7 +51,7 @@ public class PlayerInfoClass
         voice_used = 1;
         score_history = new List<string>();
         round_number_history = new List<int>();
-        original_player_index = 0;
+        original_player_index = -1;
         tag_list = null;
         post_hu_lock = null;
         has_won = null;
@@ -100,7 +100,7 @@ public partial class NormalGameStateManager : MonoBehaviour{
     public int selfIndex { get => Session.SelfIndex; set => Session.SelfIndex = value; }
     public int roomStepTime { get => Session.RoomStepTime; set => Session.RoomStepTime = value; }
     public int roomRoundTime { get => Session.RoomRoundTime; set => Session.RoomRoundTime = value; }
-    public bool tips { get => Session.Tips; set => Session.Tips = value; }
+    public bool tips => Session.Tips;
     public bool showMoqieHint { get => Session.ShowMoqieHint; set => Session.ShowMoqieHint = value; }
     public bool isSetRandomSeed { get => Session.IsSetRandomSeed; set => Session.IsSetRandomSeed = value; }
     /// <summary>对局是否处于进行中（InitializeGame 后置 true，结算/结束时置 false）。</summary>

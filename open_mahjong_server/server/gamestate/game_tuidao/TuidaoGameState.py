@@ -1,4 +1,5 @@
 """MIL 推倒和；复用已有报听回合执行器，规则检查和结算由本模块拥有。"""
+from ..public.settlement_sync import send_game_packet
 
 import asyncio
 import logging
@@ -8,7 +9,7 @@ from dataclasses import replace
 from ...game_calculation.tuidao import rules as book
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan import action_check as actions
-from ..game_taiwan.boardcast import broadcast_game_start, broadcast_do_action, broadcast_game_end
+from ..game_taiwan.broadcast import broadcast_game_start, broadcast_do_action, broadcast_game_end
 from .result import broadcast_result
 from .timing import ACTION_PHASES, TimedActionQueue, TuidaoActionClock, display_seconds
 from ..game_guobiao.combination_mask_view import build_revealed_angang_masks
@@ -40,13 +41,14 @@ class TuidaoGameState(TaiwanGameState):
                          calculation_service, db_manager, gamestate_id)
         self.room_rule, self.sub_rule = "guangdong", book.SUB_RULE
         self.rules = replace(self.rules, dead_wall_count=12, ready_qualification_mode="disabled",
-            public_ready_enabled=True, declared_ready_win_policy="allow_pass",
+            public_ready_enabled=not config["disable_ready"], declared_ready_win_policy="allow_pass",
             declared_ready_auto_added_kong=False, multi_win_mode="head_bump",
             chow_discard_restriction_mode="none", pung_same_tile_discard_forbidden=False,
             allow_kong_from_upper_discard=True, direct_kong_replacement_win_allowed=True,
             missed_win_blocks_self_draw=False, missed_win_blocks_claims=False,
             missed_win_released_by_kong=False, seven_flowers_steal_eighth_enabled=False)
         self.rules_dict = config
+        self.pingji_zimo_no_chow = config["pingji_zimo_no_chow"]
         self.dead_wall_count = 12
         self.hepai_limit = 0
         self.open_cuohe = False
@@ -78,7 +80,7 @@ class TuidaoGameState(TaiwanGameState):
         await super().player_reconnect(user_id)
         connection = self.game_server.user_id_to_connection.get(user_id)
         if connection is not None and self._terminal_result is not None:
-            await connection.websocket.send_json(self._terminal_result)
+            await send_game_packet(self, connection.websocket, self._terminal_result)
 
     async def send_to_realtime_spectators(self, player_index, response):
         from ..public.spectator_rules import deliver_realtime_spectator_message
@@ -170,6 +172,8 @@ class TuidaoGameState(TaiwanGameState):
         return player.waiting_tiles
 
     def score_candidate(self, index, source, tile=None, *, ignore_pass=False, **_):
+        if source == "discard" and self.rules_dict["disable_discard_win"]:
+            return None
         player = self.player_list[index]
         if "peida" in player.tag_list:
             return None
@@ -188,6 +192,8 @@ class TuidaoGameState(TaiwanGameState):
             first_draw=first_draw, rob_kong=source == "robbing_kong",
             last_discard=source == "discard" and not self.can_take_normal_tile(),
             replacement=self_draw and self.last_draw_after_kong)
+        if detail and self.pingji_zimo_no_chow and not self_draw and detail["fan"] == 0:
+            return None
         if detail and not self_draw and not ignore_pass and detail["fan"] <= player.passed_fan:
             return None
         return detail
@@ -195,7 +201,7 @@ class TuidaoGameState(TaiwanGameState):
     def ready_candidate_cuts(self, index):
         player = self.player_list[index]
         # 七-1明确为摸牌后的报听，不接受吃碰后立即报听。
-        if player.ready_locked or player.last_drawn_tile is None:
+        if not self.rules.public_ready_enabled or player.ready_locked or player.last_drawn_tile is None:
             return {}
         result = {}
         for tile in sorted(set(player.hand_tiles)):
@@ -307,6 +313,10 @@ class TuidaoGameState(TaiwanGameState):
     def check_discard_actions(self, tile):
         result = actions.check_action_after_cut(self, tile)
         for i in range(4):
+            if self.pingji_zimo_no_chow:
+                result[i] = [a for a in result[i] if not a.startswith("chi_")]
+                if result[i] == ["pass"]:
+                    result[i] = []
             if i != self.current_player_index and self.player_list[i].ready_locked and self.kong_allowed(i, tile, "direct"):
                 result[i] = [a for a in result[i] if a != "pass"] + ["gang", "pass"]
         return result

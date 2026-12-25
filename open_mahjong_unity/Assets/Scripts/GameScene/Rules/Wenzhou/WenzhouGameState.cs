@@ -23,7 +23,7 @@ public sealed class WenzhouGameState : TurnBasedGameState {
         if (info == null) return;
         Info = info.wenzhou_info ?? Info;
         if (info.wenzhou_waits != null) waits = info.wenzhou_waits;
-        WenzhouPanel.Show(Info);
+        WenzhouTableIndicators.Refresh(Info);
     }
     protected override void OnRoundStarted(GameInfo info) {
         int nextHand = info?.wenzhou_info?.hand_number ?? 0;
@@ -32,15 +32,7 @@ public sealed class WenzhouGameState : TurnBasedGameState {
         }
         ResetSettlement();
         Info = null; waits.Clear(); endHands = null; Accept(info);
-        if (Info?.self_has_draw_slot == true && Mirror.SelfHandTiles.Count > 0) {
-            var tiles = Mirror.SelfHandTiles.ToArray();
-            GameCanvas.Instance.ChangeHandCards("SyncHandCards", 0, tiles.Take(tiles.Length - 1).ToArray(), null);
-            GameCanvas.Instance.ChangeHandCards("GetCardNoAnimation", tiles[tiles.Length - 1], null, null);
-        } else {
-            // 与杭州族同理：InitHandCards 先于本 Accept 执行，财标按上一副 Info 计算，
-            // 闲家不重建手牌，这里重算角标。
-            GameCanvas.Instance?.RefreshHandRuleBadges();
-        }
+        GameCanvas.Instance?.RefreshHandRuleBadges();
     }
     protected override void OnAskHandAction(Response response) {
         Accept(response.game_info);
@@ -81,7 +73,7 @@ public sealed class WenzhouGameState : TurnBasedGameState {
             action.Words = new[] { "cut" }; action.CutClass = action.IsMoGang; action.Silent = true;
             PlayAction(action);
         } else base.OnDoAction(response);
-        WenzhouPanel.Show(Info);
+        WenzhouTableIndicators.Refresh(Info);
     }
     protected override void OnShowResult(Response response) {
         if (response.show_result_info == null || settlementAccepted) return;
@@ -90,12 +82,12 @@ public sealed class WenzhouGameState : TurnBasedGameState {
         AcceptFinalMelds(response.game_info);
         Info = response.show_result_info?.wenzhou_info ?? Info;
         endHands = response.show_result_info?.wenzhou_end_hands;
-        WenzhouPanel.Show(Info);
+        WenzhouTableIndicators.Refresh(Info);
         var table = Game3DManager.Instance;
         if (table != null && table.HasPendingRecordTableAnimations) {
             pendingSettlement = true;
             Presenter.CloseTableForSettlement();
-            table.StartCoroutine(PresentSettlementWhenIdle(response, roundGeneration));
+            table.StartCoroutine(SettlementSync.PreserveContext(PresentSettlementWhenIdle(response, roundGeneration)));
         } else CompleteSettlement(response, roundGeneration);
     }
     private IEnumerator PresentSettlementWhenIdle(Response response, int generation) {
@@ -176,7 +168,7 @@ public sealed class WenzhouGameState : TurnBasedGameState {
                     // would disturb the separate horizontal tile of an added kong.
                     var replacement = MahjongObjectPool.Instance.Spawn(physical, old.position, old.rotation);
                     if (replacement == null) continue;
-                    replacement.transform.SetParent(group, worldPositionStays: true);
+                    TableWorldObjectMount.AttachPreservingWorld(replacement.transform, group);
                     replacement.transform.SetSiblingIndex(tileIndex);
                     replacement.GetComponent<Tile3D>()?.ApplyCombinationPeekState(physical, 2);
                     Card3DHoverManager.Instance?.RegisterCard(replacement, physical);
@@ -208,12 +200,22 @@ public sealed class WenzhouGameState : TurnBasedGameState {
     protected override void OnReadyStatus(Response response) {
         if (response.ready_status_info == null) return;
         Info = response.ready_status_info.wenzhou_info ?? Info;
-        WenzhouPanel.Show(Info);
+        WenzhouTableIndicators.Refresh(Info);
         // Every Wenzhou ready packet contains all four seats, so the newest
         // snapshot subsumes earlier packets without starting the UI lifecycle twice.
         if (pendingSettlement) { pendingReadyStatus = response; return; }
         base.OnReadyStatus(response);
     }
+    public override bool TryCollectKongOptions(string actionType, List<int> handTiles, List<string> combinations,
+        out List<(int targetTile, List<int> displayTiles)> options) {
+        if (actionType == "jiagang" || actionType == "buzhang") {
+            options = CollectJiagangOptions(handTiles, combinations);
+            return true;
+        }
+        options = null;
+        return false;
+    }
+
     public static List<(int targetTile, List<int> displayTiles)> CollectJiagangOptions(List<int> hand, List<string> combinations) {
         var result = new List<(int, List<int>)>();
         var info = Active?.Info;
@@ -230,22 +232,25 @@ public sealed class WenzhouGameState : TurnBasedGameState {
         return result;
     }
     public static string HandKey(IEnumerable<int> hand) => string.Join(",", hand.OrderBy(t => t));
-    private static WenzhouWait[] ReadWaits(IEnumerable<int> hand, int? player = null) {
+    private static WenzhouWait[] ReadWaits(IEnumerable<int> hand, int? player = null, Action ready=null) {
         var record = GameRecordManager.Instance;
         var snapshot = record != null && record.gameObject.activeSelf ? record.WenzhouReplayWaitsFor(player) : Active?.waits;
+        var request=snapshot?.Values.SelectMany(v=>v).FirstOrDefault(w=>w?.local_request!=null)?.local_request;
+        if(request!=null)return LocalHintSnapshots.Rows(request,hand,ready)?.Properties().Select(p=>p.Value.ToObject<WenzhouWait>()).ToArray()??Array.Empty<WenzhouWait>();
         return LookupWaits(snapshot, hand);
     }
     internal static WenzhouWait[] LookupWaits(Dictionary<string, WenzhouWait[]> snapshot, IEnumerable<int> hand) {
         string key = HandKey(hand);
         return snapshot != null && snapshot.TryGetValue(key, out var value) ? value : Array.Empty<WenzhouWait>();
     }
-    public static HashSet<int> Waiting(TingpaiQuery query) => new HashSet<int>(ReadWaits(query.Hand, query.PlayerIndex).Select(w => w.tile));
+    public static HashSet<int> Waiting(TingpaiQuery query) => new HashSet<int>(ReadWaits(query.Hand, query.RecordPlayerIndex??query.PlayerIndex,query.OnReady).Select(w => w.tile));
     public static WaitTileHint Describe(WaitHintQuery query) {
         var hand = new List<int>(query.HandWithWin); hand.Remove(query.HepaiTile);
         var hint = ReadWaits(hand, query.Record?.SelfPlayerIndex).FirstOrDefault(w => w.tile == query.HepaiTile);
-        if (hint?.ron == true) return WaitTileHint.Ron($"{hint.ron_multiplier}倍");
-        if (hint?.self_draw == true) return WaitTileHint.TsumoOnly($"自摸{hint.self_draw_multiplier}倍");
-        return WaitTileHint.None("过水或未成和");
+        if (hint == null) return null;
+        if (hint.ron) return WaitTileHint.Ron($"{hint.ron_multiplier}倍");
+        if (hint.self_draw) return WaitTileHint.TsumoOnly($"自摸{hint.self_draw_multiplier}倍");
+        return WaitTileHint.None(hint.ron_multiplier > 0 ? "过水" : "未满足");
     }
-    public override void OnSessionReset() { askClock.Reset(); clockHandNumber=0; clockGamestateId=null; ResetSettlement(); Info = null; waits.Clear(); endHands = null; WenzhouPanel.Hide(); }
+    public override void OnSessionReset() { askClock.Reset(); clockHandNumber=0; clockGamestateId=null; ResetSettlement(); Info = null; waits.Clear(); endHands = null; WenzhouTableIndicators.Clear(); }
 }

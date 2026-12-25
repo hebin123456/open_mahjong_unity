@@ -21,32 +21,41 @@ const router = useRouter()
 
 const calculators = [
   { to: '/calc/chinese', label: '国标计算器' },
+  { to: '/calc/qingque', label: '青雀计算器' },
+  { to: '/calc/riichi', label: '日麻计算器' },
   { to: '/calc/hongque', label: '虹雀² 计算器' },
 ]
 
 const isActive = (to) => route.path === to
 
 const go = (to) => {
-  if (route.path !== to) router.replace(to)
+  if (route.path === to) return
+  router.replace(to)
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
+@use '../styles/breakpoints' as bp;
+
 .calc-switcher {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 4px;
-  background: rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #d0d7de;
   border-radius: 8px;
-  padding: 4px 4px;
+  padding: 4px;
   margin: 0 0 18px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
 .calc-switch-btn {
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.95);
+  color: #334155;
   font-size: 15px;
   font-weight: 700;
   padding: 7px 18px;
@@ -58,11 +67,27 @@ const go = (to) => {
 }
 
 .calc-switch-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: #f1f5f9;
 }
 
 .calc-switch-btn.on {
-  background: #ffffff;
-  color: #1e3a8a;
+  background: #1e3a8a;
+  color: #ffffff;
+}
+
+@include bp.down(tablet) {
+  .calc-switcher {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .calc-switch-btn {
+    padding: 7px 8px;
+    font-size: 14px;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 </style>

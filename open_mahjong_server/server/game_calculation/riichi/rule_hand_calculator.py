@@ -6,7 +6,7 @@ simultaneous rooms may safely use different rules. Upstream yaku/divider/fu APIs
 remain pinned in requirements.txt.
 """
 from collections.abc import Collection
-from typing import TypedDict
+from typing import Mapping, TypedDict
 from mahjong.constants import AKA_DORAS, CHUN, HAKU, HATSU
 from mahjong.hand_calculating.divider import HandDivider
 from mahjong.hand_calculating.fu import FuCalculator, FuDetail
@@ -17,12 +17,15 @@ from mahjong.hand_calculating.yaku import Yaku
 from mahjong.meld import Meld
 from mahjong.tile import TilesConverter
 from mahjong.utils import build_dora_count_map, classify_hand_suits, count_dora_for_hand, plus_dora
+from .win_requirements import standard_ron_score
+from .local_yaku import evaluate_local_yaku
 
 class _CalculatedHand(TypedDict):
     cost: ScoresResult | None
     error: str | None
     hand_yaku: list[Yaku]
     han: int
+    yaku_han: int
     fu: int
     fu_details: list[FuDetail]
 _ALL_SUITS_MASK = 7
@@ -52,13 +55,15 @@ class HandCalculator:
     ERR_RENHOU_WITH_MELD = 'renhou_with_meld_not_allowed'
 
     @staticmethod
-    def estimate_hand_value(tiles: Collection[int], win_tile: int, melds: Collection[Meld] | None=None, dora_indicators: Collection[int] | None=None, config: HandConfig | None=None, scores_calculator_factory: type[ScoresCalculator]=ScoresCalculator, ura_dora_indicators: Collection[int] | None=None) -> HandResponse:
+    def estimate_hand_value(tiles: Collection[int], win_tile: int, melds: Collection[Meld] | None=None, dora_indicators: Collection[int] | None=None, config: HandConfig | None=None, scores_calculator_factory: type[ScoresCalculator]=ScoresCalculator, ura_dora_indicators: Collection[int] | None=None, minimum_yaku_han: int=1, minimum_win_score: int=0, extra_bonus_han: int=0, local_rules: Mapping[str, object] | None=None, local_events: Mapping[str, object] | None=None) -> HandResponse:
         if not melds:
             melds = []
         if not dora_indicators:
             dora_indicators = []
         if not ura_dora_indicators:
             ura_dora_indicators = []
+        local_rules = local_rules or {}
+        local_events = local_events or {}
         config = config or _DEFAULT_CONFIG
         hand_yaku = []
         scores_calculator = scores_calculator_factory()
@@ -275,12 +280,26 @@ class HandCalculator:
                         hand_yaku.append(config.yaku.sankantsu)
                     if config.yaku.suukantsu.is_condition_met(hand, melds):
                         hand_yaku.append(config.yaku.suukantsu)
+                local_hand_yaku, suppress_identical_sequence_yaku = evaluate_local_yaku(
+                    hand,
+                    tiles_34,
+                    melds,
+                    local_rules,
+                    local_events,
+                    is_open_hand,
+                )
+                if suppress_identical_sequence_yaku:
+                    hand_yaku = [y for y in hand_yaku if y.name not in ("Iipeiko", "Ryanpeikou")]
+                hand_yaku.extend(local_hand_yaku)
                 if config.paarenchan > 0 and config.options.paarenchan_needs_yaku and (len(hand_yaku) > 0):
                     config.yaku.paarenchan.set_paarenchan_count(config.paarenchan)
                     hand_yaku.append(config.yaku.paarenchan)
                 yakuman_list = [x for x in hand_yaku if x.is_yakuman]
+                has_yakuman = bool(yakuman_list)
+                aotenjou_yakuman_mode = getattr(scores_calculator, 'aotenjou_yakuman_mode', 'compound')
+                aotenjou_compound = is_aotenjou and aotenjou_yakuman_mode == 'compound'
                 if yakuman_list:
-                    if not is_aotenjou:
+                    if not aotenjou_compound:
                         hand_yaku = yakuman_list
                     else:
                         scores_calculator.aotenjou_filter_yaku(hand_yaku, config)
@@ -292,6 +311,7 @@ class HandCalculator:
                         han += item.han_closed
                 if yakuman_list:
                     han = _limited_yakuman_han(hand_yaku, is_open_hand, config)
+                yaku_han = han
                 if han == 0:
                     error = HandCalculator.ERR_NO_YAKU
                     cost = None
@@ -313,10 +333,11 @@ class HandCalculator:
                 if not is_aotenjou and (config.options.limit_to_sextuple_yakuman and han > 78):
                     han = 78
                 if not error:
-                    cost = scores_calculator.calculate_scores(han, fu, config, len(yakuman_list) > 0)
-                calculated_hand = _CalculatedHand(cost=cost, error=error, hand_yaku=hand_yaku, han=han, fu=fu, fu_details=fu_details)
+                    cost = scores_calculator.calculate_scores(han, fu, config, has_yakuman)
+                calculated_hand = _CalculatedHand(cost=cost, error=error, hand_yaku=hand_yaku, han=han, yaku_han=yaku_han, fu=fu, fu_details=fu_details)
                 calculated_hands.append(calculated_hand)
         if not is_open_hand and config.yaku.kokushi.is_condition_met(None, tiles_34):
+            hand_yaku = []
             if tiles_34[win_tile // 4] == 2:
                 hand_yaku.append(config.yaku.daburu_kokushi)
             else:
@@ -332,36 +353,66 @@ class HandCalculator:
             if config.paarenchan > 0:
                 config.yaku.paarenchan.set_paarenchan_count(config.paarenchan)
                 hand_yaku.append(config.yaku.paarenchan)
+            aotenjou_yakuman_mode = getattr(scores_calculator, 'aotenjou_yakuman_mode', 'compound')
+            aotenjou_compound = is_aotenjou and aotenjou_yakuman_mode == 'compound'
+            if aotenjou_compound:
+                if config.is_tsumo:
+                    hand_yaku.append(config.yaku.tsumo)
+                if config.is_riichi and (not config.is_daburu_riichi):
+                    hand_yaku.append(config.yaku.open_riichi if config.is_open_riichi else config.yaku.riichi)
+                if config.is_daburu_riichi:
+                    hand_yaku.append(config.yaku.daburu_open_riichi if config.is_open_riichi else config.yaku.daburu_riichi)
+                if config.is_ippatsu:
+                    hand_yaku.append(config.yaku.ippatsu)
+                if config.is_chankan:
+                    hand_yaku.append(config.yaku.chankan)
+                if config.is_haitei:
+                    hand_yaku.append(config.yaku.haitei)
+                if config.is_houtei:
+                    hand_yaku.append(config.yaku.houtei)
             han = 0
             for item in hand_yaku:
                 han += item.han_closed
+            if not aotenjou_compound:
+                han = _limited_yakuman_han(hand_yaku, False, config)
+            yaku_han_kokushi = han
             fu = 0
             if is_aotenjou:
-                fu = 30 if config.is_tsumo else 40
-                tiles_for_dora = list(tiles)
-                count_of_dora = 0
-                for tile in tiles_for_dora:
-                    count_of_dora += plus_dora(tile, dora_indicators)
-                if count_of_dora:
-                    config.yaku.dora.han_open = count_of_dora
-                    config.yaku.dora.han_closed = count_of_dora
-                    hand_yaku.append(config.yaku.dora)
-                    han += count_of_dora
-                if config.is_riichi or config.is_daburu_riichi:
-                    count_of_ura_dora = 0
-                    for tile in tiles_for_dora:
-                        count_of_ura_dora += plus_dora(tile, ura_dora_indicators)
-                    if count_of_ura_dora:
-                        config.yaku.ura_dora.han_closed = count_of_ura_dora
+                from .aotenjou import kokushi_fu
+                fu = kokushi_fu(getattr(scores_calculator, 'aotenjou_kokushi_fu', 'standard'), config.is_tsumo)
+                if aotenjou_compound:
+                    if precomputed_dora:
+                        config.yaku.dora.han_open = precomputed_dora
+                        config.yaku.dora.han_closed = precomputed_dora
+                        hand_yaku.append(config.yaku.dora)
+                        han += precomputed_dora
+                    if precomputed_aka_dora:
+                        config.yaku.aka_dora.han_open = precomputed_aka_dora
+                        config.yaku.aka_dora.han_closed = precomputed_aka_dora
+                        hand_yaku.append(config.yaku.aka_dora)
+                        han += precomputed_aka_dora
+                    if precomputed_ura_dora:
+                        config.yaku.ura_dora.han_closed = precomputed_ura_dora
                         hand_yaku.append(config.yaku.ura_dora)
-                        han += count_of_ura_dora
-            if not is_aotenjou:
-                han = _limited_yakuman_han(hand_yaku, False, config)
-            cost = scores_calculator.calculate_scores(han, fu, config, len(hand_yaku) > 0)
-            calculated_hands.append(_CalculatedHand(cost=cost, error=None, hand_yaku=hand_yaku, han=han, fu=fu, fu_details=[]))
+                        han += precomputed_ura_dora
+            cost = scores_calculator.calculate_scores(han, fu, config, True)
+            calculated_hands.append(_CalculatedHand(cost=cost, error=None, hand_yaku=hand_yaku, han=han, yaku_han=yaku_han_kokushi, fu=fu, fu_details=[]))
         if not calculated_hands:
             return HandResponse(error=HandCalculator.ERR_HAND_NOT_WINNING)
-        calculated_hand = max(calculated_hands, key=lambda x: ((x['cost'] or {}).get('total', -1), x['han'], x['fu'], sum((y['fu'] for y in x['fu_details']))))
+        def qualifies(hand):
+            if hand['error'] or hand['yaku_han'] < max(1, minimum_yaku_han):
+                return False
+            if minimum_win_score <= 0:
+                return True
+            yakuman = any(y.is_yakuman for y in hand['hand_yaku'])
+            han = hand['han']
+            aotenjou_yakuman_mode = getattr(scores_calculator, 'aotenjou_yakuman_mode', 'compound')
+            if not yakuman or (is_aotenjou and aotenjou_yakuman_mode == 'compound'):
+                han += extra_bonus_han - precomputed_ura_dora
+            return standard_ron_score(han, hand['fu'], config.options, yakuman, is_aotenjou=is_aotenjou, yakuman_mode=aotenjou_yakuman_mode) >= minimum_win_score
+
+        # A higher-paying decomposition must not hide another legal interpretation.
+        calculated_hand = max(calculated_hands, key=lambda x: (qualifies(x), (x['cost'] or {}).get('total', -1), x['han'], x['fu'], sum((y['fu'] for y in x['fu_details']))))
         error = calculated_hand['error']
         if error:
             return HandResponse(error=error)
