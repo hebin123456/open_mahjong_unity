@@ -18,7 +18,7 @@ public static class WebGuestBootstrap {
     private static void Initialize() {
 #if UNITY_WEBGL && !UNITY_EDITOR
         if (IsWebGuest) return;
-        string url = Application.absoluteUrl;
+        string url = Application.absoluteURL;
         if (string.IsNullOrEmpty(url)) return;
         if (!TryParseOrigin(url, out string scheme, out string host, out int port)) return;
         // 用打包目录直接开 file:// 或本机起静态服务器调试时，保持默认的 127.0.0.1 服务地址。
