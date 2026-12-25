@@ -32,12 +32,16 @@ public sealed class WebGLLoaderMemoryPostprocessor : IPostprocessBuildWithReport
             throw new BuildFailedException($"WebGL loader patch expected one loader, found {loaders.Length} in {buildDirectory}.");
 
         string source = File.ReadAllText(loaders[0]);
-        Match match = DecodedCopy.Match(source);
-        if (!match.Success)
-            throw new BuildFailedException("WebGL loader no longer contains the expected decoded-data copy pattern.");
+        if (!source.Contains("createUnityInstance"))
+            throw new BuildFailedException("WebGL loader is missing the createUnityInstance entry point.");
 
+        // Minified identifiers differ across Unity versions and decompression modes.
+        // Only optimize the known byte-buffer copy. Other slice calls can operate on strings.
         if (DecodedCopy.Matches(source).Count != 1)
-            throw new BuildFailedException("WebGL loader contains multiple decoded-data copy patterns.");
+        {
+            UnityEngine.Debug.LogWarning("WebGL loader has no unique known decoded-data copy. Keeping Unity's original loader.");
+            return;
+        }
 
         string patched = DecodedCopy.Replace(source, "if(h<l)return c.subarray(0,h);");
         File.WriteAllText(loaders[0], patched, new UTF8Encoding(false));
