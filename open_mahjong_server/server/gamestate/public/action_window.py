@@ -39,9 +39,7 @@ def prepare_action_window(state, *, new_ask=False, is_tactical_recheck=False):
 def begin_action_wait(state):
     """复用广播前已开放的询问，其他阶段仍在开始等待时清理旧响应。"""
     window = (state.game_status, getattr(state, "server_action_tick", None))
-    if (
-        state.game_status in ("waiting_hand_action", "waiting_action_after_cut", "waiting_action_qianggang")
-        and getattr(state, "_prepared_action_window", None) == window
-    ):
-        return
-    prepare_action_window(state, new_ask=True)
+    # 广播与等待只交接一次。连续开杠可能在相同 tick 下再次进入手牌等待。
+    if getattr(state, "_prepared_action_window", None) != window:
+        prepare_action_window(state, new_ask=True)
+    state._prepared_action_window = None
