@@ -35,6 +35,13 @@ public static class HangzhouClientContractValidation {
         HangzhouRuleBootstrap.Register();
         var manifest=RuleRegistry.Resolve("hangzhou","hangzhou/mil2025");
         Check(manifest!=null && manifest.OutboundChannel=="hangzhou","registered Hangzhou version/channel");
+        var targets = new Dictionary<string, int[]> { ["angang"] = new[] { 18, 23 }, ["jiagang"] = new[] { 23 } };
+        var kongs = ActionButton.XiaoshanKongOptions(targets, "angang");
+        Check(kongs.Select(k => k.targetTile).SequenceEqual(new[] { 18, 23 })
+            && kongs[1].displayTiles.SequenceEqual(new[] { 23, 23, 23, 23 }), "萧山四白板与普通暗杠可分别选择");
+        Check(ActionButton.XiaoshanKongOptions(targets, "jiagang").Single().targetTile == 23, "萧山白板按本牌加杠");
+        targets["angang"] = new[] { 0 };
+        Check(ActionButton.XiaoshanKongOptions(targets, "angang").Count == 0, "无效牌号不能作为暗杠目标");
         Check(manifest.TileBadgeText(46)=="财" && manifest.TileBadgeText(47)==null,"physical Haku=46 is marked, Hatsu=47 is not");
         Check(!manifest.HasFlowerReplacement && manifest.ReplacementFromTailEnd,"no flowers and lower tail replacement");
         Check(!manifest.ShowsRonDangerHints,"self-draw-only Hangzhou does not mark ron danger tiles");

@@ -9,6 +9,9 @@ from .state_machine import Phase as P
 
 
 class Protocol:
+    # 各玩法可覆盖候选计算，首发和重连都使用同一套牌号。
+    kong_targets = kong_tiles
+
     def hangzhou_info(self, viewer=None):
         ended = self.machine.phase in (P.END, P.READY, P.FINISHED)
         data = dict(rule_version=self.rule_version, phase=self.game_status, base_hand_tiles=13,
@@ -79,7 +82,7 @@ class Protocol:
                 info["forbidden_cut_tiles"] = sorted(set(active.hand_tiles) - legal)
                 if self.is_cai_locked(index):
                     info["forced_cut_tiles"] = sorted(legal)
-                info["kong_candidates"] = {a: sorted(kong_tiles(self, index, a)) for a in ("angang", "jiagang")}
+                info["kong_candidates"] = {a: sorted(self.kong_targets(index, a)) for a in ("angang", "jiagang")}
         self._refresh_clock_payload(index, payload)
         return self._adapt(payload, index)
 

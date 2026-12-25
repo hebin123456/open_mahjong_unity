@@ -45,8 +45,7 @@ def turn_actions(state, index, discard_only=False):
 def kong_tiles(state, index, kind):
     """杠候选按逻辑身份（本牌）下发：白板与真实本牌合并为同一身份。
 
-    客户端选项、目标提交与验证全部使用逻辑身份；白板 4 张与「白板+本牌」
-    混合都归一为本牌暗杠，避免客户端按物理牌计数漏出候选导致卡死。
+    四张白板可按翻出牌的身份暗杠；财神实体不能与白板凑成四张。
     杠后要补 1 张墙牌：墙空时不再提供杠，杜绝「点了杠却无牌可补」。
     """
     if not state.tiles_list:

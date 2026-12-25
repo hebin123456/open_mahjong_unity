@@ -13,6 +13,8 @@ from .actions import CHOW_OFFSETS, claim_actions, kong_tiles, physical_for, turn
 
 
 class XiaoshanHandFlow(HandFlow):
+    kong_targets = kong_tiles
+
     def begin_turn(self, index, discard_only=False):
         self.current_player_index = index
         self.hand_action_is_gang_draw[index] = self.player_list[index].after_kong
@@ -30,7 +32,7 @@ class XiaoshanHandFlow(HandFlow):
         elif action in ("angang", "jiagang"):
             tile = data.get("target_tile")
             # 候选按逻辑身份下发；旧客户端可能提交实体牌（白板 46），先映射再校验。
-            if type(tile) is not int or xs.natural(tile, self.joker_indicator) not in kong_tiles(self, index, action):
+            if type(tile) is not int or xs.natural(tile, self.joker_indicator) not in self.kong_targets(index, action):
                 raise ValueError("不能对指定牌开杠")
 
     def _after_discard(self, index, tile):
@@ -70,6 +72,9 @@ class XiaoshanHandFlow(HandFlow):
         p.combination_tiles.append(code)
         p.combination_mask.append(mask)
         p.has_draw_slot = p.after_kong = False
+        if action == "gang":
+            p.kongs_this_round += 1
+            p.kong_concealed = False
         p.pre_draw_tiles = []
         p.draw_kind = ""
         self.player_list[actor].discard_tiles.pop()
@@ -107,7 +112,9 @@ class XiaoshanHandFlow(HandFlow):
             p.combination_tiles[position], p.combination_mask[position] = code, mask
         p.hand_tiles.sort()
         p.has_draw_slot = False
+        p.kongs_this_round += 1
+        p.kong_concealed = action == "angang"
         self._owner_operation(index, meld=True)
-        self._event(action, index, tile=tile, meld_code=code, combination_mask=mask, is_mo_gang=drawn)
+        self._event(action, index, tile=logical, meld_code=code, combination_mask=mask, is_mo_gang=drawn)
         # 只有自摸和牌：没有杠上被抢的响应窗口。
         return self.draw_for(index, replacement=True)

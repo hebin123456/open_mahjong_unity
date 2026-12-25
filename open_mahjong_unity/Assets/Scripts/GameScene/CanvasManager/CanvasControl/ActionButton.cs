@@ -116,6 +116,11 @@ public class ActionButton : MonoBehaviour {
         var jiagangOptions = isJiagang
             ? CollectJiagangOptions(gsm.selfHandTiles, gsm.player_to_info["self"].combination_tiles)
             : null;
+        if (angangOptions?.Count == 0 || jiagangOptions?.Count == 0) {
+            // ChooseAction 会立即关闭操作区，不能提交占位牌号 0。
+            Debug.LogWarning("当前询问没有可用的杠牌目标，保留出牌操作");
+            return;
+        }
 
         // 展开条件：多种吃牌候选，或手牌中实际存在多种暗杠/加杠目标。
         // 服务端会对每个可杠牌各下发一条 "angang"/"jiagang"，不能按 actionTypeList 条数展开。
@@ -186,16 +191,14 @@ public class ActionButton : MonoBehaviour {
 
         if (actionTypeList[0] == "jiagang"){
             Debug.Log($"选择了行动 {actionTypeList[0]}");
-            int targetTile = jiagangOptions != null && jiagangOptions.Count > 0 ? jiagangOptions[0].targetTile : 0;
-            GameCanvas.Instance.ChooseAction(actionTypeList[0], targetTile);
+            GameCanvas.Instance.ChooseAction(actionTypeList[0], jiagangOptions[0].targetTile);
         } else if (actionTypeList[0] == "buzhang"){
             Debug.Log($"选择了行动 {actionTypeList[0]}");
             int targetTile = buzhangOptions != null && buzhangOptions.Count > 0 ? buzhangOptions[0].targetTile : 0;
             GameCanvas.Instance.ChooseAction(actionTypeList[0], targetTile);
         } else if (actionTypeList[0] == "angang"){
             Debug.Log($"选择了行动 {actionTypeList[0]}");
-            int targetTile = angangOptions != null && angangOptions.Count > 0 ? angangOptions[0].targetTile : 0;
-            GameCanvas.Instance.ChooseAction(actionTypeList[0], targetTile);
+            GameCanvas.Instance.ChooseAction(actionTypeList[0], angangOptions[0].targetTile);
         } else {
             Debug.Log($"选择了行动 {actionTypeList[0]}");
             GameCanvas.Instance.ChooseAction(actionTypeList[0],0);
@@ -231,6 +234,20 @@ public class ActionButton : MonoBehaviour {
         if (GameCanvas.Instance != null) GameCanvas.Instance.FitActionBlockContainerIntoCanvas();
     }
 
+    // 萧山由服务端按本牌身份给出目标。手牌里的财神实体不能和顶替它的白板一起计数。
+    private static Dictionary<string, int[]> XiaoshanKongTargets =>
+        HangzhouRuleBootstrap.IsXiaoshanFamilyRule(RuleRegistry.Current?.RuleId) ? TurnClock.Current.KongCandidates : null;
+
+    internal static List<(int targetTile, List<int> displayTiles)> XiaoshanKongOptions(
+        Dictionary<string, int[]> candidates, string action) {
+        var options = new List<(int, List<int>)>();
+        if (!candidates.TryGetValue(action, out int[] targets) || targets == null) return options;
+        foreach (int tile in targets.Where(t => t > 0).Distinct()) {
+            options.Add((tile, new List<int> { tile, tile, tile, tile }));
+        }
+        return options;
+    }
+
     /// <summary>白板顶替计数（萧山/义乌翻财）：白板（46）固定顶替翻出的财神本牌，返回本牌 id；其它规则或翻出白板时返回 0。绍兴财神为翻牌加一，白板是普通牌，不参与顶替。</summary>
     private static int XiaoshanJokerIdentity() {
         var state = HangzhouGameState.Active;
@@ -251,6 +268,7 @@ public class ActionButton : MonoBehaviour {
     }
 
     private static List<(int targetTile, List<int> displayTiles)> CollectAngangOptions(List<int> handTiles) {
+        if (XiaoshanKongTargets is { } targets) return XiaoshanKongOptions(targets, "angang");
         var options = new List<(int, List<int>)>();
         var processedNorms = new HashSet<int>();
         // 不可和的花色（四川定缺）不能暗杠
@@ -275,6 +293,7 @@ public class ActionButton : MonoBehaviour {
 
     private static List<(int targetTile, List<int> displayTiles)> CollectJiagangOptions(
         List<int> handTiles, List<string> combinations) {
+        if (XiaoshanKongTargets is { } targets) return XiaoshanKongOptions(targets, "jiagang");
         if (WenzhouGameState.Active != null) return WenzhouGameState.CollectJiagangOptions(handTiles, combinations);
         var options = new List<(int, List<int>)>();
         var processedNorms = new HashSet<int>();

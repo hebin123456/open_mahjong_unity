@@ -35,3 +35,9 @@ async def handle_action(server, connection_id, message, websocket):
                                   cutClass=message.get("cutClass"), target_tile=message.get("targetTile"))
     except (TypeError, ValueError):
         await websocket.send_json(dict(type="tips", success=False, message="该动作已失效或不符合当前玩法规则"))
+        # 客户端提交杠时已收起操作区。仅恢复仍在等待该玩家的同一轮询问，不重置计时。
+        if (state.room_rule == "xiaoshan" and action in ("angang", "jiagang")
+                and tick == state.server_action_tick and index in state.waiting_players_list):
+            payload = state.build_pending_action_payload(index)
+            if payload:
+                await state._send_timed_payload(index, payload, websocket)
