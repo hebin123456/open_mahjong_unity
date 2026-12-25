@@ -1,4 +1,5 @@
 #if UNITY_EDITOR
+using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
@@ -17,12 +18,12 @@ public class WebGLBuildProcessor : IPreprocessBuildWithReport {
     public void OnPreprocessBuild(BuildReport report) {
         if (report.summary.platform != BuildTarget.WebGL) return;
         bool changed = false;
-        if (PlayerSettings.webGLCompressionFormat != WebGLCompressionFormat.Brotli) {
-            PlayerSettings.webGLCompressionFormat = WebGLCompressionFormat.Brotli;
+        if (PlayerSettings.WebGL.compressionFormat != WebGLCompressionFormat.Brotli) {
+            PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Brotli;
             changed = true;
         }
-        if (!PlayerSettings.webGLDecompressionFallback) {
-            PlayerSettings.webGLDecompressionFallback = true;
+        if (!PlayerSettings.WebGL.decompressionFallback) {
+            PlayerSettings.WebGL.decompressionFallback = true;
             changed = true;
         }
         if (changed) {
