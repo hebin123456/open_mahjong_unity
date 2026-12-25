@@ -9,7 +9,11 @@ internal static class WenzhouRuleBootstrap {
         RuleNameDictionary.WholeName[WenzhouGameState.SubRule] = "温州麻将（MIL 2024）";
         RuleNameDictionary.ShortName[WenzhouGameState.RuleId] = "温州";
         RuleNameDictionary.ShortName[WenzhouGameState.SubRule] = "温州";
+        WenzhouRecordSettlementCodec.RegisterRecordCodecs();
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateWenzhouReplayModule(),
+            CreateSettlementCodec = () => new WenzhouRecordSettlementCodec(),
+            BuildRoom = WenzhouRoomBuilder.Build,
             RuleId = WenzhouGameState.RuleId, DefaultSubRule = WenzhouGameState.SubRule,
             DisplayName = "温州麻将", LobbyName = "温州麻将", LobbyOrder = 21,
             LobbySubRules = new[] { new RuleLobbySubRule(WenzhouGameState.SubRule, "MIL 2024", Description) },
@@ -20,7 +24,20 @@ internal static class WenzhouRuleBootstrap {
                 { CreateRoomKeys.TouristLimit, false }, { CreateRoomKeys.AllowSpectator, true },
             },
             GameStateFactory = () => new WenzhouGameState(), OutboundChannel = "wenzhou",
+            OpeningHandHasDrawSlot = info => info?.wenzhou_info?.self_has_draw_slot == true,
+            HandJokerTiles = _ => WenzhouTableIndicators.DisplayedInfo is WenzhouInfo info
+                ? new[] { info.caishen } : System.Array.Empty<int>(),
+            PrepareHandDisplay = info => WenzhouTableIndicators.Refresh(info?.wenzhou_info),
+            RecordHandJokerTiles = round => round?.wenzhou is WenzhouInfo info
+                ? new[] { info.caishen } : System.Array.Empty<int>(),
             Tingpai = WenzhouGameState.Waiting, DescribeWaitingTile = WenzhouGameState.Describe,
+            LiveVisibleIndicators = () => WenzhouGameState.Active?.Info != null ? new[] { WenzhouGameState.Active.Info.indicator } : System.Array.Empty<int>(),
+            CollectLivePlayerVisibleTiles = (p, isSelf, add) => {
+                if (p.combination_masks == null) return false;
+                foreach (var mask in p.combination_masks)
+                    for (int i = 1; mask != null && i < mask.Length; i += 2) add(mask[i]);
+                return true;
+            },
             FanNameText = (rule, label) => WenzhouText.FanName(label),
             FanValueText = (rule, label) => WenzhouText.FanValue(label),
             SettlementTotal = q => new SettlementTotalDisplay {
@@ -28,15 +45,13 @@ internal static class WenzhouRuleBootstrap {
                 ScoreText = q.WinnerPointDelta.HasValue ? $"{q.WinnerPointDelta.Value:+#;-#;0}分" : "",
             },
             ScoreboardFanText = q => $"{q.HuScore}倍",
-            SettlementFootnote = q => "和牌底分1分，庄家按连庄倍数收付；杠分与财神另行结算。",
             ActionVoice = word => word == "hu_self" ? "hu" : null,
             RoundName = RoundTextDictionary.WindSeatRoundName,
-            // The dedicated legend owns dynamic joker/streak metadata in both live play and replay.
-            RoundSupplementText = info => "",
+            RoundIndicators = info => WenzhouTableIndicators.FieldState(info?.wenzhou_info),
             DefaultHepaiLimit = 0, HasFlowerReplacement = false,
             RonWinTileTravelsFromRiver = true, SupportsRobbedAddedKongSource = false,
             AdjustHepaiPresentation = AdjustPendingKongWinPresentation,
-            ReplacementFromTailEnd = true, RecordUsesInlineKongScores = true,
+ RecordUsesInlineKongScores = true,
             ReplayConcealedKongMask = (rule, tiles) => new[] { 2, tiles[0], 2, tiles[1], 2, tiles[2], 2, tiles[3] },
             RulebookKey = "wenzhou",
         });

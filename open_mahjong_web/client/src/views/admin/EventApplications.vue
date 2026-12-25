@@ -19,6 +19,12 @@
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="140" />
+      <el-table-column label="队徽" width="100">
+        <template #default="{ row }">
+          <img v-if="row.team_icon_url" class="review-icon" :src="row.team_icon_url" alt="队徽" />
+          <span v-else class="muted">无队徽</span>
+        </template>
+      </el-table-column>
       <el-table-column label="拟定时间" min-width="180">
         <template #default="{ row }">{{ formatPlannedRange(row) }}</template>
       </el-table-column>
@@ -54,6 +60,7 @@
 
     <div class="pager">
       <el-pagination
+        v-if="total > 0"
         background
         layout="total, prev, pager, next"
         :total="total"
@@ -117,6 +124,12 @@
       <el-button size="small" :loading="profileLoading" @click="loadProfileChanges">刷新</el-button>
     </div>
     <el-table :data="profileItems" v-loading="profileLoading" stripe>
+      <el-table-column label="拟用队徽" width="100">
+        <template #default="{ row }">
+          <img v-if="profileIconUrl(row)" class="review-icon" :src="profileIconUrl(row)" alt="拟用队徽" />
+          <span v-else class="muted">无队徽</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="request_id" label="ID" width="70" />
       <el-table-column :label="isBase ? '基地' : '赛事'" min-width="160">
         <template #default="{ row }">
@@ -159,16 +172,19 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useAdminListState } from '@/composables/useAdminListState'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import adminApi from '@/api/adminClient'
 import EventPreviewCard from '@/components/EventPreviewCard.vue'
 import ApplicationRemarkThread from '@/components/ApplicationRemarkThread.vue'
+import { useAdminNotificationsStore } from '@/stores/adminNotifications'
 import { parseVenueKind, venueAdminDetailPath } from '@/utils/eventMeta'
 
-const route = useRoute()
-const isBase = computed(() => parseVenueKind(route.meta.venueKind) === 'base')
+const props = defineProps({ kind: { type: String, default: 'event' } })
+const emit = defineEmits(['updated'])
+const notifications = useAdminNotificationsStore()
+const isBase = computed(() => parseVenueKind(props.kind) === 'base')
 const venueKind = computed(() => (isBase.value ? 'base' : 'event'))
 
 function detailPath(eventId, kind) {
@@ -178,8 +194,9 @@ function detailPath(eventId, kind) {
 const items = ref([])
 const loading = ref(false)
 const acting = ref(false)
-const statusFilter = ref('pending')
-const page = ref(1)
+const { saved, remember } = useAdminListState('applications')
+const statusFilter = ref(saved.status ?? 'pending')
+const page = ref(saved.page ?? 1)
 const pageSize = 20
 const total = ref(0)
 
@@ -200,7 +217,11 @@ const rejectTitle = computed(() => (isCurrentBase.value ? '打回基地申请' :
 
 const profileItems = ref([])
 const profileLoading = ref(false)
-const profileStatusFilter = ref('pending')
+const profileStatusFilter = ref(saved.profileStatus ?? 'pending')
+
+function rememberFilters() {
+  remember({ status: statusFilter.value, page: page.value, profileStatus: profileStatusFilter.value })
+}
 
 function statusLabel(s) {
   return ({ pending: '待审', approved: '已通过', rejected: '已打回', cancelled: '已取消' })[s] || s
@@ -251,6 +272,7 @@ function onStatusChange() {
 }
 
 async function load() {
+  rememberFilters()
   loading.value = true
   try {
     const res = await adminApi.get('/event-applications', {
@@ -263,6 +285,7 @@ async function load() {
     })
     items.value = res.data?.data?.items || []
     total.value = res.data?.data?.total || 0
+    notifications.refresh()
   } catch (e) {
     ElMessage.error(e.response?.data?.message || '加载失败')
   } finally {
@@ -293,10 +316,15 @@ function previewApplication(row) {
   previewVisible.value = true
 }
 
+function profileIconUrl(row) {
+  return row.proposed_team_icon_url ?? row.current_team_icon_url
+}
+
 function previewProfileChange(row) {
   previewEvent.value = {
     name: row.proposed_name,
     description: row.proposed_description,
+    team_icon_url: profileIconUrl(row),
     requester_username: row.requester_username,
   }
   previewStatusLabel.value = isBase.value ? '基地资料修改后预览' : '赛事资料修改后预览'
@@ -312,6 +340,7 @@ async function doApprove() {
     })
     ElMessage.success(isBase.value ? '已通过并创建基地' : '已通过并创建赛事')
     approveVisible.value = false
+    emit('updated')
     await load()
   } catch (e) {
     ElMessage.error(e.response?.data?.message || '操作失败')
@@ -341,6 +370,7 @@ async function doReject() {
 }
 
 async function loadProfileChanges() {
+  rememberFilters()
   profileLoading.value = true
   try {
     const res = await adminApi.get('/event-profile-changes', {
@@ -351,6 +381,7 @@ async function loadProfileChanges() {
       },
     })
     profileItems.value = res.data?.data?.items || []
+    notifications.refresh()
   } catch (e) {
     ElMessage.error(e.response?.data?.message || '加载资料修改失败')
   } finally {
@@ -368,6 +399,7 @@ async function approveProfile(row) {
     })
     await adminApi.post(`/event-profile-changes/${row.request_id}/approve`, { reason: value.trim() })
     ElMessage.success('已通过')
+    emit('updated')
     await loadProfileChanges()
   } catch (e) {
     if (e === 'cancel' || e === 'close') return
@@ -397,11 +429,7 @@ onMounted(() => {
   loadProfileChanges()
 })
 
-watch(() => route.meta.venueKind, () => {
-  page.value = 1
-  load()
-  loadProfileChanges()
-})
+defineExpose({ refreshProfileChanges: loadProfileChanges })
 </script>
 
 <style scoped>
@@ -424,6 +452,12 @@ watch(() => route.meta.venueKind, () => {
   justify-content: flex-end;
 }
 .muted { color: #999; }
+.review-icon {
+  display: block;
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
 .review-history {
   margin-bottom: 16px;
 }

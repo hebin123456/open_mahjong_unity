@@ -41,6 +41,8 @@ public static class RoundTextDictionary {
     public static string GetRoundName(string rule, int currentRound) {
         if (rule == "guobiao/sanma") return ThreePlayerWindSeatRoundName(currentRound);
         if (rule == "guobiao/standard") return WindSeatRoundName(currentRound);
+        if ((rule == "riichi/sanma" || rule == "riichi/kansai")) return RiichiRoundText.SanmaName(currentRound);
+        if (rule == "riichi/standard") return WindNumberRoundName(currentRound);
         var hook = RuleRegistry.Resolve(rule, rule)?.RoundName;
         return hook != null ? hook(currentRound) : $"第{currentRound}局";
     }
@@ -73,14 +75,21 @@ public static class RoundTextDictionary {
 
     public static string GetMatchTypeDisplay(string rule, string matchType) {
         if (string.IsNullOrEmpty(matchType)) return "";
+        if (matchType == "unlimited/4_rank") return "无固定时限";
         string normalized = matchType;
         if (normalized.EndsWith("_rank")) {
             normalized = normalized.Substring(0, normalized.Length - "_rank".Length);
         }
         int slash = normalized.IndexOf('/');
-        if (slash < 0 || !int.TryParse(normalized.Substring(0, slash), out int rounds)) {
+        if (slash < 0) return "";
+        string prefix = normalized.Substring(0, slash);
+        if (prefix.EndsWith("h") && int.TryParse(prefix.Substring(0, prefix.Length - 1), out int hands) && hands > 0) {
+            return $"{hands}局";
+        }
+        if (!int.TryParse(prefix, out int rounds)) {
             return "";
         }
+        if (rule == "kawuxing" && normalized.Substring(slash + 1) == "3") rule = "kawuxing/three_player";
         return GetMaxRoundText(rule, rounds);
     }
 }

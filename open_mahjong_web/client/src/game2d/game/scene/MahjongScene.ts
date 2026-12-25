@@ -12,7 +12,7 @@ import {
   pickTileCoverColor,
   type SceneAppearanceSettings,
 } from '../../lib/sceneAppearance'
-import { ensureTexturesLoaded, setTileThemes } from './textures'
+import { ensureHongqueTexturesLoaded, ensureTexturesLoaded, setTileThemes } from './textures'
 import {
   getGameFontFamily,
   setGameFontTheme,
@@ -33,12 +33,25 @@ import {
   normalizeAssistSettings,
   type AssistSettings,
 } from '../../lib/assistSettings'
+import { relativeSeat, absoluteSeat as seatAtDirection } from '../../lib/seatLayout.js'
 import { tr } from '../../../i18n'
 
 export type { WaitInfoData, AssistSettings }
 
 const AUTO_WIN_DELAY_MS = 1600
 const AUTO_DISCARD_DELAY_MS = 500
+
+// 按完整动作名匹配，让抢杠和的赢家报和。
+const CLAIM_CALLS = new Map<string, { label: string; voice: 'chi' | 'peng' | 'gang' | 'hu' }>([
+  ['chow', { label: '吃', voice: 'chi' }],
+  ['pung', { label: '碰', voice: 'peng' }],
+  ['melded_kong', { label: '杠', voice: 'gang' }],
+  ['added_kong', { label: '杠', voice: 'gang' }],
+  ['concealed_kong', { label: '杠', voice: 'gang' }],
+  ['discard_win', { label: '和', voice: 'hu' }],
+  ['rob_added_kong_win', { label: '和', voice: 'hu' }],
+  ['self_drawn_win', { label: '和', voice: 'hu' }],
+])
 
 type ViewerSyncContext = {
   category: string
@@ -50,8 +63,8 @@ type ViewerSyncContext = {
 type ScenePresentationMode = 'game' | 'replay'
 
 /** Direction conversion helper: absolute seat → viewer-relative. */
-function transDir(absoluteDir: number, selfDir: number): number {
-  return (absoluteDir + 4 - selfDir) % 4
+function transDir(absoluteDir: number, selfDir: number, playerCount = 4): number {
+  return relativeSeat(absoluteDir, selfDir, playerCount)
 }
 
 function backendMeldFromRel(actorSeat: number, targetSeat: number): number {
@@ -107,6 +120,8 @@ function readResultSourceSeat(
  * exposes methods the React page calls when backend messages arrive.
  */
 export class MahjongScene {
+  localizationRule = 'guobiao'
+  private ruleProfile = 'guobiao'
   // ── Pixi ──────────────────────────────────────────────────────────
   private app: Application | null = null
   private readonly backgroundLayer = new Container()
@@ -132,6 +147,7 @@ export class MahjongScene {
 
   // ── State ─────────────────────────────────────────────────────────
   private selfDir = 0
+  private playerCount = 4
   private names: [string, string, string, string] = ['', '', '', '']
   private ranks: [string, string, string, string] = ['', '', '', '']
   private scores: [number, number, number, number] = [0, 0, 0, 0]
@@ -146,6 +162,10 @@ export class MahjongScene {
   private currentStageCounter = 0
   // private lastEventUi64Value = 0
   private currentViewerActions: Array<Record<string, any>> = []
+  private riichiDeclarationPending = false
+  private baseForbiddenDiscards = new Set<number>()
+  private riichiCandidateTiles = new Set<number>()
+  private exchangeSelectionActive = false
   private currentPendingStatus = 'none'
   private inputEnabled = false
   private openingReplacementTile: Tile | null = null
@@ -236,6 +256,11 @@ export class MahjongScene {
     this.presentationMode = mode
   }
 
+  setRuleProfile(rule: string): void {
+    this.ruleProfile = rule || 'guobiao'
+    this.localizationRule = this.ruleProfile
+  }
+
   setReplayRecordVersion(version: number): void {
     this.replayRecordVersion = version
   }
@@ -258,7 +283,7 @@ export class MahjongScene {
    */
   setReplayDangerTiles(dangerBySeat: Map<number, Set<number>> | null): void {
     for (let localDir = 0; localDir < this.hands.length; localDir += 1) {
-      const absoluteSeat = (localDir + this.selfDir) % 4
+      const absoluteSeat = seatAtDirection(localDir, this.selfDir, this.playerCount)
       const danger = dangerBySeat?.get(absoluteSeat) ?? new Set<number>()
       const hand = this.hands[localDir]
       for (const tile of [...hand.rightList, ...(hand.drawnTile ? [hand.drawnTile] : [])]) {
@@ -362,6 +387,12 @@ export class MahjongScene {
     if (this.destroyed || generation !== this.mountGeneration || !hostElement.isConnected) {
       return false
     }
+    if (this.ruleProfile.startsWith('hongque')) {
+      await ensureHongqueTexturesLoaded()
+      if (this.destroyed || generation !== this.mountGeneration || !hostElement.isConnected) {
+        return false
+      }
+    }
 
     const { width: initialWidth, height: initialHeight } = this.getViewportSize()
     const app = new Application()
@@ -386,6 +417,9 @@ export class MahjongScene {
     hostElement.replaceChildren(this.app.canvas)
     this.layout()
     window.addEventListener('resize', this.handleResize)
+    window.addEventListener('orientationchange', this.handleResize)
+    window.visualViewport?.addEventListener('resize', this.handleResize)
+    window.screen.orientation?.addEventListener('change', this.handleResize)
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.scheduleResizeAndLayout())
       this.resizeObserver.observe(hostElement)
@@ -424,6 +458,9 @@ export class MahjongScene {
 
   destroy(): void {
     this.duplicateRemainingTiles.fill(undefined)
+    this.present.fill(false)
+    this.names.fill('')
+    this.scores.fill(0)
     this.destroyed = true
     this.mountGeneration += 1
     if (this.resizeFrame !== null) {
@@ -436,6 +473,9 @@ export class MahjongScene {
     this.clearScoreDifferenceTimeout()
     this.stopLatencyMeasurement()
     window.removeEventListener('resize', this.handleResize)
+    window.removeEventListener('orientationchange', this.handleResize)
+    window.visualViewport?.removeEventListener('resize', this.handleResize)
+    window.screen.orientation?.removeEventListener('change', this.handleResize)
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
     document.removeEventListener('contextmenu', this.handleRightClick)
@@ -709,10 +749,19 @@ export class MahjongScene {
   }
 
   private rememberViewer(viewer: Record<string, any>): void {
+    this.baseForbiddenDiscards = new Set(viewer.forbidden_discard_tiles ?? [])
+    this.riichiDeclarationPending = false
+    this.endExchangeSelection()
+    if (this.hands[0]) {
+      this.hands[0].forbiddenDiscards = new Set(this.baseForbiddenDiscards)
+      this.hands[0].drawnTileOnly = Boolean(viewer.drawn_tile_only)
+    }
     this.currentPendingStatus = typeof viewer.pending === 'string' ? viewer.pending : 'none'
     const incoming = Array.isArray(viewer.available_actions)
       ? viewer.available_actions as Array<Record<string, any>>
       : []
+    const riichi = incoming.find(action => action.kind === 'riichi_mode')
+    this.riichiCandidateTiles = new Set(riichi?.riichi_candidate_tiles ?? [])
     this.currentViewerActions = this.appearance.forcePassEnabled
       ? incoming
       : incoming.filter((action) => action.kind !== 'force_pass')
@@ -732,6 +781,7 @@ export class MahjongScene {
     // Clear before sending so a bubbling pointer event cannot submit a second
     // action (for example chow followed by the double-click pass shortcut).
     this.clearViewerDecision()
+    this.riichiDeclarationPending = false
     this.sendToServer('game.input', {
       ...payload,
       stage_counter: this.currentStageCounter,
@@ -744,6 +794,7 @@ export class MahjongScene {
   }
 
   private clearViewerDecision(): void {
+    this.endExchangeSelection()
     this.currentPendingStatus = 'none'
     this.currentViewerActions = []
     this.clearPendingChoicesTimeout()
@@ -780,11 +831,12 @@ export class MahjongScene {
   }
 
   private seatWindLabel(localDir: number): string {
-    return ['東', '南', '西', '北'][(localDir + this.selfDir) % 4] ?? ''
+    return ['東', '南', '西', '北'][seatAtDirection(localDir, this.selfDir, this.playerCount)] ?? ''
   }
 
   private applyCenterScores(): void {
     for (let i = 0; i < 4; i += 1) {
+      if (this.playerCount === 3 && i === 2) continue
       this.rivers[i]?.setPlayerInfo(this.ranks[i], this.names[i], !this.present[i], this.duplicateRemainingTiles[i])
       this.stateDisplay.setScore(
         this.names[i],
@@ -873,6 +925,11 @@ export class MahjongScene {
       use_drawn_tile: action.use_drawn_tile,
       ui64_value: action.ui64_value,
       server_action: action.server_action,
+      label: action.label,
+      candidate_id: action.candidate_id,
+      target_tile: action.target_tile,
+      chi_combo_index: action.chi_combo_index,
+      preview_tiles: action.preview_tiles,
     })
   }
 
@@ -1041,6 +1098,11 @@ export class MahjongScene {
       return
     }
 
+    if (this.hasAction('exchange_three')) {
+      this.beginExchangeSelection()
+      return
+    }
+
     const visibleActions = this.viewerActionsAfterMeldFilter()
     const nonDiscard = visibleActions.filter((action) => action.kind !== 'discard_tile')
     if (nonDiscard.length > 0) {
@@ -1060,11 +1122,44 @@ export class MahjongScene {
           kind: 'discard_tile',
           tile: tid,
           use_drawn_tile: useDrawn,
+          declare_riichi: this.riichiDeclarationPending,
         })
       }, this.assist.confirmDiscard)
     } else {
       this.hands[0].unwaitDiscard()
     }
+  }
+
+  get isExchangeSelectionActive(): boolean {
+    return this.exchangeSelectionActive
+  }
+
+  confirmExchangeSelection(): void {
+    if (!this.exchangeSelectionActive) return
+    const tiles = this.hands[0].getSelectedTileIds()
+    if (tiles.length !== 3) return
+    this.sendGameInput({ kind: 'exchange_three', tiles })
+  }
+
+  cancelExchangeSelection(): void {
+    if (!this.exchangeSelectionActive) return
+    this.hands[0].clearTileSelection()
+    this.beginExchangeSelection()
+  }
+
+  private endExchangeSelection(): void {
+    if (!this.exchangeSelectionActive) return
+    this.exchangeSelectionActive = false
+    this.hands[0]?.clearTileSelection()
+    this.sendToServer('game.selection', { kind: 'exchange_three', count: 0, active: false })
+  }
+
+  private beginExchangeSelection(): void {
+    this.exchangeSelectionActive = true
+    const action = this.findAvailableAction(['exchange_three'])
+    this.hands[0].beginTileSelection(3, true, tiles => {
+      this.sendToServer('game.selection', { kind: 'exchange_three', server_action: action?.server_action, count: tiles.length, active: true })
+    })
   }
 
   private syncViewerControls(
@@ -1291,6 +1386,7 @@ export class MahjongScene {
       for (const tile of hand.rightList) {
         tile.setCoverColor(coverColor)
       }
+      if (this.presentationMode === 'replay') for (const tile of hand.publicKongTiles) tile.setCoverColor(coverColor)
       hand.drawnTile?.setCoverColor(coverColor)
     }
   }
@@ -1442,14 +1538,13 @@ export class MahjongScene {
       this.createRiver(2, c),
       this.createRiver(3, c),
     ]
-    this.riverMatchHighlight.bind(this.rivers)
-
     this.hands = [
       this.createHand(0, c, this.rivers[0], this.waitDisplay),
       this.createHand(1, c, this.rivers[1], null),
       this.createHand(2, c, this.rivers[2], null),
       this.createHand(3, c, this.rivers[3], null),
     ]
+    this.riverMatchHighlight.bind(this.rivers, this.hands)
 
     this.stateDisplay = new Display(c)
     this.stateDisplay.setPanelClickHandler(this.showScoreDifferences)
@@ -1538,6 +1633,7 @@ export class MahjongScene {
     const revealAllHands = Boolean(snapshot.reveal_all_hands)
     this.openingReplacementTile = null
     this.selfDir = viewer.seat_index
+    this.playerCount = seats.length === 3 ? 3 : 4
     this.currentStageCounter = state.stage_counter
     this.rememberViewer(viewer as Record<string, any>)
     this.deferredPending = null
@@ -1571,13 +1667,13 @@ export class MahjongScene {
       this.createRiver(2, c),
       this.createRiver(3, c),
     ]
-    this.riverMatchHighlight.bind(this.rivers)
     this.hands = [
       this.createHand(0, c, this.rivers[0], this.waitDisplay),
       this.createHand(1, c, this.rivers[1], null),
       this.createHand(2, c, this.rivers[2], null),
       this.createHand(3, c, this.rivers[3], null),
     ]
+    this.riverMatchHighlight.bind(this.rivers, this.hands)
 
     this.updateDirectionLabels()
     this.countdown.stop()
@@ -1597,10 +1693,14 @@ export class MahjongScene {
     }
 
     // Populate seats
+    for (const hand of this.hands) hand.setJokerTiles(snapshot.hand_joker_tiles ?? [])
     this.duplicateRemainingTiles.fill(undefined)
+    this.present.fill(false)
+    this.names.fill('')
+    this.scores.fill(0)
     const localSeats: (SeatSnapshot | null)[] = [null, null, null, null]
     for (const seat of seats) {
-      const localDir = transDir(seat.seat_index, this.selfDir)
+      const localDir = transDir(seat.seat_index, this.selfDir, this.playerCount)
       localSeats[localDir] = seat
     }
 
@@ -1608,7 +1708,12 @@ export class MahjongScene {
       const seat = localSeats[localDir]
       if (!seat) continue
 
-      this.names[localDir] = displayPlayerName(seat.username)
+      const tableTags = Array.isArray(seat.table_tags) ? seat.table_tags.filter(Boolean) : []
+      this.names[localDir] = [displayPlayerName(seat.username), ...tableTags].join(' · ')
+      if (seat.dingque_suit != null) {
+        const suit = ['','万','筒','条'][seat.dingque_suit] || '未知'
+        this.names[localDir] += ` · 缺${suit}`
+      }
       this.duplicateRemainingTiles[localDir] = seat.duplicate_remaining_tile_count
       this.ranks[localDir] = seat.rank || '—'
       this.scores[localDir] = seat.score
@@ -1628,6 +1733,8 @@ export class MahjongScene {
         const riverTile = this.rivers[localDir].tileList[discardIndex]
         riverTile?.setPersistentTint(FROM_DRAWN_TINT)
       })
+
+      seat.discard_blue_flags?.forEach((blue,index)=>{if(blue)this.rivers[localDir].tileList[index]?.setPersistentTint(0x71a9ff)})
 
       // Melds — use backend snapshot fields directly.
       for (const meld of seat.melds) {
@@ -1653,11 +1760,16 @@ export class MahjongScene {
       }
 
       // Hand tiles
-      if (localDir === 0 || (revealAllHands && Array.isArray(seat.hand_tiles))) {
+      if (localDir === 0 || ((revealAllHands || (this.presentationMode === 'replay' && seat.hand_revealed)) && Array.isArray(seat.hand_tiles))) {
+        let reserved = seat.reserved_hand_tile
         for (const tid of seat.hand_tiles ?? []) {
           const tile = Tile.newInvisible(tid)
           tile.updateTid(tid)
           tile.show()
+          if (reserved === tid) {
+            tile.setConcealedFaceDown(true)
+            reserved = undefined
+          }
           this.hands[localDir].addRightList(tile)
         }
         if (seat.drawn_tile != null && seat.drawn_tile !== undefined) {
@@ -1679,6 +1791,7 @@ export class MahjongScene {
         }
       }
       const nosort = state.last_event_kind === 'predraw'
+      if (this.presentationMode === 'replay') this.hands[localDir].setPublicKongTiles(seat.public_kong_tiles ?? [])
       if (this.presentationMode === 'replay') {
         this.hands[localDir].updateDisplay(false, true, false, true, !nosort)
       } else {
@@ -1691,14 +1804,15 @@ export class MahjongScene {
     const waitingDiscarderSeat = readWaitingDiscarderSeat(snapshot)
     if (waitingDiscarderSeat !== null) {
       this.lastDiscarderSeat = waitingDiscarderSeat
-      this.rivers[transDir(waitingDiscarderSeat, this.selfDir)].setWaitingState(true, false)
+      this.rivers[transDir(waitingDiscarderSeat, this.selfDir, this.playerCount)].setWaitingState(true, false)
     }
 
     // Display
     this.stateDisplay.setRound(this.round, this.appearance.roundLabelFormat, this.roundLabelFormatter?.(this.round))
+    this.stateDisplay.setDoraIndicators(state.dora_indicators ?? [])
     this.applyCenterScores()
     this.stateDisplay.setRemaining(this.remainingTiles)
-    this.stateDisplay.setCurrent(transDir(this.currentDir, this.selfDir))
+    this.stateDisplay.setCurrent(transDir(this.currentDir, this.selfDir, this.playerCount))
     this.tempDisplay.clear()
     this.tempDisplay.visible = false
     if (state.ended && Array.isArray(state.final_scores)) {
@@ -1730,7 +1844,7 @@ export class MahjongScene {
     if (!this.mounted) return
     this.roundEnded = false
     this.countdown.stop()
-    const winnerDir = transDir(Number(winnerSeat) || 0, this.selfDir)
+    const winnerDir = transDir(Number(winnerSeat) || 0, this.selfDir, this.playerCount)
     const hand = this.hands[winnerDir]
     if (!hand) return
     if (!isSelfDraw && hand.drawnTile) {
@@ -1778,7 +1892,7 @@ export class MahjongScene {
     this.rememberViewer(viewer)
 
     const actorSeat: number = event.actor_seat ?? 0
-    const actorDir = transDir(actorSeat, this.selfDir)
+    const actorDir = transDir(actorSeat, this.selfDir, this.playerCount)
     const tile: number | undefined = event.tile
     const claimDiscarderSeat = typeof event.discarder_seat === 'number'
       && event.discarder_seat >= 0
@@ -1801,6 +1915,9 @@ export class MahjongScene {
       switch (kind) {
         case 'start': {
           this.duplicateRemainingTiles.fill(undefined)
+    this.present.fill(false)
+    this.names.fill('')
+    this.scores.fill(0)
           // New round: clear all tiles and reposition based on the new seat wind
           this.roundEnded = false
           this.openingReplacementTile = null
@@ -1837,16 +1954,17 @@ export class MahjongScene {
             this.createRiver(2, c),
             this.createRiver(3, c),
           ]
-          this.riverMatchHighlight.bind(this.rivers)
           this.hands = [
             this.createHand(0, c, this.rivers[0], this.waitDisplay),
             this.createHand(1, c, this.rivers[1], null),
             this.createHand(2, c, this.rivers[2], null),
             this.createHand(3, c, this.rivers[3], null),
           ]
+          this.riverMatchHighlight.bind(this.rivers, this.hands)
 
           // Viewer seat_index already reflects the new seat after shuffle/rotation
-          this.selfDir = viewer.seat_index as number ?? this.selfDir
+          this.selfDir = viewer.seat_index
+    this.playerCount = seats.length === 3 ? 3 : 4 as number ?? this.selfDir
           this.updateDirectionLabels()
 
           // Reset scores (names will be repopulated in Phase B from seat_status)
@@ -1920,10 +2038,14 @@ export class MahjongScene {
         }
         case 'chow': {
           this.lastDiscarderSeat = claimDiscarderSeat
-          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir)
+          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir, this.playerCount)
           const centralTile = tile ?? 0
           const chowMode = event.ui64_value ?? 0
-          this.hands[actorDir].chowFromRiver(this.rivers[discarderRelDir], centralTile, chowMode)
+          if (event.physical_mask?.length) {
+            this.hands[actorDir].physicalMeldFromRiver(this.rivers[discarderRelDir], event.physical_mask)
+          } else {
+            this.hands[actorDir].chowFromRiver(this.rivers[discarderRelDir], centralTile, chowMode)
+          }
           if (this.presentationMode === 'replay' && !event.silent) {
             this.showReplayClaimLabel(actorDir, tr('吃'), true)
           }
@@ -1932,10 +2054,14 @@ export class MahjongScene {
         }
         case 'pung': {
           this.lastDiscarderSeat = claimDiscarderSeat
-          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir)
+          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir, this.playerCount)
           const meldFromRel = backendMeldFromRel(actorSeat, claimDiscarderSeat)
           const t = tile ?? 0
-          this.hands[actorDir].pungFromRiver(this.rivers[discarderRelDir], meldFromRel, t)
+          if (event.physical_mask?.length) {
+            this.hands[actorDir].physicalMeldFromRiver(this.rivers[discarderRelDir], event.physical_mask)
+          } else {
+            this.hands[actorDir].pungFromRiver(this.rivers[discarderRelDir], meldFromRel, t)
+          }
           if (this.presentationMode === 'replay' && !event.silent) {
             this.showReplayClaimLabel(actorDir, tr('碰'), true)
           }
@@ -1944,14 +2070,29 @@ export class MahjongScene {
         }
         case 'melded_kong': {
           this.lastDiscarderSeat = claimDiscarderSeat
-          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir)
+          const discarderRelDir = transDir(claimDiscarderSeat, this.selfDir, this.playerCount)
           const t = tile ?? 0
           const meldFromRel = backendMeldFromRel(actorSeat, claimDiscarderSeat)
-          this.hands[actorDir].meldedKongFromRiver(this.rivers[discarderRelDir], meldFromRel, t)
+          if (event.physical_mask?.length) {
+            this.hands[actorDir].physicalMeldFromRiver(this.rivers[discarderRelDir], event.physical_mask)
+          } else {
+            this.hands[actorDir].meldedKongFromRiver(this.rivers[discarderRelDir], meldFromRel, t)
+          }
           if (this.presentationMode === 'replay' && !event.silent) {
             this.showReplayClaimLabel(actorDir, tr('杠'), true)
           }
           if (!event.silent) this.playCallSound('gang', actorDir)
+          break
+        }
+        case 'physical_meld': {
+          const discarderSeat = Number(event.discarder_seat)
+          const mask = Array.isArray(event.physical_mask) ? event.physical_mask as number[] : []
+          if (discarderSeat >= 0 && discarderSeat < this.playerCount && mask.length >= 6) {
+            const discarderRelDir = transDir(discarderSeat, this.selfDir, this.playerCount)
+            this.lastDiscarderSeat = discarderSeat
+            this.hands[actorDir].physicalMeldFromRiver(this.rivers[discarderRelDir], mask)
+          }
+          if (!event.silent) this.playCallSound(event.action_label === '吃' ? 'chi' : 'peng', actorDir)
           break
         }
         case 'rob_kong_tile': {
@@ -1976,9 +2117,9 @@ export class MahjongScene {
           const t = tile ?? 0
           const useDrawn = event.use_drawn_tile ?? false
           if (actorDir === 0) {
-            this.hands[0].cKongFromHand(t, useDrawn, event.concealed_face_down)
+            this.hands[0].cKongFromHand(t, useDrawn, event.concealed_face_down, event.physical_tiles)
           } else {
-            this.hands[actorDir].cKongFromHand(t, useDrawn, event.concealed_face_down)
+            this.hands[actorDir].cKongFromHand(t, useDrawn, event.concealed_face_down, event.physical_tiles)
           }
           if (this.presentationMode === 'replay' && !event.silent) {
             this.showReplayClaimLabel(actorDir, tr('杠'), true)
@@ -2045,32 +2186,24 @@ export class MahjongScene {
 
     // ── Phase A-alt: TempLabel for CLAIM events ────────────────────
     if (category === 'claim') {
-      const labelMap: Record<string, string> = {
-        chow: '吃', pung: '碰', melded_kong: '杠', added_kong: '杠',
-        concealed_kong: '杠', discard_win: '和', rob_added_kong_win: '和',
-        self_drawn_win: '和',
-      }
-      const text = tr(labelMap[kind])
+      const call = CLAIM_CALLS.get(kind)
+      const text = event.action_label ?? (call && tr(call.label))
       if (text) {
         if (this.presentationMode === 'replay') {
           this.showReplayClaimLabel(actorDir, text, true)
         } else {
           new TempLabel(this.center, actorDir, text, 1000)
         }
-        if (!event.silent) {
-          if (kind === 'chow') this.playCallSound('chi', actorDir, false)
-          else if (kind === 'pung') this.playCallSound('peng', actorDir, false)
-          else if (kind.includes('kong')) this.playCallSound('gang', actorDir, false)
-          else if (kind.includes('win')) this.playCallSound('hu', actorDir, false)
-        }
+        if (call && !event.silent) this.playCallSound(call.voice, actorDir, false)
       }
     }
 
     // ── Phase B: UI update (BOTH categories) ───────────────────────
     // Seat status
     for (const ss of seatStatus) {
-      const dir = transDir(ss.seat_index as number, this.selfDir)
-      this.names[dir] = displayPlayerName(ss.username)
+      const dir = transDir(ss.seat_index as number, this.selfDir, this.playerCount)
+      const tableTags = Array.isArray(ss.table_tags) ? ss.table_tags.filter(Boolean) : []
+      this.names[dir] = [displayPlayerName(ss.username), ...tableTags].join(' · ')
       this.duplicateRemainingTiles[dir] = ss.duplicate_remaining_tile_count as number | undefined
       if (typeof ss.rank === 'string') this.ranks[dir] = ss.rank || '—'
       this.scores[dir] = ss.score as number ?? 0
@@ -2101,7 +2234,7 @@ export class MahjongScene {
     const currentPlayer = readCurrentPlayer(state)
     if (currentPlayer !== null) {
       this.currentDir = currentPlayer
-      this.stateDisplay.setCurrent(transDir(this.currentDir, this.selfDir))
+      this.stateDisplay.setCurrent(transDir(this.currentDir, this.selfDir, this.playerCount))
     }
     // Round & remaining
     const rc: number = state.round_counter ?? -1
@@ -2110,6 +2243,7 @@ export class MahjongScene {
       this.stateDisplay.setRound(this.round, this.appearance.roundLabelFormat, this.roundLabelFormatter?.(this.round))
     }
     this.stateDisplay.setRemaining(state.remaining_tile_count ?? this.remainingTiles)
+    if (Array.isArray(state.dora_indicators)) this.stateDisplay.setDoraIndicators(state.dora_indicators)
     this.applyTileCoverPalette()
     // Meld choices
     if (category === 'transition') {
@@ -2138,16 +2272,16 @@ export class MahjongScene {
       this.tempDisplay.clear()
       const win = event.win as Record<string, any>
       const selfDrawn = kind === 'self_drawn_win'
-      const winnerName = this.names[transDir(event.actor_seat ?? 0, this.selfDir)] ?? ''
+      const winnerName = this.names[transDir(event.actor_seat ?? 0, this.selfDir, this.playerCount)] ?? ''
       const shooterSeat = readResultSourceSeat(kind, state, this.lastDiscarderSeat)
-      const shooterName = selfDrawn ? '' : (this.names[transDir(shooterSeat, this.selfDir)] ?? '')
+      const shooterName = selfDrawn ? '' : (this.names[transDir(shooterSeat, this.selfDir, this.playerCount)] ?? '')
       const fan: number = win.win_fan ?? 0
       const fans: string[] = win.win_fans ?? []
       const bp: number = win.win_base_point ?? 0
       // In self-drawn: each loser pays bp; in discard win: shooter pays bp*3
       const eachLoss = selfDrawn ? bp : 0
       const shooterLoss = selfDrawn ? 0 : bp * 3
-      this.tempDisplay.handleWin(selfDrawn, winnerName, shooterName, eachLoss, shooterLoss, fan, fans)
+      this.tempDisplay.handleWin(selfDrawn, winnerName, shooterName, eachLoss, shooterLoss, fan, fans, this.localizationRule)
       this.tempDisplay.visible = true
       if (shouldPlayResultGong(fans, fan)) {
         setTimeout(() => this.playSound('01-start'), 50)
@@ -2168,7 +2302,7 @@ export class MahjongScene {
 
   handlePlayerLeft(seat: number): void {
     if (this.presentationMode === 'replay' && this.replayRecordVersion < 6) return
-    const dir = transDir(seat, this.selfDir)
+    const dir = transDir(seat, this.selfDir, this.playerCount)
     this.present[dir] = false
     this.stateDisplay.setPresent(dir, false)
     this.rivers[dir]?.setPlayerName(this.names[dir], true)
@@ -2176,7 +2310,7 @@ export class MahjongScene {
 
   handlePlayerResumed(seat: number): void {
     if (this.presentationMode === 'replay' && this.replayRecordVersion < 6) return
-    const dir = transDir(seat, this.selfDir)
+    const dir = transDir(seat, this.selfDir, this.playerCount)
     this.present[dir] = true
     this.stateDisplay.setPresent(dir, true)
     this.rivers[dir]?.setPlayerName(this.names[dir], false)
@@ -2194,21 +2328,13 @@ export class MahjongScene {
 
     const kind = typeof event.kind === 'string' ? event.kind : ''
     const actorSeat = typeof event.actor_seat === 'number' ? event.actor_seat : 0
-    const actorDir = transDir(actorSeat, this.selfDir)
+    const actorDir = transDir(actorSeat, this.selfDir, this.playerCount)
 
     if (category === 'claim') {
-      const labelMap: Record<string, string> = {
-        chow: '吃', pung: '碰', melded_kong: '杠', added_kong: '杠',
-        concealed_kong: '杠', discard_win: '和', rob_added_kong_win: '和',
-        self_drawn_win: '和',
-      }
-      const text = tr(labelMap[kind])
-      if (text) {
-        this.showReplayClaimLabel(actorDir, text, true)
-        if (kind === 'chow') this.playCallSound('chi', actorDir, false)
-        else if (kind === 'pung') this.playCallSound('peng', actorDir, false)
-        else if (kind.includes('kong')) this.playCallSound('gang', actorDir, false)
-        else if (kind.includes('win')) this.playCallSound('hu', actorDir, false)
+      const call = CLAIM_CALLS.get(kind)
+      if (call) {
+        this.showReplayClaimLabel(actorDir, tr(call.label), true)
+        if (!event.silent) this.playCallSound(call.voice, actorDir, false)
       }
       return
     }
@@ -2262,7 +2388,11 @@ export class MahjongScene {
 
     this.deferredPending = null
     this.duplicateRemainingTiles.fill(undefined)
+    this.present.fill(false)
+    this.names.fill('')
+    this.scores.fill(0)
     for (let i = 0; i < 4; i += 1) {
+      if (this.playerCount === 3 && i === 2) continue
       this.rivers[i]?.setPlayerInfo(this.ranks[i], this.names[i], !this.present[i])
     }
     this.currentViewerActions = []
@@ -2389,7 +2519,7 @@ export class MahjongScene {
   private showFinalScores(scoresBySeat: number[]): void {
     this.tempDisplay.clear()
     for (let seat = 0; seat < 4; seat += 1) {
-      const dir = transDir(seat, this.selfDir)
+      const dir = transDir(seat, this.selfDir, this.playerCount)
       this.tempDisplay.setScore(
         this.names[dir] ?? '',
         scoresBySeat[seat] ?? this.scores[dir] ?? 0,
@@ -2409,7 +2539,7 @@ export class MahjongScene {
   ): void {
     const kind = event.kind ?? ''
     const actorSeat = typeof event.actor_seat === 'number' ? event.actor_seat : 0
-    const actorDir = transDir(actorSeat, this.selfDir)
+    const actorDir = transDir(actorSeat, this.selfDir, this.playerCount)
     const tile = typeof event.tile === 'number' ? event.tile : null
 
     if (
@@ -2437,13 +2567,13 @@ export class MahjongScene {
     const selfDrawn = kind === 'self_drawn_win'
     const winnerName = this.names[actorDir] ?? displayPlayerName(null)
     const shooterIdx = sourceActorSeat ?? this.lastDiscarderSeat
-    const shooterName = this.names[transDir(shooterIdx, this.selfDir)] ?? displayPlayerName(null)
+    const shooterName = this.names[transDir(shooterIdx, this.selfDir, this.playerCount)] ?? displayPlayerName(null)
     const fan: number = win.win_fan ?? 0
     const fans: string[] = win.win_fans ?? []
     const bp: number = win.win_base_point ?? 0
     const eachLoss = selfDrawn ? bp : 0
     const shooterLoss = selfDrawn ? 0 : bp * 3
-    this.tempDisplay.handleWin(selfDrawn, winnerName, shooterName, eachLoss, shooterLoss, fan, fans)
+    this.tempDisplay.handleWin(selfDrawn, winnerName, shooterName, eachLoss, shooterLoss, fan, fans, this.localizationRule)
     this.tempDisplay.visible = true
   }
 
@@ -2466,6 +2596,8 @@ export class MahjongScene {
       (action) => {
         if (action.kind === 'pass') {
           this.requestPassAction()
+        } else if (action.kind === 'riichi_mode') {
+          this.setRiichiDeclarationMode(!this.riichiDeclarationPending)
         } else {
           this.sendViewerAction(action)
         }
@@ -2476,6 +2608,25 @@ export class MahjongScene {
       () => { this.meldChoicesPanel = null },
     )
     this.playSound('08-inquire')
+  }
+
+  private setRiichiDeclarationMode(enabled: boolean): void {
+    this.riichiDeclarationPending = enabled
+    this.hands[0].forbiddenDiscards = new Set(this.baseForbiddenDiscards)
+    if (enabled) {
+      const handTiles = [...this.hands[0].rightList, ...(this.hands[0].drawnTile ? [this.hands[0].drawnTile] : [])]
+      for (const tile of handTiles) {
+        if (!this.riichiCandidateTiles.has(tile.tid)) this.hands[0].forbiddenDiscards.add(tile.tid)
+      }
+    }
+    if (this.hasAction('discard_tile')) {
+      this.hands[0].waitDiscard((tid, useDrawn) => {
+        this.countdown.stop()
+        this.clearMeldChoices()
+        this.sendGameInput({ kind: 'discard_tile', tile: tid, use_drawn_tile: useDrawn,
+          declare_riichi: this.riichiDeclarationPending })
+      }, this.assist.confirmDiscard)
+    }
   }
 
   /** Hide the meld buttons disabled in the expanded assist panel. Pass and win actions remain available. */

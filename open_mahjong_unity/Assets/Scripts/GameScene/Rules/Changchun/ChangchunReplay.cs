@@ -4,12 +4,30 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 
 public partial class GameRecordManager {
+    internal RuleReplayModule CreateChangchunReplayModule() => new RuleReplayModule {
+        Reset = ResetChangchunRecordState,
+        Clear = ResetChangchunRecordState,
+        ApplyBeforeMutation = ApplyChangchunRecordAction,
+        NextPlayer = ResolveChangchunRecordNextPlayer,
+        ConsumeWallTile = ConsumeChangchunRecordWall,
+        RemainingTiles = ChangchunRecordRemaining,
+        ForecastDrawCount = () => recordCcTailRemaining
+            ?? (currentTilesList.Count >= 16 ? Math.Max(0, currentTilesList.Count - 19) + 4 : 0),
+        StateActions = { "cc" },
+        AnnounceBeforeAction = (tick, position, voice) => PlayChangchunRecordAnnouncement(tick),
+        AfterVisibleMutation = RefreshChangchunRecordEvent,
+        RefreshAfterSeek = () => { RefreshChangchunRecordBadge(); RefreshChangchunRecordReveals(); },
+        IsRobKongWin = _ => recordCcWinSource == "robbing_kong",
+        GetVisibleIndicators = GetChangchunRecordVisibleIndicators,
+    };
+
     private int recordCcBaoSlot=-1,recordCcBaoTile,recordCcBaoRevision;
     private readonly Dictionary<int,int> recordCcSeen=new Dictionary<int,int>();
     private readonly Dictionary<int,int> recordCcTailTiles=new Dictionary<int,int>();
     private bool recordCcNoBao,recordCcRevealed;
     private string recordCcWinSource;
-    private bool IsChangchunRecordRobWin=>IsChangchunRecord() && recordCcWinSource=="robbing_kong";
+    private bool IsChangchunRecordWinWithoutRiver => IsChangchunRecord()
+        && (recordCcWinSource == "robbing_kong" || recordCcWinSource == "bao_indicator");
     private int? recordCcTailRemaining;
     private Dictionary<int,int[]> recordCcHands;
     private bool IsChangchunRecord()=>RecordRuleManifest?.RuleId=="changchun";
@@ -92,7 +110,11 @@ public partial class GameRecordManager {
             if(recordCcHands!=null) foreach(var item in recordCcHands) {var rp=CcPlayer(item.Key);if(rp!=null) rp.tileList=new List<int>(item.Value);}
         } else if(kind=="settlement") {
             recordCcWinSource=(string)e["source"];
-            if(recordCcWinSource=="bao_indicator") {var winner=CcPlayer((int)e["winner"]);winner.tileList.Add((int)e["tile"]);winner.showHandDrawSlotActive=true;}
+            // 冲宝发生在摸牌前。指示牌一直在宝牌位，和牌面板单独引用它。
+            if (recordCcWinSource == "bao_indicator") {
+                lastWinnableTileId = (int?)e["tile"] ?? recordCcBaoTile;
+                CcPlayer((int)e["winner"]).showHandDrawSlotActive = false;
+            }
         }
         return true;
     }
@@ -107,7 +129,11 @@ public partial class GameRecordManager {
     private bool ConsumeChangchunRecordWall(string action) {
         if(!IsChangchunRecord() || (action!="d" && action!="gd") || currentTilesList.Count==0) return false;
         if(action=="d" && !recordCcTailRemaining.HasValue && currentTilesList.Count/2<=9) recordCcTailRemaining=4;
-        int pos=action=="d" ? 0 : currentTilesList.Count-(currentTilesList.Count%2==0?2:1);
+        int end = currentOriginalIndices.Count - 1;
+        int last = currentOriginalIndices[end];
+        bool fullStack = end > 0 && (originalTilesList.Count - 1 - last) % 2 == 0
+            && currentOriginalIndices[end - 1] == last - 1;
+        int pos = action == "d" ? 0 : fullStack ? end - 1 : end;
         int original=currentOriginalIndices[pos];currentTilesList.RemoveAt(pos);currentOriginalIndices.RemoveAt(pos);
         if(action=="d") {consumedFromFront++;if(recordCcTailRemaining.HasValue) recordCcTailRemaining--;}
         else consumedBackIndices.Add(original);
@@ -117,10 +143,10 @@ public partial class GameRecordManager {
     private void RefreshChangchunRecordBadge() {
         if(!IsChangchunRecord()) return;
         bool visible=recordCcRevealed || recordCcSeen.TryGetValue(selectedPlayerIndex,out int revision) && revision==recordCcBaoRevision;
-        string text=recordCcNoBao ? "无宝" : visible && recordCcBaoTile>0 ? "宝："+ChangchunRuleBootstrap.TileName(recordCcBaoTile) : "宝牌未可见";
-        bool finalFour=recordCcTailRemaining.HasValue;
-        if(finalFour) text+="\n末四张";
-        GameCanvas.Instance?.SetSelfStatusIndicator(GameCanvas.StatusSlotShunhe,true,$"<size={(finalFour ? 16 : 24)}>{text}</size>");
+        var publicIndicator = recordCcRevealed && recordCcWinSource == "bao_indicator"
+            ? ChangchunRuleBootstrap.PublicWinningIndicator(recordCcBaoTile) : null;
+        RoundPanel.Instance?.RefreshIndicators(ChangchunRuleBootstrap.RuleId, publicIndicator);
+        GameCanvas.Instance?.SetSelfBaoIndicator(visible && publicIndicator == null, recordCcBaoTile, recordCcNoBao, recordCcTailRemaining.HasValue);
         int self=recordPlayer_to_info.TryGetValue("self",out var player) ? player.playerIndex : -1;
         ChangchunTailTiles.Render(recordCcTailTiles.ToDictionary(t=>t.Key,t=>recordCcRevealed || t.Key==self ? t.Value : 0),indexToPosition,recordCcRevealed);
     }
@@ -140,11 +166,14 @@ public partial class GameRecordManager {
         if(!IsChangchunRecord() || tick==null) return;
         if(tick.Count>=5 && tick[0]=="state" && tick[1]=="ready" && tick[4]=="T") {
             int index=int.Parse(tick[2]);var player=CcPlayer(index);
-            SoundManager.Instance?.PlayActionSound(indexToPosition[index],"riichi",player.voice_used);
+            GameCanvas.AnnounceReady(indexToPosition[index], "changchun", player.voice_used);
         } else if(tick.Count>=2 && tick[0]=="cc") {
             var e=JObject.Parse(tick[1]);string kind=(string)e["kind"];
             if(kind=="special" || kind=="added_commit") {
-                int index=(int)e["player"];SoundManager.Instance?.PlayActionSound(indexToPosition[index],"gang",CcPlayer(index).voice_used);
+                int index=(int)e["player"];
+                string seat=indexToPosition[index];
+                SoundManager.Instance?.PlayActionSound(seat,"gang",CcPlayer(index).voice_used);
+                GameCanvas.Instance?.ShowActionDisplay(seat,kind=="special"?"cc_special":"cc_added","changchun");
             }
         }
     }

@@ -7,6 +7,7 @@ using System.Linq;
 /// 只计算普通点和/自摸及起和门槛；实战行动资格仍由服务端裁定。
 /// </summary>
 internal static class GuangdongBaseHints {
+    internal static readonly object Sync = new object();
     private static readonly int[] Tiles = Enumerable.Range(1, 3)
         .SelectMany(s => Enumerable.Range(1, 9).Select(r => s * 10 + r))
         .Concat(Enumerable.Range(41, 7)).ToArray();
@@ -27,7 +28,7 @@ internal static class GuangdongBaseHints {
     private static string Key(IEnumerable<int> hand, IEnumerable<string> melds) =>
         string.Join(",", (hand ?? Array.Empty<int>()).OrderBy(t => t)) + "|"
         + string.Join(",", (melds ?? Array.Empty<string>()).OrderBy(t => t, StringComparer.Ordinal));
-    internal static void Clear() { waitCache.Clear(); fanCache.Clear(); }
+    internal static void Clear() { lock(Sync){waitCache.Clear(); fanCache.Clear();} }
 
     private static bool Prepare(List<int> hand, List<string> melds, int nominal, out Hand result) {
         result = null;
@@ -65,7 +66,6 @@ internal static class GuangdongBaseHints {
         private readonly int budget, mask;
         private readonly Dictionary<int, int> resources = new Dictionary<int, int>();
         private readonly Dictionary<int, List<Pattern>> patterns = new Dictionary<int, List<Pattern>>();
-        private struct Step { internal int pair, pung, sequence, cost; }
         internal sealed class Pattern {
             internal int[] logical;
             internal ulong triplets;
@@ -73,30 +73,29 @@ internal static class GuangdongBaseHints {
             internal bool sequence;
         }
         internal GroupEngine(int[] natural, int start, int length, int ghostCount) {
-            offset = start; counts = natural.Skip(start).Take(length).ToArray();
+            offset = start;
+            counts = new int[length];
+            Array.Copy(natural, start, counts, 0, length);
             sequences = length == 9; budget = ghostCount; mask = (1 << (budget + 1)) - 1;
         }
-        private IEnumerable<Step> Steps(int rank, int prev1, int prev2, int pairLeft) {
+        private int Resources(int rank, int prev1, int prev2, int pairLeft) {
+            if (rank == counts.Length) return prev1 == 0 && prev2 == 0 && pairLeft == 0 ? 1 : 0;
+            int key = (rank << 9) | (prev1 << 5) | (prev2 << 1) | pairLeft;
+            if (resources.TryGetValue(key, out int value)) return value;
             int minimum = counts[rank], pending = prev1 + prev2, maximum = Math.Min(minimum + budget, 4);
+            bool canSeq = sequences && rank < counts.Length - 2;
             for (int pair = 0; pair <= pairLeft; pair++) {
                 int room = maximum - pending - 2 * pair;
                 for (int pung = 0; pung <= room / 3 && room >= 0; pung++) {
                     int basis = pending + 2 * pair + 3 * pung;
-                    int maxSequence = sequences && rank < counts.Length - 2 ? maximum - basis : 0;
+                    int maxSequence = canSeq ? maximum - basis : 0;
                     for (int sequence = 0; sequence <= maxSequence; sequence++) {
                         int cost = basis + sequence - minimum;
                         if (cost >= 0 && cost <= budget)
-                            yield return new Step { pair = pair, pung = pung, sequence = sequence, cost = cost };
+                            value |= Resources(rank + 1, sequence, prev1, pairLeft - pair) << cost;
                     }
                 }
             }
-        }
-        private int Resources(int rank, int prev1, int prev2, int pairLeft) {
-            if (rank == counts.Length) return prev1 == 0 && prev2 == 0 && pairLeft == 0 ? 1 : 0;
-            int key = (((rank * 5 + prev1) * 5 + prev2) * 2) + pairLeft;
-            if (resources.TryGetValue(key, out int value)) return value;
-            foreach (var step in Steps(rank, prev1, prev2, pairLeft))
-                value |= Resources(rank + 1, step.sequence, prev1, pairLeft - step.pair) << step.cost;
             return resources[key] = value & mask;
         }
         internal int Profile(int pair) => Resources(0, 0, 0, pair);
@@ -113,13 +112,24 @@ internal static class GuangdongBaseHints {
                             pair = pairIndex, sequence = anySequence });
                     return;
                 }
-                foreach (var step in Steps(rank, prev1, prev2, pairLeft)) {
-                    int next = remaining - step.cost;
-                    if (next < 0 || (Resources(rank + 1, step.sequence, prev1, pairLeft - step.pair) & (1 << next)) == 0) continue;
-                    logical[rank] = counts[rank] + step.cost;
-                    Walk(rank + 1, step.sequence, prev1, pairLeft - step.pair, next,
-                        triplets | (step.pung > 0 ? 1UL << (offset + rank) : 0),
-                        step.pair > 0 ? offset + rank : pairIndex, anySequence || step.sequence > 0);
+                int minimum = counts[rank], pending = prev1 + prev2, maximum = Math.Min(minimum + budget, 4);
+                bool canSeq = sequences && rank < counts.Length - 2;
+                for (int p = 0; p <= pairLeft; p++) {
+                    int room = maximum - pending - 2 * p;
+                    for (int pung = 0; pung <= room / 3 && room >= 0; pung++) {
+                        int basis = pending + 2 * p + 3 * pung;
+                        int maxSequence = canSeq ? maximum - basis : 0;
+                        for (int sequence = 0; sequence <= maxSequence; sequence++) {
+                            int stepCost = basis + sequence - minimum;
+                            if (stepCost < 0 || stepCost > budget) continue;
+                            int next = remaining - stepCost;
+                            if (next < 0 || (Resources(rank + 1, sequence, prev1, pairLeft - p) & (1 << next)) == 0) continue;
+                            logical[rank] = minimum + stepCost;
+                            Walk(rank + 1, sequence, prev1, pairLeft - p, next,
+                                triplets | (pung > 0 ? 1UL << (offset + rank) : 0),
+                                p > 0 ? offset + rank : pairIndex, anySequence || sequence > 0);
+                        }
+                    }
                 }
             }
             if ((Profile(pair) & (1 << cost)) != 0) Walk(0, 0, 0, pair, cost, 0, -1, false);
@@ -131,17 +141,27 @@ internal static class GuangdongBaseHints {
         new GroupEngine(hand.counts, 18, 9, hand.ghosts), new GroupEngine(hand.counts, 27, 7, hand.ghosts)
     };
     private static bool Standard(Hand hand, GroupEngine[] groups) {
-        var states = new bool[hand.ghosts + 1, 2]; states[0, 0] = true;
-        foreach (var group in groups) {
-            var next = new bool[hand.ghosts + 1, 2];
-            for (int used = 0; used <= hand.ghosts; used++) for (int eye = 0; eye <= 1; eye++) {
-                if (!states[used, eye]) continue;
-                for (int pair = 0; pair <= 1 - eye; pair++) for (int cost = 0; cost <= hand.ghosts - used; cost++)
-                    if ((group.Profile(pair) & (1 << cost)) != 0) next[used + cost, eye + pair] = true;
+        int s0 = 1, s1 = 0;
+        int mask = (1 << (hand.ghosts + 1)) - 1;
+        for (int g = 0; g < groups.Length; g++) {
+            var group = groups[g];
+            int p0 = group.Profile(0);
+            int p1 = group.Profile(1);
+            int n0 = 0, n1 = 0;
+            for (int used = 0; used <= hand.ghosts; used++) {
+                if ((s0 & (1 << used)) != 0) {
+                    n0 |= p0 << used;
+                    n1 |= p1 << used;
+                }
+                if ((s1 & (1 << used)) != 0) {
+                    n1 |= p0 << used;
+                }
             }
-            states = next;
+            s0 = n0 & mask;
+            s1 = n1 & mask;
+            if (s0 == 0 && s1 == 0) return false;
         }
-        return states[hand.ghosts, 1];
+        return (s1 & (1 << hand.ghosts)) != 0;
     }
     private static int[] PairResources(Hand hand) {
         int mask = (1 << (hand.ghosts + 1)) - 1;
@@ -173,6 +193,9 @@ internal static class GuangdongBaseHints {
             (((PairResources(hand)[0] & (1 << hand.ghosts)) != 0) || Orphan(hand));
     }
     internal static HashSet<int> Waiting(List<int> hand, List<string> melds) {
+        lock(Sync)return WaitingCore(hand,melds);
+    }
+    private static HashSet<int> WaitingCore(List<int> hand, List<string> melds) {
         string key = Key(hand, melds);
         if (waitCache.TryGetValue(key, out var cached)) return new HashSet<int>(cached);
         var waits = new HashSet<int>();
@@ -264,9 +287,16 @@ internal static class GuangdongBaseHints {
         }
         return best;
     }
-    internal static GuangdongWait Evaluate(List<int> complete, List<string> melds, int winningTile, bool minimum, int discardedGhosts) {
+    internal static GuangdongWait Evaluate(List<int> complete, List<string> melds, int winningTile, bool minimum, int discardedGhosts,
+        bool doubles = false, bool chickenAvailable = true, bool blocked = false) {
+        lock(Sync)return EvaluateCore(complete,melds,winningTile,minimum,discardedGhosts,doubles,chickenAvailable,blocked);
+    }
+    private static GuangdongWait EvaluateCore(List<int> complete, List<string> melds, int winningTile, bool minimum, int discardedGhosts,
+        bool doubles, bool chickenAvailable, bool blocked) {
         var wait = new GuangdongWait { tile = winningTile, ron_fan = 0, self_draw_fan = 0, ron_score = 0, self_draw_score = 0 };
-        if (!Prepare(complete, melds, 14, out var hand) || !complete.Contains(winningTile)
+        wait.blocked = blocked;
+        wait.restricted = false;
+        if (blocked || !Prepare(complete, melds, 14, out var hand) || !complete.Contains(winningTile)
             || discardedGhosts < 0 || discardedGhosts > 4 || hand.ghosts + discardedGhosts > 4) return wait;
         string key = Key(complete, melds) + ":" + winningTile;
         if (!fanCache.TryGetValue(key, out var shapes)) {
@@ -277,8 +307,10 @@ internal static class GuangdongBaseHints {
         int coefficient = (hand.ghosts == 0 ? 2 : 1) * (1 << discardedGhosts);
         int ron = Math.Max(shapes.ordinary, shapes.fourGhosts ? 12 : -1);
         int self = Math.Max(shapes.ordinary >= 0 ? shapes.ordinary + 1 : -1, shapes.fourGhosts ? 12 : -1);
-        wait.ron = !Ghost(winningTile) && ron >= 2 && (!minimum || ron * coefficient >= 4);
-        wait.self_draw = self >= 2 && (!minimum || self * coefficient >= 4);
+        bool chicken = doubles && hand.concealed && shapes.ordinary == 1 && !shapes.fourGhosts;
+        wait.restricted = chicken && !chickenAvailable;
+        wait.ron = !Ghost(winningTile) && (chicken ? chickenAvailable : ron >= 2 && (!minimum || ron * coefficient >= 4));
+        wait.self_draw = chicken ? chickenAvailable : self >= 2 && (!minimum || self * coefficient >= 4);
         if (wait.ron) { wait.ron_fan = ron; wait.ron_score = ron * coefficient; }
         if (wait.self_draw) { wait.self_draw_fan = self; wait.self_draw_score = self * coefficient; }
         wait.fan = Math.Max(wait.ron_fan.Value, wait.self_draw_fan.Value);
@@ -292,9 +324,14 @@ internal static class GuangdongBaseHints {
         int discarded = 0;
         if (query.Record?.PlayersByPosition != null && query.Record.PlayersByPosition.TryGetValue("self", out var player))
             discarded = player?.DiscardTiles?.Count(Ghost) ?? 0;
-        var wait = Evaluate(query.HandWithWin, query.Melds, query.HepaiTile, minimum, discarded);
+        bool doubles = query.SubRule == GuangdongMilRules.Doubles || query.Record?.SubRule == GuangdongMilRules.Doubles;
+        if (doubles && query.Record?.GuangdongTeamGhosts is int teamGhosts)
+            discarded = teamGhosts;
+        bool blocked = doubles && query.Record?.SelfTags?.Any(t => t == "peida" || t == "gd_chicken" || t == "gd_non_chicken") == true;
+        var wait = Evaluate(query.HandWithWin, query.Melds, query.HepaiTile, minimum, discarded, doubles, query.Record?.GuangdongChickenAvailable ?? true, blocked);
         string ron = $"点和{wait.ron_fan}番{wait.ron_score}分", self = $"自摸{wait.self_draw_fan}番{wait.self_draw_score}分";
         if (wait.ron) return WaitTileHint.Ron(wait.self_draw ? ron + "\n" + self : ron);
-        return wait.self_draw ? WaitTileHint.TsumoOnly(self) : WaitTileHint.None("未起和");
+        return wait.self_draw ? WaitTileHint.TsumoOnly(doubles ? "仅" + self : self)
+            : WaitTileHint.None(wait.blocked ? "陪打" : wait.restricted ? "禁鸡胡" : "未起和");
     }
 }

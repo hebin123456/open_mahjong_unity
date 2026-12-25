@@ -14,6 +14,9 @@ from .gamestate.gamestate_router import handle_gamestate_message
 from .database.data_router import handle_data_message
 from .database.title_router import handle_title_message
 from .database.inventory_router import handle_inventory_message, register_inventory_routes
+from .database.commerce_router import register_commerce_routes
+from .database.redemption_router import handle_redemption_message, register_redemption_routes
+from .database.mail_router import handle_mail_message, register_mail_routes
 from .match.match_router import handle_match_message
 from .friend.friend_router import handle_friend_message
 from .event.event_router import handle_event_message
@@ -24,9 +27,14 @@ from .database.db_manager import DatabaseManager
 from .public.client_ip import get_client_ip_from_websocket
 from .public.ip_registration_limiter import IpRegistrationLimiter
 from .public.username_validation import normalize_username, validate_username
+from .public.account_bans import enforce_online_bans
 from .chat_server.chat_server import ChatServer
+from .chat_server.access import register_chat_access
+from .chat_server.conversation_router import handle_conversation_message
 from .gamestate.public.critical_log import setup_critical_logging
 from .game_calculation.game_calculation_service import GameCalculationService
+from .game_calculation.async_calculation_service import AsyncCalculationService
+from .runtime.cpu_allocation import resolve_server_cpu_allocation
 from .match.match_manager import MatchManager
 import secrets
 import re
@@ -155,7 +163,7 @@ async def _daily_stats_loop() -> None:
 
 
 async def _daily_stats_startup_restore() -> None:
-    """启动时在后台增量回补未合并的 metrics，并补齐缺失日的聚合。"""
+    """使用结算时已写入的指标，补齐已结束统计日的聚合。"""
     try:
         from .database.daily_aggregator import run_startup_stats_restore
         await asyncio.to_thread(run_startup_stats_restore, db_manager)
@@ -167,7 +175,9 @@ async def _daily_stats_startup_restore() -> None:
 async def lifespan(app: FastAPI):
     # 启动时执行
     db_manager.init_database()
-    # 历史重建已完成；启动只重试明确登记的失败记录，不再执行一次性全库迁移。
+    from .match.qingque_session import recover_checkpoints, recovery_loop
+    await asyncio.to_thread(recover_checkpoints, db_manager, True)
+    # 重试近期记录缓存中登记的失败项；不扫描历史牌谱重算统计。
     from .database.player_recent_records import retry_player_recent_record_errors
     await asyncio.to_thread(retry_player_recent_record_errors, db_manager)
     # 只生成秘钥文件，不启动聊天服务器
@@ -176,36 +186,87 @@ async def lifespan(app: FastAPI):
     # 测试环境下启动聊天服务器
     if Config.auto_create_chatserver:
         await chat_server.start_chat_server()
+    from .game_calculation.calc_executor import warm_calc_executor, shutdown_calc_executor
     from .gamestate.public.ai.bot_executor import warm_bot_executor, shutdown_bot_executor
+    cpu_allocation = resolve_server_cpu_allocation(getattr(Config, "cpu_budget", None))
+    logging.info(cpu_allocation.summary())
+    await warm_calc_executor(cpu_allocation)
     try:
-        await warm_bot_executor()
+        await warm_bot_executor(cpu_allocation)
     except Exception:
         # Warming is only an optimization. Keep the API available and let the
         # first bot request initialize the executor lazily if warm-up fails.
         logging.exception("机器人执行器预热失败，服务将继续启动并在首次使用时重试")
     reset_task = asyncio.create_task(_daily_ip_limit_reset_loop())
     sampler_task = asyncio.create_task(_online_sampler_loop())
+    ban_task = asyncio.create_task(enforce_online_bans(game_server))
     stats_task = asyncio.create_task(_daily_stats_loop())
     restore_task = asyncio.create_task(_daily_stats_startup_restore())
+    qingque_recovery_task = asyncio.create_task(recovery_loop(db_manager))
     game_server.event_auto_matcher.start()
     yield
     await game_server.event_auto_matcher.stop()
     reset_task.cancel()
     sampler_task.cancel()
+    ban_task.cancel()
     stats_task.cancel()
     restore_task.cancel()
-    try:
-        await reset_task
-        await sampler_task
-        await stats_task
-        await restore_task
-    except asyncio.CancelledError:
-        pass
+    qingque_recovery_task.cancel()
+    await asyncio.gather(reset_task, sampler_task, stats_task, restore_task, ban_task,
+                         qingque_recovery_task, return_exceptions=True)
+    await shutdown_calc_executor()
     await shutdown_bot_executor()
     # 关闭时执行（如果需要清理资源，在这里添加）
 
 # 创建游戏服务器实例
 app = FastAPI(lifespan=lifespan)
+
+@app.post("/game/minecraft-table")
+async def minecraft_table_request(body: dict):
+    from .room.minecraft_table import registry
+    from fastapi.responses import JSONResponse
+    try:
+        result = await registry(game_server).handle(body)
+        return JSONResponse(dict(ok=True, **result), headers={"Cache-Control": "no-store"})
+    except (KeyError, TypeError, ValueError) as exc:
+        return JSONResponse(dict(ok=False, message=str(exc)), status_code=400, headers={"Cache-Control": "no-store"})
+
+
+@app.websocket("/game/minecraft-display/stream")
+async def minecraft_display_stream(websocket: WebSocket):
+    import secrets
+    from fastapi import WebSocketDisconnect
+    from .room.minecraft_table import registry
+
+    await websocket.accept()
+    try:
+        auth = await asyncio.wait_for(websocket.receive_json(), 5)
+        if not isinstance(auth, dict):
+            await websocket.close(code=1008)
+            return
+        table, token = auth.get("table"), auth.get("token")
+        if not isinstance(table, str) or not isinstance(token, str) or not token.isascii():
+            await websocket.close(code=1008)
+            return
+        display = registry(game_server).displays.get(table)
+        if display is None or not secrets.compare_digest(display.token, token):
+            await websocket.close(code=1008)
+            return
+        await display.stream(websocket, with_status=auth.get("table_status") == 1,
+                             board=auth.get("public_board") == 1)
+        if websocket.client_state.name == "CONNECTED" and websocket.application_state.name == "CONNECTED":
+            await websocket.close()
+    except WebSocketDisconnect:
+        pass
+    except (ValueError, TimeoutError):
+        await websocket.close(code=1008)
+
+
+@app.get("/client-version")
+async def get_client_version():
+    from .android_version import client_version
+    from fastapi.responses import JSONResponse
+    return JSONResponse(client_version(Config), headers={"Cache-Control": "no-store"})
 
 # HTTP 计算接口默认仅供 Node 端通过 localhost 代理调用；CORS 放开以便本地开发或日后直连测试
 app.add_middleware(
@@ -224,6 +285,8 @@ class PlayerConnection:
         self.username: Optional[str] = None  # 用户名
         self.current_room_id: Optional[str] = None # 所在房间ID
         self.is_tourist: bool = False  # 是否为游客
+        self.release_version: Optional[int] = None  # 客户端兼容版本号
+        self.version_declaration: str = "unknown"  # 客户端自报的发行版声明，旧客户端可能未提供
 
 # 主服务器
 class GameServer:
@@ -238,12 +301,16 @@ class GameServer:
         self.gamestate_manager = GameStateManager(self)
         # 全局计算服务
         self.calculation_service = GameCalculationService()
+        # 统一异步协程算牌服务（内置手牌脏标记缓存与 CalcExecutor 多核调度）
+        self.async_calculation_service = AsyncCalculationService(self.calculation_service)
         # 数据库管理器
         self.db_manager = db_manager
         # 聊天服务器
         self.chat_server = chat_server
         # 匹配管理器
         self.match_manager = MatchManager(self)
+        from .match.party_manager import PartyManager
+        self.party_manager = PartyManager(self)
         # 好友 / 实时观战 管理器
         self.friend_manager = FriendManager(self)
         self.event_auto_matcher = EventAutoMatcher(self)
@@ -262,6 +329,7 @@ class GameServer:
                 return
             if player.user_id and self.user_id_to_connection.get(player.user_id) is not player:
                 self.players.pop(Connect_id, None)
+                await self.gamestate_manager.player_disconnect(player.user_id, connection=player)
                 return
             player.event_disconnecting = True
             if player.user_id and self.user_id_to_connection.get(player.user_id) is player:
@@ -270,9 +338,15 @@ class GameServer:
                 except Exception:
                     logging.exception("清理断线玩家的赛事准备记录失败")
             # 帮助玩家自动离开房间（异步执行）
+            if not player.current_room_id and player.user_id:
+                room = self.room_manager.find_player_room(player.user_id)
+                player.current_room_id = room["room_id"] if room else None
             if player.current_room_id:
                 await self.room_manager.leave_room(Connect_id, player.current_room_id)
                 logging.info(f"玩家 {Connect_id} 已离开房间 {player.current_room_id}")
+
+            if player.user_id:
+                await self.gamestate_manager.player_disconnect(player.user_id, connection=player)
 
             # A replacement connection can log in while leave_room broadcasts.
             if player.user_id and self.user_id_to_connection.get(player.user_id) is not player:
@@ -297,9 +371,6 @@ class GameServer:
                 except Exception as exc:
                     logging.warning(f"friend_manager.on_player_disconnect 异常: {exc}")
 
-            # 如果玩家在游戏中，则断开游戏连接
-            if player.user_id:
-                await self.gamestate_manager.player_disconnect(player.user_id, connection=player)
             
             # 删除用户ID到玩家连接的映射
             if player.user_id and self.user_id_to_connection.get(player.user_id) is player:
@@ -326,7 +397,7 @@ class GameServer:
                     content=reason or "服务器管理员已将您的账号踢下线",
                 ),
             )
-            await player.websocket.send_json(kick_message.dict(exclude_none=True))
+            await player.websocket.send_json(kick_message.model_dump(exclude_none=True))
         except Exception as exc:
             logging.warning(f"向 user_id={user_id} 发送踢下线消息失败: {exc}")
         await self.disconnect(connect_id)
@@ -345,26 +416,28 @@ class GameServer:
             player.username = username
             player.is_tourist = is_tourist
             self.user_id_to_connection[user_id] = player # 存储用户ID到玩家连接的映射
+            room = self.room_manager.find_player_room(user_id)
+            player.current_room_id = room["room_id"] if room else None
             logging.info(f"已存储{'游客' if is_tourist else '玩家'} user_id={user_id}, username={username} 的会话数据")
 
     # 创建国标房间
-    async def create_GB_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, open_cuohe: bool = False, sub_rule: str = "guobiao/standard", hepai_limit: int = 8, tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, cuohe_type: int = 0, event_id=None, count_tips: bool = False, use_flowers: bool = True, pointer_tips: bool = True, tian_di_ren_he: bool = False) -> Response:
-        return await self.room_manager.create_GB_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, open_cuohe, sub_rule, hepai_limit, tourist_limit, allow_spectator, tactical_call, claim_protection, cuohe_type, event_id, count_tips=count_tips, use_flowers=use_flowers, pointer_tips=pointer_tips, tian_di_ren_he=tian_di_ren_he)
+    async def create_GB_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, open_cuohe: bool = False, sub_rule: str = "guobiao/standard", hepai_limit: int = 8, tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, cuohe_type: int = 0, event_id=None, count_tips: bool = False, use_flowers: bool = True, pointer_tips: bool = True, tian_di_ren_he: bool = False, joker_multi_wait: bool = False, no_joker_bonus: str = "add8", black_flower_progressive: bool = True, jinluo_mode: bool = False, jinluo_weather: str = "dragon_pairs", show_moqie_hint: bool = False) -> Response:
+        return await self.room_manager.create_GB_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, open_cuohe, sub_rule, hepai_limit, tourist_limit, allow_spectator, tactical_call, claim_protection, cuohe_type, event_id, count_tips=count_tips, use_flowers=use_flowers, pointer_tips=pointer_tips, tian_di_ren_he=tian_di_ren_he, joker_multi_wait=joker_multi_wait, no_joker_bonus=no_joker_bonus, black_flower_progressive=black_flower_progressive, jinluo_mode=jinluo_mode, jinluo_weather=jinluo_weather, show_moqie_hint=show_moqie_hint)
 
     # 创建青雀房间
-    async def create_Qingque_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "qingque/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        return await self.room_manager.create_Qingque_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, False, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips)
+    async def create_Qingque_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "qingque/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = True, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True, unlimited_rounds: bool = False) -> Response:
+        return await self.room_manager.create_Qingque_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, False, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips, unlimited_rounds=unlimited_rounds)
 
     # 创建长沙麻将房间
-    async def create_Changsha_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "changsha/classic_double_bird", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, open_kong_replacement_count: int = 2, initial_hu_si_xi: bool = True, initial_hu_ban_ban_hu: bool = True, initial_hu_que_yi_se: bool = True, initial_hu_liu_liu_shun: bool = True, initial_hu_san_tong: bool = True, bird_count: int = 2, dealer_bird: bool = True, base_score_no_dealer: bool = False, small_hu_score: int = 2, big_hu_score: int = 8, event_id=None, count_tips: bool = False, pointer_tips: bool = True, small_hu_self_draw_only: bool = False, score_cap_type: str = "none", score_cap_value: int = 0) -> Response:
-        return await self.room_manager.create_Changsha_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, open_kong_replacement_count, initial_hu_si_xi, initial_hu_ban_ban_hu, initial_hu_que_yi_se, initial_hu_liu_liu_shun, initial_hu_san_tong, bird_count, dealer_bird, base_score_no_dealer, small_hu_score, big_hu_score, event_id, count_tips=count_tips, pointer_tips=pointer_tips, small_hu_self_draw_only=small_hu_self_draw_only, score_cap_type=score_cap_type, score_cap_value=score_cap_value)
+    async def create_Changsha_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "changsha/classic_double_bird", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, open_kong_replacement_count: int = 2, initial_hu_si_xi: bool = True, initial_hu_ban_ban_hu: bool = True, initial_hu_que_yi_se: bool = True, initial_hu_liu_liu_shun: bool = True, initial_hu_san_tong: bool = True, bird_count: int = 2, dealer_bird: bool = True, base_score_no_dealer: bool = False, small_hu_score: int = 2, big_hu_score: int = 8, event_id=None, count_tips: bool = False, pointer_tips: bool = True, small_hu_self_draw_only: bool = False, score_cap_type: str = "none", score_cap_value: int = 0, exchange_selection_seconds: int = 30, first_exchange_wait_seconds: int = 2, exchange_round_count: Optional[int] = None) -> Response:
+        return await self.room_manager.create_Changsha_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, open_kong_replacement_count, initial_hu_si_xi, initial_hu_ban_ban_hu, initial_hu_que_yi_se, initial_hu_liu_liu_shun, initial_hu_san_tong, bird_count, dealer_bird, base_score_no_dealer, small_hu_score, big_hu_score, event_id, count_tips=count_tips, pointer_tips=pointer_tips, small_hu_self_draw_only=small_hu_self_draw_only, score_cap_type=score_cap_type, score_cap_value=score_cap_value, exchange_selection_seconds=exchange_selection_seconds, first_exchange_wait_seconds=first_exchange_wait_seconds, exchange_round_count=exchange_round_count)
 
-    # Jiandan is a fixed first-win rule; room creation intentionally exposes no hand-flow option.
-    async def create_Jiandan_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "jiandan/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        return await self.room_manager.create_Jiandan_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips)
+    # Nanque is a fixed first-win rule; room creation intentionally exposes no hand-flow option.
+    async def create_Zhongyong_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "zhongyong/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
+        return await self.room_manager.create_Zhongyong_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips)
 
-    async def create_Hongque_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "hongque/v1.6", tourist_limit: bool = False, allow_spectator: bool = False, hepai_way: str = "multi_ron", count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        return await self.room_manager.create_Hongque_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, hepai_way, count_tips=count_tips, pointer_tips=pointer_tips)
+    async def create_Hongque_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "hongque/v1.6", tourist_limit: bool = False, allow_spectator: bool = False, hepai_way: str = "multi_ron", count_tips: bool = False, pointer_tips: bool = True, hongque_colourless: bool = True, hongque_min_fan: int = 0, hongque_min_points: int = 0) -> Response:
+        return await self.room_manager.create_Hongque_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, hepai_way, count_tips=count_tips, pointer_tips=pointer_tips, hongque_colourless=hongque_colourless, hongque_min_fan=hongque_min_fan, hongque_min_points=hongque_min_points)
 
     async def create_Free_room(self, Connect_id: str, room_name: str, password: str, random_seed: int = 0, sub_rule: str = "free/standard", tourist_limit: bool = False, wall_wan: bool = True, wall_tong: bool = True, wall_suo: bool = True, wall_winds: bool = True, wall_dragons: bool = True, wall_flowers: bool = True, pointer_tips: bool = True) -> Response:
         return await self.room_manager.create_Free_room(Connect_id, room_name, password, random_seed, sub_rule, tourist_limit, wall_wan, wall_tong, wall_suo, wall_winds, wall_dragons, wall_flowers, pointer_tips=pointer_tips)
@@ -373,15 +446,15 @@ class GameServer:
     async def create_Classical_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "classical/standard", tourist_limit: bool = False, allow_spectator: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
         return await self.room_manager.create_Classical_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, event_id, count_tips=count_tips, pointer_tips=pointer_tips)
 
-    async def create_Riichi_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "riichi/standard", open_cuohe: bool = False, hepai_limit: int = 1, red_dora: bool = True, allow_kuikae: bool = False, open_xiru: bool = True, open_tobi: bool = True, hepai_way: str = "head_bump", tourist_limit: bool = False, allow_spectator: bool = True, event_id=None, count_tips: bool = False, starting_score: Optional[int] = None, pointer_tips: bool = True, detailed_config: Optional[dict] = None, claim_protection: bool = False) -> Response:
-        return await self.room_manager.create_Riichi_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, open_cuohe, hepai_limit, red_dora, allow_kuikae, open_xiru, open_tobi, hepai_way, tourist_limit, allow_spectator, event_id, count_tips=count_tips, starting_score=starting_score, pointer_tips=pointer_tips, detailed_config=detailed_config, claim_protection=claim_protection)
+    async def create_Riichi_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "riichi/standard", open_cuohe: bool = False, hepai_limit: int = 1, red_dora: bool = True, allow_kuikae: bool = False, open_xiru: bool = True, open_tobi: bool = True, hepai_way: str = "head_bump", tourist_limit: bool = False, allow_spectator: bool = True, event_id=None, count_tips: bool = False, starting_score: Optional[int] = None, pointer_tips: bool = True, detailed_config: Optional[dict] = None, claim_protection: bool = False, dora_tips: bool = True, show_moqie_hint: bool = False) -> Response:
+        return await self.room_manager.create_Riichi_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, open_cuohe, hepai_limit, red_dora, allow_kuikae, open_xiru, open_tobi, hepai_way, tourist_limit, allow_spectator, event_id, count_tips=count_tips, starting_score=starting_score, pointer_tips=pointer_tips, detailed_config=detailed_config, claim_protection=claim_protection, dora_tips=dora_tips, show_moqie_hint=show_moqie_hint)
 
     # 创建四川麻将（血战到底）房间
-    async def create_Shanghai_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "shanghai/qiaoma", tourist_limit: bool = False, allow_spectator: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0) -> Response:
-        return await self.room_manager.create_Shanghai_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, event_id, count_tips=count_tips, pointer_tips=pointer_tips, hepai_limit=hepai_limit)
+    async def create_Shanghai_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "shanghai/qiaoma", tourist_limit: bool = False, allow_spectator: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0, detailed_config: dict = None) -> Response:
+        return await self.room_manager.create_Shanghai_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, event_id, count_tips=count_tips, pointer_tips=pointer_tips, hepai_limit=hepai_limit, detailed_config=detailed_config)
 
-    async def create_Sichuan_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "sichuan/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, blood_battle: bool = True, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0) -> Response:
-        return await self.room_manager.create_Sichuan_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, blood_battle, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips, hepai_limit=hepai_limit)
+    async def create_Sichuan_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "sichuan/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, blood_battle: bool = True, claim_protection: bool = True, event_id=None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0, duplicate_key: str = "", duplicate_round_count=None, duplicate_sync_mode: bool = False, wall_source=None, real_time: bool = False, tactical_grace_seconds: int = 5, reuse_training_room: bool = False, show_moqie_hint: bool = False, hide_moqie: bool = False) -> Response:
+        return await self.room_manager.create_Sichuan_room(Connect_id, room_name, gameround, password, roundTimerValue, stepTimerValue, tips, random_seed, sub_rule, tourist_limit, allow_spectator, tactical_call, blood_battle, claim_protection, event_id, count_tips=count_tips, pointer_tips=pointer_tips, hepai_limit=hepai_limit, duplicate_key=duplicate_key, duplicate_round_count=duplicate_round_count, duplicate_sync_mode=duplicate_sync_mode, wall_source=wall_source, real_time=real_time, tactical_grace_seconds=tactical_grace_seconds, reuse_training_room=reuse_training_room, show_moqie_hint=show_moqie_hint, hide_moqie=hide_moqie)
 
     # 创建台湾麻将房间
     async def create_Taiwan_room(self, Connect_id: str, room_name: str, gameround: int, password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, sub_rule: str = "taiwan/standard", tourist_limit: bool = False, allow_spectator: bool = True, open_cuohe: bool = False, cuohe_type: int = 0, detailed_config: dict = None, event_id=None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
@@ -397,45 +470,53 @@ class GameServer:
     # 加入房间
     async def join_room(self, Connect_id: str, room_id: str, password: str):
         response = await self.room_manager.join_room(Connect_id, room_id, password)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 离开房间
     async def leave_room(self, Connect_id: str, room_id: str):
+        player = self.players[Connect_id]
+        state = self.gamestate_manager.get_game_state_by_user_id(player.user_id)
+        room = self.room_manager.rooms.get(room_id)
+        leaving_active_game = (state is not None and state.room_id == room_id
+                               and room is not None and room.get("active_gamestate_id") == state.gamestate_id)
         response = await self.room_manager.leave_room(Connect_id, room_id)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        if (response.success and leaving_active_game
+                and self.gamestate_manager.get_game_state_by_user_id(player.user_id) is state):
+            await self.gamestate_manager.player_disconnect(player.user_id, connection=player)
+        await player.websocket.send_json(response.model_dump(exclude_none=True))
 
     # 添加机器人到房间
     async def add_bot_to_room(self, Connect_id: str, room_id: str, seat_index=None):
         response = await self.room_manager.add_bot_to_room(Connect_id, room_id, seat_index)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 添加牌效机器人到房间
     async def add_smart_bot_to_room(self, Connect_id: str, room_id: str, seat_index=None):
         response = await self.room_manager.add_smart_bot_to_room(Connect_id, room_id, seat_index)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 添加国标启发式机器人（高性能罗伯特）到房间
     async def add_guobiao_heuristic_bot_to_room(self, Connect_id: str, room_id: str, seat_index=None):
         response = await self.room_manager.add_guobiao_heuristic_bot_to_room(Connect_id, room_id, seat_index)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 房主移除玩家
     async def kick_player_from_room(self, Connect_id: str, room_id: str, target_user_id: int, seat_index=None):
         response = await self.room_manager.kick_player_from_room(Connect_id, room_id, target_user_id, seat_index)
-        await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+        await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 设置玩家准备状态
-    async def set_player_ready(self, Connect_id: str, room_id: str, ready: bool):
-        response = await self.room_manager.set_player_ready(Connect_id, room_id, ready)
+    async def set_player_ready(self, Connect_id: str, room_id: str, ready: bool, roster_revision=None):
+        response = await self.room_manager.set_player_ready(Connect_id, room_id, ready, roster_revision=roster_revision)
         if response:
-            await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+            await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     # 开始游戏
-    async def start_game(self, Connect_id: str, room_id: str):
+    async def start_game(self, Connect_id: str, room_id: str, roster_revision=None):
         """开始游戏（委托给游戏状态管理器）"""
-        response = await self.gamestate_manager.start_game(Connect_id, room_id)
+        response = await self.gamestate_manager.start_game(Connect_id, room_id, roster_revision=roster_revision)
         if response:
-            await self.players[Connect_id].websocket.send_json(response.dict(exclude_none=True))
+            await self.players[Connect_id].websocket.send_json(response.model_dump(exclude_none=True))
 
     async def check_player_reconnect(self, Connect_id: str, user_id: int):
         """检查玩家是否需要重连并发送提示（委托给游戏状态管理器）"""
@@ -452,10 +533,13 @@ class GameServer:
 
         # 自定义房间统计仅基于 room_manager.rooms；匹配对局不注册到房间列表
         waiting_rooms = 0
+        venue_waiting_rooms = 0
         playing_rooms = 0
         for room_data in self.room_manager.rooms.values():
             if room_data.get("is_game_running", False):
                 playing_rooms += 1
+            elif room_data.get("room_type") == "events" or room_data.get("event_id"):
+                venue_waiting_rooms += 1
             else:
                 waiting_rooms += 1
 
@@ -464,6 +548,7 @@ class GameServer:
         return {
             "online_players": online_players,
             "waiting_rooms": waiting_rooms,
+            "venue_waiting_rooms": venue_waiting_rooms,
             "playing_rooms": playing_rooms,
             "match_playing_games": match_playing_games,
         }
@@ -475,17 +560,31 @@ from .webapi.admin_message import register_admin_message_routes
 from .webapi.admin_user import register_admin_user_routes
 from .webapi.admin_game import register_admin_game_routes
 from .webapi.admin_event_room import register_admin_event_room_routes
+from .webapi.admin_room import register_admin_room_routes
 register_calc_routes(app, game_server)
+register_chat_access(app, game_server)
 register_admin_message_routes(app, game_server)
 register_admin_user_routes(app, game_server)
 register_inventory_routes(app, game_server)
+register_commerce_routes(app, game_server)
+register_mail_routes(app, game_server)
+from .database.player_account_router import register_player_account_routes
+register_player_account_routes(app, game_server)
+register_redemption_routes(app, game_server)
 register_admin_game_routes(app, game_server)
 register_admin_event_room_routes(app, game_server)
+register_admin_room_routes(app, game_server, proxy_secret=(
+    os.environ.get("PLAYER_JWT_SECRET") or os.environ.get("ADMIN_JWT_SECRET")
+    or getattr(Config, "player_jwt_secret", "") or getattr(Config, "admin_jwt_secret", "")))
 
 @app.websocket("/game/{Connect_id}")
 async def message_input(websocket: WebSocket, Connect_id: str):
     logging.info(f"收到新的连接请求: {Connect_id}")
+    from .gamestate.public.seat_stream import SeatSocket
+    websocket = SeatSocket(websocket)
     await game_server.connect(websocket, Connect_id)
+    connection = game_server.players[Connect_id]
+    websocket.identity = lambda: connection.user_id
     logging.info(f"连接建立成功: {Connect_id}")
 
     try:
@@ -494,16 +593,26 @@ async def message_input(websocket: WebSocket, Connect_id: str):
             # 心跳消息频繁发送，跳过日志以避免刷屏
             if message.get("type") != "ping":
                 log_message = message
-                if message.get("type") in ("login", "register"):
+                if message.get("type") in ("login", "register", "reward/redeem", "room/join_invite"):
                     log_message = {
-                        key: "[REDACTED]" if key in ("token", "password", "confirm_password", "email") else value
+                        key: "[REDACTED]" if key in ("token", "password", "confirm_password", "email", "code") else value
                         for key, value in message.items()
                     }
                 logging.info(f"收到消息: {log_message}")
 
             if message["type"] == "send_release_version":
                 release_version = message["release_version"]
-                if release_version != Config.release_version:
+                websocket.enabled = message.get("table_sync_version") == 1
+                declaration = message.get("version_declaration")
+                player = game_server.players[Connect_id]
+                player.release_version = release_version
+                player.version_declaration = (
+                    declaration.strip() or "unknown" if isinstance(declaration, str) else "unknown"
+                )
+                # 声明用于区分发行版，不作为真实性认证或额外的兼容性限制。
+                from .android_version import framework_mismatch
+                base_mismatch = framework_mismatch(message, Config)
+                if release_version != Config.release_version or base_mismatch:
                     from .response import MessageInfo
                     response = Response(
                         type="message",
@@ -511,10 +620,16 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                         message="error_version",
                         message_info=MessageInfo(
                             title="版本检查失败",
-                            content="您的客户端版本与服务器版本不匹配，请更新客户端到最新版本后再试。"
+                            required_release_version=Config.release_version,
+                            required_base_version=getattr(Config, "base_version", 1) if base_mismatch else None,
+                            content=(
+                                "您的客户端版本高于服务器版本，请等待服务器更新完毕后再试。"
+                                if release_version > Config.release_version
+                                else "您的客户端版本与服务器版本不匹配，请更新客户端到最新版本后再试。"
+                            )
                         )
                     )
-                    await websocket.send_json(response.dict(exclude_none=True))
+                    await websocket.send_json(response.model_dump(exclude_none=True))
                     # 断开连接
                     await websocket.close()
                     break
@@ -550,7 +665,7 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                 if response.success and response.login_info:
                     user_id = response.login_info.user_id
                     # 检查该账户是否已经在其他地方登录
-                    if user_id in game_server.user_id_to_connection:
+                    if user_id in game_server.user_id_to_connection and game_server.user_id_to_connection[user_id].Connect_id != Connect_id:
                         old_player = game_server.user_id_to_connection[user_id]
                         old_connect_id = old_player.Connect_id
                         
@@ -569,31 +684,50 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                                     content=f"您的账户已于{current_time}在其他地方登录。如果不是您本人行为，可能账户已被他人冒用，请及时修改密码以确保账户安全。"
                                 )
                             )
-                            await old_player.websocket.send_json(kickout_message.dict(exclude_none=True))
+                            await old_player.websocket.send_json(kickout_message.model_dump(exclude_none=True))
                             logging.info(f"已向旧连接 {old_connect_id} 发送账户被顶替提示")
                         except Exception as e:
                             logging.error(f"向旧连接发送提示消息失败: {e}")
                         
                         # 断开之前的连接
                         await game_server.disconnect(old_connect_id)
+                        # Removing the registry entry alone leaves a live,
+                        # unauthenticated socket which still looks connected.
+                        try:
+                            await old_player.websocket.close(code=1008, reason="login_kickout")
+                        except Exception:
+                            logging.debug("Replaced game connection already closed")
                         logging.info(f"已断开旧连接 {old_connect_id}，用户ID: {user_id}")
                     
                     # 存储新登录的会话
                     game_server.store_player_session(Connect_id, user_id, response.login_info.username, is_tourist=is_tourist)
                     
                     # 发送登录成功的响应
-                    await websocket.send_json(response.dict(exclude_none=True))
+                    await websocket.send_json(response.model_dump(exclude_none=True))
                     
                     # 检测玩家是否需要重连并发送 message 类型的通知
                     await handle_title_message(game_server, Connect_id, {"type": "title/get"}, websocket)
                     await handle_inventory_message(game_server, Connect_id, {"type": "inventory/get"}, websocket)
                     await game_server.check_player_reconnect(Connect_id, user_id)
+                    await game_server.party_manager.reconnected(user_id)
                     continue
                 
-                await websocket.send_json(response.dict(exclude_none=True))
+                await websocket.send_json(response.model_dump(exclude_none=True))
 
+            elif message.get("type", "").startswith("party/"):
+                response = await game_server.party_manager.handle(Connect_id, message)
+                await websocket.send_json(response.model_dump(exclude_none=True))
+            elif message.get("type", "").startswith("chat/"):
+                await handle_conversation_message(game_server, Connect_id, message, websocket)
+            elif message.get("type", "").startswith("reward/"):
+                await handle_redemption_message(game_server, Connect_id, message, websocket)
+            elif message.get("type", "").startswith("mail/"):
+                await handle_mail_message(game_server, Connect_id, message, websocket)
             elif message.get("type", "").startswith("inventory/"):
                 await handle_inventory_message(game_server, Connect_id, message, websocket)
+            elif message.get("type", "").startswith(("shop/", "wallet/")):
+                from .database.commerce_router import handle_commerce_message
+                await handle_commerce_message(game_server, Connect_id, message, websocket)
             elif message.get("type", "").startswith("title/"):
                 await handle_title_message(game_server, Connect_id, message, websocket)
 
@@ -606,6 +740,10 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                 await handle_event_message(game_server, Connect_id, message, websocket)
 
             # 检查是否是游戏状态相关消息（type 字段以 "gamestate/" 开头）
+            elif message.get("type", "").startswith("spectator/"):
+                from .records.spectator import handle_message as handle_match_spectator
+                await handle_match_spectator(game_server, Connect_id, message, websocket)
+
             elif message.get("type", "").startswith("gamestate/"):
                 # 游戏状态相关消息，交由游戏状态路由处理器处理
                 await handle_gamestate_message(game_server, Connect_id, message, websocket)
@@ -625,13 +763,14 @@ async def message_input(websocket: WebSocket, Connect_id: str):
 
             elif message["type"] == "ping":
                 # 心跳/延迟测量：原样回传客户端发送时刻，由客户端自行计算往返时间
+                websocket.acknowledge(message.get("table_epoch"), message.get("table_seq"))
                 pong = Response(
                     type="pong",
                     success=True,
                     message="pong",
                     client_ts=int(message.get("client_ts", 0)),
                 )
-                await websocket.send_json(pong.dict(exclude_none=True))
+                await websocket.send_json(pong.model_dump(exclude_none=True))
 
             elif message["type"] == "get_server_stats":
                 # 获取服务器统计数据
@@ -640,6 +779,7 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                 server_stats = ServerStatsInfo(
                     online_players=stats["online_players"],
                     waiting_rooms=stats["waiting_rooms"],
+                    venue_waiting_rooms=stats["venue_waiting_rooms"],
                     playing_rooms=stats["playing_rooms"],
                     match_playing_games=stats["match_playing_games"],
                 )
@@ -649,7 +789,7 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                     message="获取服务器统计成功",
                     server_stats=server_stats
                 )
-                await websocket.send_json(response.dict(exclude_none=True))
+                await websocket.send_json(response.model_dump(exclude_none=True))
 
             elif message["type"] == "reconnect_response":
                 player = game_server.players.get(Connect_id)
@@ -662,13 +802,13 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                             success=False,
                             message="当前没有可重连的对局"
                         )
-                        await player.websocket.send_json(response.dict(exclude_none=True))
+                        await player.websocket.send_json(response.model_dump(exclude_none=True))
                         logging.info(f"玩家 {user_id} 请求重连，但未找到对应 game_state")
                         continue
 
                     if message.get("reconnect"):
                         # 玩家确认重连：由 game_state.player_reconnect 向该玩家推送 game_start_GB（含当前对局状态）
-                        restored = await game_server.gamestate_manager.player_reconnect(user_id)
+                        restored = await game_server.gamestate_manager.player_reconnect(user_id, connection=player)
                         if not restored:
                             await player.websocket.send_json({"type": "gamestate/closed", "success": False,
                                 "gamestate_id": game_state.gamestate_id, "reason": "unavailable", "message": "当前对局无法重连"})
@@ -678,7 +818,7 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                             success=True,
                             message="重连成功，返回游戏"
                         )
-                        await player.websocket.send_json(response.dict(exclude_none=True))
+                        await player.websocket.send_json(response.model_dump(exclude_none=True))
                         logging.info(f"玩家 {user_id} 重连成功")
                     else:
                         # 放弃后取消重连资格、退出大厅房间，对局结束前仍保留占位。
@@ -688,8 +828,26 @@ async def message_input(websocket: WebSocket, Connect_id: str):
                             success=True,
                             message="已放弃重连"
                         )
-                        await player.websocket.send_json(response.dict(exclude_none=True))
+                        await player.websocket.send_json(response.model_dump(exclude_none=True))
                         logging.info(f"玩家 {user_id} 放弃重连，对局占位保留至结束")
+
+            elif message["type"] == "resync_gamestate":
+                player = game_server.players.get(Connect_id)
+                if player and player.user_id:
+                    await websocket.recover(game_server.gamestate_manager, player, message)
+
+            elif message["type"] == "cancel_timeout_auto_moqie":
+                player = game_server.players.get(Connect_id)
+                if player and player.user_id:
+                    user_id = player.user_id
+                    game_state = game_server.gamestate_manager.get_game_state_by_user_id(user_id)
+                    if game_state is not None:
+                        from .gamestate.public.timeout_hosting import (
+                            clear_timeout_hosting,
+                            notify_timeout_hosting_state,
+                        )
+                        clear_timeout_hosting(game_state, user_id)
+                        await notify_timeout_hosting_state(game_state, user_id, False)
     
     except Exception as e:
         # WebSocket 连接断开或其他异常
@@ -750,7 +908,6 @@ async def _finalize_player_login(
     db_manager.record_user_login_ip(user_id, client_ip)
 
     user_key = await chat_server.hash_username(username)
-    logging.info(f" 生成用户秘钥{user_key} ")
 
     from .response import LoginInfo, UserSettings, UserConfig, RankData
     user_settings_data = db_manager.get_user_settings(user_id)

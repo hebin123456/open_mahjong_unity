@@ -135,6 +135,16 @@ internal static class ChangshaFanText {
 
     public static string FanValue(string subRule, string fanName) {
         if (IsBirdEntry(fanName)) return "结算";
+        if (subRule == ChangshaGameState.ExchangeSixSubRule) {
+            if (fanName == "小胡" || fanName == "四喜") return "2分";
+            if (fanName == "豪华七小对" || fanName == "无对十三将" || fanName == "全幺九") return "2大";
+            if (fanName == "双豪华七小对") return "3大";
+            if (fanName == "三豪华七小对") return "4大";
+            if (FanToDisplayChangsha.ContainsKey(fanName) || fanName == "报听" || fanName == "明牌"
+                || fanName == "十三将" || fanName == "闷杠") return "1大";
+            // 整组说明与逐付款分解已经含实际底分和鸟倍数，不再当成未知单番名显示0番。
+            return "按组结算";
+        }
         return FanToDisplayChangsha.TryGetValue(fanName, out string display) ? display : "0番";
     }
 
@@ -150,5 +160,25 @@ internal static class ChangshaFanText {
             case 4: return "16局";
             default: return $"未知({gameRound})";
         }
+    }
+
+    /// <summary>换六张携带自定义局数时直接展示实际局数，否则沿用风圈换算。</summary>
+    public static string MaxRoundText(RoomInfo room) {
+        if (room != null && room.sub_rule == ChangshaGameState.ExchangeSixSubRule
+            && room.exchange_round_count.HasValue && room.exchange_round_count.Value > 0) {
+            return $"{room.exchange_round_count.Value}局";
+        }
+        return MaxRoundText(room != null ? room.game_round : 0);
+    }
+
+    /// <summary>局内与回放统一从 GameInfo.detailed_config 读取换六张自定义局数。</summary>
+    public static string MaxRoundInfoText(GameInfo info) {
+        if (info != null && info.sub_rule == ChangshaGameState.ExchangeSixSubRule) {
+            var settings = ChangshaRuleSettings.FromGameInfo(info);
+            if (settings.exchange_round_count.HasValue && settings.exchange_round_count.Value > 0) {
+                return $"{settings.exchange_round_count.Value}局";
+            }
+        }
+        return MaxRoundText(info != null ? info.max_round : 0);
     }
 }

@@ -1,10 +1,14 @@
+from ..public.action_window import (
+    expire_optional_claims, highest_action_decided, prepare_action_window, start_waiting_clocks,
+)
 # 等待玩家操作处理
 import asyncio
 from ..public.lifecycle import start_owned_task
-import time
 import logging
+from time import monotonic
 from .action_check import check_action_after_cut, check_action_after_batch_gang_forced_cut, check_action_jiagang, refresh_waiting_tiles
-from .boardcast import broadcast_do_action, broadcast_ready_status, broadcast_ask_other_action
+from .action_check import DISCARD_BUZHANG, RON_ACTIONS
+from .broadcast import broadcast_do_action, broadcast_ready_status, broadcast_ask_other_action
 from ..public.logic_common import get_index_relative_position, next_current_num
 from ..public.game_record_manager import (
     player_action_record_cut,
@@ -28,15 +32,39 @@ from ..public.claim_protection import (
     finalize_claim_protection,
     )
 from ..public.tactical_claim import (
-    init_tactical_round_state,
     apply_tactical_claim_if_needed,
     is_decline_action,
     tactical_mark_player_force_passed,
 )
-from ..public.ask_timing import get_ask_elapsed, note_ask_delivered
-from .boardcast import _send_do_action_payload_to_viewer
+from ..public.ask_timing import get_ask_elapsed
+from .broadcast import _send_do_action_payload_to_viewer
 
 logger = logging.getLogger(__name__)
+
+
+class ClassicActionQueue(asyncio.Queue):
+    """记录收件时已用的时间，避免等待循环晚处理时误判胡牌。"""
+
+    def __init__(self, state, seat):
+        super().__init__()
+        self.state = state
+        self.seat = seat
+
+    def put_nowait(self, action):
+        if (self.state.game_status in ("waiting_action_after_cut", "waiting_sea_bottom")
+                and "_classic_received_elapsed" not in action):
+            action = {**action, "_classic_received_elapsed": get_ask_elapsed(self.state, self.seat)}
+            queued_ron = getattr(self.state, "_queued_tactical_discard_ron", None)
+            recheck = getattr(self.state, "_discard_tactical_recheck", None)
+            if recheck is not None and recheck[0] == self.state.server_action_tick:
+                action["_classic_recheck_received_at"] = monotonic()
+                if self.seat in (queued_ron or ()) or (not self.empty() and action["action_type"] != "force_pass"):
+                    action["_classic_duplicate_recheck_reply"] = True
+            if (queued_ron is not None and action["action_type"] in RON_ACTIONS
+                    and self.state.tactical_action_receipt_valid(self.seat, action)):
+                queued_ron.add(self.seat)
+        super().put_nowait(action)
+
 
 def _find_jiagang_combination_index(player, normal_tile: int) -> int:
     for i, combination in enumerate(player.combination_tiles):
@@ -172,7 +200,7 @@ async def _execute_jiagang_replacement(self, player_index: int, target_tile: int
 
     self.jiagang_tile = normal_jia
     self.prepare_gang_replacement(replacement_count, forced_discard)
-    self.action_dict = check_action_jiagang(self, normal_jia)
+    self.action_dict = check_action_jiagang(self, normal_jia, single_replacement=broadcast_action == "buzhang")
     if any(self.action_dict[i] for i in self.action_dict):
         self.game_status = "waiting_action_qianggang"
     else:
@@ -181,22 +209,10 @@ async def _execute_jiagang_replacement(self, player_index: int, target_tile: int
 
 async def _wait_gang_replacement_ron(self):
     """等待本批所有可荣和玩家选择，接受和牌时保留该玩家全部可胡补牌。"""
-    self._waiting_action_tick = getattr(self, "server_action_tick", None)
-    self.waiting_players_list = [
-        player_index
-        for player_index, actions in self.action_dict.items()
-        if actions
-    ]
+    prepare_action_window(self)
+    start_waiting_clocks(self)
     waiting_players = self.waiting_players_list
     accepted_players = []
-
-    for player_index in waiting_players:
-        note_ask_delivered(self, player_index)
-        # 广播会异步触发 AI，真人也可能立即响应；保留等待入口前已经到达的本批操作。
-        if self.action_queues[player_index].empty():
-            self.action_events[player_index].clear()
-        else:
-            self.action_events[player_index].set()
 
     while waiting_players:
         # 各座位按各自送达时间到期，不能借用另一位玩家的剩余时间继续和牌。
@@ -288,14 +304,9 @@ async def _wait_gang_replacement_ron(self):
 
 async def _wait_gang_replacement_self_hu(self):
     """等待开杠者选择杠上花或过，保留广播期间已到达的操作。"""
-    self._waiting_action_tick = getattr(self, "server_action_tick", None)
+    prepare_action_window(self)
+    start_waiting_clocks(self)
     player_index = self.current_player_index
-    self.waiting_players_list = [player_index]
-    note_ask_delivered(self, player_index)
-    if self.action_queues[player_index].empty():
-        self.action_events[player_index].clear()
-    else:
-        self.action_events[player_index].set()
 
     action_data = None
     while self.player_list[player_index].remaining_time + self.step_time > get_ask_elapsed(self, player_index):
@@ -342,27 +353,20 @@ async def wait_action(self):
     if self.game_status == "waiting_gang_replacement_ron":
         return await _wait_gang_replacement_ron(self)
 
-    self.waiting_players_list = [] # [2,3]
+    prepare_action_window(self)
+    start_waiting_clocks(self)
 
-    # 清空所有队列，防止上一轮残留的事件影响新一轮
-    for i in range(4):
-        while not self.action_queues[i].empty():
-            try:
-                self.action_queues[i].get_nowait()
-                logger.debug(f"清空玩家{i}队列中的残留事件")
-            except:
-                break
-
-    # 遍历所有可行动玩家，获取行动玩家列表和等待时间列表
-    for player_index, action_list in self.action_dict.items():
-        if action_list:  # 如果玩家有可用操作 将玩家加入列表并重置事件状态
-            self.waiting_players_list.append(player_index)
-            self.action_events[player_index].clear()
-
-    for player_index in self.waiting_players_list:
-        note_ask_delivered(self, player_index)
-
-    init_tactical_round_state(self)
+    ordinary_discard = self.game_status == "waiting_action_after_cut"
+    ron_offers = {
+        seat: [action for action in actions if action in RON_ACTIONS]
+        for seat, actions in self.action_dict.items()
+        if ordinary_discard and any(action in RON_ACTIONS for action in actions)
+    }
+    submitted_actions = {} if ron_offers else None
+    expired_claims = {}
+    timed_win_window = bool(ron_offers) or (
+        self.game_status == "waiting_sea_bottom" and getattr(self, "sea_bottom_player_index", None) is not None
+    )
 
     # 如果等待玩家列表不为空且有玩家剩余时间小于(已用时间-步时)，则停止等待
     player_index = None # 保存操作玩家索引 (如果玩家有操作则左侧三个变量有值 否则为None)
@@ -372,10 +376,15 @@ async def wait_action(self):
     # waiting_ready
     timeout_grace = 0 if self.game_status == "waiting_ready" else self.step_time
 
-    while self.waiting_players_list and any(
-        self.player_list[i].remaining_time + timeout_grace > get_ask_elapsed(self, i)
-        for i in self.waiting_players_list
-    ):
+    while self.waiting_players_list:
+        expire_optional_claims(self, expired_claims)
+        if highest_action_decided(self, action_type, collect=RON_ACTIONS if ron_offers else ()):
+            self.waiting_players_list.clear()
+            break
+        if not any(self.player_list[i].remaining_time + timeout_grace > get_ask_elapsed(self, i)
+                   or (timed_win_window and not self.action_queues[i].empty())
+                   for i in self.waiting_players_list):
+            break
 
         # 给每个可行动者创建一个消息队列任务，同时创建一个计时器任务
         task_list = []  # 任务列表
@@ -419,9 +428,17 @@ async def wait_action(self):
                 temp_action_data = dict(temp_action_data)
                 logger.debug(f"复制后: temp_player_index={temp_player_index}, temp_action_data={temp_action_data}")
 
-                used_int_time = int(get_ask_elapsed(self, temp_player_index))
-                if timeout_grace > 0 and used_int_time >= timeout_grace: # 扣除玩家超出步时的时间
-                    self.player_list[temp_player_index].remaining_time -= (used_int_time - timeout_grace)
+                elapsed = get_ask_elapsed(self, temp_player_index)
+                if timed_win_window:
+                    elapsed = temp_action_data.get("_classic_received_elapsed", elapsed)
+                responding_player = self.player_list[temp_player_index]
+                used_int_time = int(elapsed)
+                if timed_win_window and elapsed >= responding_player.remaining_time + timeout_grace:
+                    temp_action_type = "pass"
+                    temp_action_data = {"action_type": "pass"}
+                    responding_player.remaining_time = 0
+                elif timeout_grace > 0 and used_int_time >= timeout_grace: # 扣除玩家超出步时的时间
+                    responding_player.remaining_time -= (used_int_time - timeout_grace)
 
                 if is_decline_action(temp_action_type) and hasattr(self, "record_hu_pass"):
                     self.record_hu_pass(temp_player_index, allowed_actions_before)
@@ -432,13 +449,10 @@ async def wait_action(self):
                 if temp_player_index in self.waiting_players_list:
                     self.waiting_players_list.remove(temp_player_index) # 从玩家等待列表中移除玩家
 
-                # 检查当前操作是否是最高优先级的
-                do_interrupt = True
-                for check_player_index in self.waiting_players_list:
-                    for action in self.action_dict[check_player_index]:
-                        # 如果有其他更高优先级的操作，则继续等待
-                        if self.action_priority[temp_action_type] < self.action_priority[action]:
-                            do_interrupt = False
+                if submitted_actions is not None:
+                    submitted_actions[temp_player_index] = temp_action_type
+                    while not self.action_queues[temp_player_index].empty():
+                        self.action_queues[temp_player_index].get_nowait()
 
                 # 如果action_data为空，添加action_data
                 if not action_data:
@@ -459,8 +473,11 @@ async def wait_action(self):
                     getattr(self, "tactical_call", False)
                     and not is_decline_action(temp_action_type)
                     and self.game_status in ("waiting_action_after_cut", "waiting_action_qianggang")
+                    and not (len(ron_offers) > 1 and any(
+                        seat in ron_offers for seat in self.waiting_players_list
+                    ))
                 )
-                if do_interrupt or tactical_immediate_break:
+                if tactical_immediate_break:
                     self.waiting_players_list = [] # 清空等待列表，强制结束循环
 
     # 等待行为结束,开始处理操作,pass,超时逻辑
@@ -477,33 +494,68 @@ async def wait_action(self):
     else:
         logger.debug("操作超时")
 
-    action_type, player_index, action_data, _ = await apply_tactical_claim_if_needed(
-        self,
-        action_type,
-        player_index,
-        action_data,
-        broadcast_do_action=broadcast_do_action,
-        broadcast_ask_other_action=broadcast_ask_other_action,
-    )
+    confirmed_ron = {
+        seat: action for seat, action in (submitted_actions or {}).items()
+        if action in ron_offers.get(seat, ())
+    }
+    self._discard_tactical_responses = submitted_actions
+    self._queued_tactical_discard_ron = set() if submitted_actions is not None else None
+    try:
+        action_type, player_index, action_data, _ = await apply_tactical_claim_if_needed(
+            self,
+            action_type,
+            player_index,
+            action_data,
+            broadcast_do_action=broadcast_do_action,
+            broadcast_ask_other_action=broadcast_ask_other_action,
+            submitted_actions=submitted_actions,
+        )
+    finally:
+        self._discard_tactical_responses = None
+        self._queued_tactical_discard_ron = None
+        self._discard_tactical_recheck = None
+
+    if ron_offers:
+        submitted_actions.update(confirmed_ron)
+    if ron_offers and hasattr(self, "record_hu_pass"):
+        # 战术再问也可能过胡。超时和明确跳过均按本张原始可胡底分记录。
+        for seat in expired_claims.keys() | submitted_actions.keys():
+            if seat in ron_offers and is_decline_action(submitted_actions.get(seat, expired_claims.get(seat))):
+                self.record_hu_pass(seat, ron_offers[seat])
 
     # 情形处理
     match self.game_status:
         case "waiting_initial_hu":
             if action_data and action_type == "initial_hu":
                 if hasattr(self, "_settle_initial_hu"):
-                    await self._settle_initial_hu(player_index)
+                    selected_types = action_data.get("selected_types")
+                    if selected_types is not None:
+                        await self._settle_initial_hu(player_index, selected_types=selected_types)
+                    else:
+                        await self._settle_initial_hu(player_index)
                 return True
             if action_data and action_type != "pass":
                 logger.error(f"起手胡阶段出现非法操作: action_type={action_type}, action_data={action_data}")
             return True
 
         case "waiting_sea_bottom":
+            if getattr(self, "sea_bottom_player_index", None) is not None:
+                if action_type == "hu_self":
+                    self.player_list[self.current_player_index].hand_tiles.append(self.current_claim_cut_tile)
+                    self.hu_class = "hu_self"
+                    self.game_status = "END"
+                else:
+                    self._offer_sea_bottom_ron()
+                return True
             if action_data and action_type == "sea_bottom":
                 if hasattr(self, "_take_sea_bottom_tile"):
                     await self._take_sea_bottom_tile(player_index)
                 return True
             if action_data and action_type not in ("pass", "sea_bottom"):
                 logger.error(f"海底漫游阶段出现非法操作: action_type={action_type}, action_data={action_data}")
+            # 无人要海底时，记住第一位被询问并选过（或超时）的听牌玩家作为流局下一庄。
+            if getattr(self, "sea_bottom_first_pass_player_index", None) is None:
+                self.sea_bottom_first_pass_player_index = self.current_player_index
             if hasattr(self, "_prepare_next_sea_bottom_choice") and self._prepare_next_sea_bottom_choice():
                 return True
             self.game_status = "END"
@@ -516,7 +568,7 @@ async def wait_action(self):
                 current_player = self.player_list[self.current_player_index]
                 if (
                     getattr(current_player, "open_kong_locked", False)
-                    and action_type not in ("cut", "angang", "hu_self")
+                    and action_type not in ("cut", "angang", "jiagang", "hu_self")
                 ):
                     logger.error(
                         "玩家 %s 开杠锁定期间提交非法动作 %s",
@@ -539,6 +591,8 @@ async def wait_action(self):
                         self.player_list[player_index].discard_tiles.append(cut_item)
                         player_action_record_cut(self,cut_tile = cut_item,is_moqie = is_moqie)
                     self.clear_hu_pass_after_own_discard(player_index)
+                    if hasattr(self, "_tick_initial_hu_reveals"):
+                        self._tick_initial_hu_reveals()
                     # broadcast cut
                     if self.current_player_index == 0:
                         self.xunmu += 1
@@ -630,6 +684,17 @@ async def wait_action(self):
                     player = self.player_list[self.current_player_index]
                     hand = player.hand_tiles
                     draw_slot = has_draw_slot(player)
+                    if getattr(player, "open_kong_locked", False) and (not draw_slot or not hand or normalize_tile(hand[-1]) != normal_jia):
+                        logger.error(
+                            "玩家 %s 开杠锁手期间加杠必须使用刚摸到的第四张: target=%s draw_slot=%s hand_tail=%s",
+                            self.current_player_index,
+                            normal_jia,
+                            draw_slot,
+                            hand[-1] if hand else None,
+                        )
+                        return
+                    if getattr(self, "forced_cut_tiles", []):
+                        await self.discard_unused_gang_replacements_for_kong(normal_jia)
                     is_mo_gang = resolve_is_mo_gang(hand, normal_jia, draw_slot=draw_slot)
                     actual_jia = remove_cut_tile(hand, jiagang_tile, is_mo_gang, draw_slot=draw_slot)
                     clear_draw_slot(player)
@@ -703,6 +768,8 @@ async def wait_action(self):
                     self.player_list[self.current_player_index].discard_tiles.append(cut_item)
                     player_action_record_cut(self,cut_tile = cut_item,is_moqie = is_moqie)
                 self.clear_hu_pass_after_own_discard(self.current_player_index)
+                if hasattr(self, "_tick_initial_hu_reveals"):
+                    self._tick_initial_hu_reveals()
                 # broadcast cut
                 if self.current_player_index == 0:
                     self.xunmu += 1
@@ -815,19 +882,18 @@ async def wait_action(self):
                     elif relative_position == "top":
                         combination_mask = [0,tile_id,1,tile_id,0,tile_id]
 
-                elif action_type == "gang": # [tile_id',tile_id,tile_id',tile_id]
-                    # 保护：明杠需要至少三张 tile_id
+                elif action_type in ("gang", DISCARD_BUZHANG):
+                    # 接第四张开杠或补张，都必须有三张同牌。
                     if self.player_list[player_index].hand_tiles.count(tile_id) < 3:
-                        logger.error(
-                            f"非法gang：玩家{player_index}手牌不足，tile_id={tile_id}, count={self.player_list[player_index].hand_tiles.count(tile_id)}, hand_tiles={self.player_list[player_index].hand_tiles}, action_data={action_data}"
-                        )
+                        logger.error("非法%s：玩家%s没有三张%s", action_type, player_index, tile_id)
                         self.game_status = "deal_card"
                         return
                     self.player_list[player_index].hand_tiles.remove(tile_id)
                     self.player_list[player_index].hand_tiles.remove(tile_id)
                     self.player_list[player_index].hand_tiles.remove(tile_id)
                     self.player_list[player_index].combination_tiles.append(f"g{tile_id}")
-                    self.player_list[player_index].open_kong_locked = True
+                    if action_type == "gang":
+                        self.player_list[player_index].open_kong_locked = True
                     # 获取相对位置 (操作者, 出牌者)
                     relative_position = get_index_relative_position(player_index, self.current_player_index)
                     combination_target = f"g{tile_id}"
@@ -838,27 +904,52 @@ async def wait_action(self):
                     elif relative_position == "top":
                         combination_mask = [0,tile_id,1,tile_id,0,tile_id,0,tile_id]
 
-                elif action_type == "hu_first" or action_type == "hu_second" or action_type == "hu_third": # 终结行为 可能有多人胡的情况
+                elif action_type in RON_ACTIONS:
+                    winners = {
+                        seat: action for seat, action in (submitted_actions or {}).items()
+                        if action in ron_offers.get(seat, ())
+                    }
+                    winners[player_index] = action_type
+                    if len(winners) > 1:
+                        # 每个已报胡座位保留独立结算结果，座次只决定展示顺序。
+                        announcements = getattr(self, "_claim_apply_pending", [])
+                        self.accepted_discard_ron_results = [
+                            {
+                                "winner": seat,
+                                "hu_class": action,
+                                "tile": tile_id,
+                                "result": self.result_dict[action],
+                                "silent": any(
+                                    item["player_index"] == seat and item["apply_action"] == action
+                                    and item["cut_tile"] == tile_id for item in announcements
+                                ),
+                            }
+                            for seat, action in winners.items()
+                        ]
+                        self._claim_apply_pending = [
+                            item for item in announcements
+                            if item["cut_tile"] != tile_id or winners.get(item["player_index"]) != item["apply_action"]
+                        ]
+                        self._tactical_silent_action = False
                     flush_unexecuted_claim_applications(
                         self,
                         tile_id,
                         executed_player=player_index,
                         executed_action_type=action_type,
                     )
-                    had_claim_protection = getattr(self, "_cp_active", False)
-
                     await finalize_claim_protection(self, _send_do_action_payload_to_viewer)
 
-                    # 受保护观众后续帧走 outbound_pipe FIFO，此处不再全局 sleep
-                    # 和牌 （荣和）
-                    self.player_list[player_index].hand_tiles.append(tile_id) # 将和牌牌加入手牌最后一张
-                    self.hu_class = action_type
+                    for seat in winners:
+                        self.player_list[seat].hand_tiles.append(tile_id)
+                    self.waiting_players_list.clear()
+                    self.action_dict = {seat: [] for seat in self.action_dict}
+                    self.hu_class = "discard_multi_ron" if len(winners) > 1 else action_type
                     self.game_status = "END"
                     logger.debug(f"处理和牌操作: player_index={player_index}, action_type={action_type}, hu_class={self.hu_class}, game_status={self.game_status}, tile_id={tile_id}")
                     return
 
                 # 如果发生吃碰杠而不是和牌 则发生转移行为
-                if action_type in ("chi_left", "chi_mid", "chi_right", "peng", "gang"):
+                if action_type in ("chi_left", "chi_mid", "chi_right", "peng", "gang", DISCARD_BUZHANG):
                     if getattr(self, "pending_gang_forced_discard", False):
                         self.prepare_gang_replacement(0, False)
                     discarder_index = self.current_player_index
@@ -873,14 +964,19 @@ async def wait_action(self):
                         executed_player=player_index,
                         executed_action_type=action_type,
                     )
+                    # 接弃牌补张仍是四张明副露，复用明杠的牌面和牌谱协议。
+                    meld_action = "gang" if action_type == DISCARD_BUZHANG else action_type
                     # 牌谱记录碰杠牌
-                    player_action_record_chipenggang(self, action_type=action_type, mingpai_tile=tile_id,
+                    player_action_record_chipenggang(self, action_type=meld_action, mingpai_tile=tile_id,
                                                      action_player=player_index, combination_mask=combination_mask)
                     # 广播碰杠动画
-                    await broadcast_do_action(self,action_list = [action_type],action_player = self.current_player_index,combination_mask = combination_mask,combination_target = combination_target,cut_from_player = discarder_index,cut_tile = tile_id)
+                    await broadcast_do_action(self,action_list = [meld_action],action_player = self.current_player_index,combination_mask = combination_mask,combination_target = combination_target,cut_from_player = discarder_index,cut_tile = tile_id)
                     if action_type == "gang":
                         self.prepare_gang_replacement(getattr(self, "open_kong_replacement_count", 2), True)
                         self.game_status = "deal_card_after_gang" # 转移行为
+                    elif action_type == DISCARD_BUZHANG:
+                        self.prepare_gang_replacement(1, False)
+                        self.game_status = "deal_card_after_gang"
                     else:
                         self.current_claim_cut_tile = None
                         self.game_status = "onlycut_after_action" # 转移行为
@@ -953,6 +1049,8 @@ async def wait_action(self):
                     self.player_list[self.current_player_index].discard_tiles.append(tile_id)
                     player_action_record_cut(self,cut_tile = tile_id,is_moqie = is_moqie)
                     self.clear_hu_pass_after_own_discard(self.current_player_index)
+                    if hasattr(self, "_tick_initial_hu_reveals"):
+                        self._tick_initial_hu_reveals()
                     # 广播切牌动画
                     refresh_waiting_tiles(self, self.current_player_index)
                     pre_action_dict = check_action_after_cut(self, tile_id)
@@ -979,6 +1077,8 @@ async def wait_action(self):
                 # 牌谱记录摸切
                 player_action_record_cut(self,cut_tile = tile_id,is_moqie = is_moqie)
                 self.clear_hu_pass_after_own_discard(self.current_player_index)
+                if hasattr(self, "_tick_initial_hu_reveals"):
+                    self._tick_initial_hu_reveals()
                 refresh_waiting_tiles(self,self.current_player_index) # 更新听牌
                 pre_action_dict = check_action_after_cut(self,tile_id)
                 self.last_draw_was_gang = False

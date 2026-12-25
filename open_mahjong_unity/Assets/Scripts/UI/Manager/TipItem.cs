@@ -35,12 +35,65 @@ public class TipItem : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler,
     private bool _hovered;
     private bool _dismissing;
     private Coroutine _hoverTween;
+    private Coroutine _moveTween;
+    private string _sizedMessage;
+    private RectTransform _stackRect;
+    private float _sizedWidth, _sizedFontSize, _sizedMinSize;
+    private TMP_FontAsset _sizedFont;
+    private FontStyles _sizedStyle;
+    private bool _sizedAuto;
 
     public event Action<TipItem> OnDismissed; // TipStackController 订阅
+    public event Action OnHeightChanged;
 
     /// <summary>设置提示内容并显示。</summary>
     public void ShowMessage(string type, bool success, string message) {
-        messageText.text = message;
+        ShowMessage(type, success, message, null);
+    }
+
+    public void ShowMessage(string type, bool success, string message, string ruleContext) {
+        var localized = messageText.GetComponent<LocalizedPlatformLabel>();
+        if (ruleContext != null) {
+            if (localized == null) localized = messageText.gameObject.AddComponent<LocalizedPlatformLabel>();
+            localized.context = ruleContext;
+        }
+        if (localized != null) { localized.fitTranslation = false; localized.SetSource(message); }
+        else messageText.text = message;
+        messageText.fontSize = 22;
+        messageText.enableAutoSizing = false;
+        messageText.textWrappingMode = TextWrappingModes.Normal;
+        messageText.alignment = TextAlignmentOptions.Center;
+        messageText.color = Color.white;
+        _stackRect = transform.parent as RectTransform;
+        ResizeToMessage();
+    }
+
+    private float MaximumWidth => Mathf.Clamp(_stackRect ? _stackRect.rect.width : 560f, 80f, 560f);
+    private float LayoutFontSize => messageText.enableAutoSizing ? messageText.fontSizeMax : messageText.fontSize;
+
+    private void LateUpdate() {
+        if (messageText && (messageText.text != _sizedMessage || messageText.font != _sizedFont
+            || messageText.fontStyle != _sizedStyle || messageText.enableAutoSizing != _sizedAuto
+            || LayoutFontSize != _sizedFontSize || messageText.fontSizeMin != _sizedMinSize
+            || !Mathf.Approximately(MaximumWidth, _sizedWidth))) ResizeToMessage();
+    }
+
+    private void ResizeToMessage() {
+        messageText.GetComponent<PlatformFontBinding>()?.ApplyIfNeeded();
+        string message = messageText.text;
+        _sizedMessage = message;
+        _sizedFont = messageText.font;
+        _sizedStyle = messageText.fontStyle;
+        _sizedFontSize = LayoutFontSize;
+        _sizedAuto = messageText.enableAutoSizing;
+        _sizedMinSize = messageText.fontSizeMin;
+        _sizedWidth = MaximumWidth;
+        var rect = (RectTransform)transform;
+        float width = Mathf.Min(_sizedWidth, Mathf.Max(180, Mathf.Ceil(messageText.GetPreferredValues(message, 2000, 2000).x) + 30));
+        float height = Mathf.Max(44, Mathf.Ceil(messageText.GetPreferredValues(message, width - 28, 2000).y) + 16);
+        bool heightChanged = !Mathf.Approximately(rect.rect.height, height);
+        rect.sizeDelta = new Vector2(width, height);
+        if (heightChanged) OnHeightChanged?.Invoke();
     }
 
     public void Init(float lifetime) {
@@ -78,6 +131,7 @@ public class TipItem : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler,
 
     private IEnumerator SlideOutRoutine() {
         _dismissing = true;
+        if (_moveTween != null) StopCoroutine(_moveTween);
         _cg.blocksRaycasts = false;
         Vector2 startPos = _rt.anchoredPosition;
         Vector2 endPos = startPos + new Vector2(0f, slideOutOffsetY);
@@ -108,7 +162,9 @@ public class TipItem : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler,
 
     /// <summary>平滑移动到目标 anchoredPosition（由 TipStackController 调用补位）。</summary>
     public Coroutine AnimateToPosition(Vector2 target, float duration) {
-        return StartCoroutine(MoveRoutine(target, duration));
+        if (_dismissing) return null;
+        if (_moveTween != null) StopCoroutine(_moveTween);
+        return _moveTween = StartCoroutine(MoveRoutine(target, duration));
     }
 
     private IEnumerator MoveRoutine(Vector2 target, float duration) {
@@ -118,6 +174,7 @@ public class TipItem : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler,
             yield return null;
         }
         _rt.anchoredPosition = target;
+        _moveTween = null;
     }
 
     // -- 指针事件 --

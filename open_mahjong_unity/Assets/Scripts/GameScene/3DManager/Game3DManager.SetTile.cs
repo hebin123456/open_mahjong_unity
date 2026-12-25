@@ -57,16 +57,15 @@ public partial class Game3DManager : MonoBehaviour {
     /// </summary>
     private float ComputeRowCenterOffset(
         Transform SetPosition,
-        int row,
+        int rowStartIndex,
         int col,
-        int cardsPerRow,
         bool selfHorizontal,
         bool useHandSpacing = false) {
         if (col == 0) return 0f;
         float cumOffset = 0f;
         float prevSlotWidth = -1f;
         for (int j = 0; j < col; j++) {
-            int childIndex = row * cardsPerRow + j;
+            int childIndex = rowStartIndex + j;
             if (childIndex >= SetPosition.childCount) break;
             Tile3D prevTile = SetPosition.GetChild(childIndex).GetComponent<Tile3D>();
             bool prevHorizontal = prevTile != null && prevTile.isRiichiHorizontal;
@@ -79,18 +78,39 @@ public partial class Game3DManager : MonoBehaviour {
         return cumOffset;
     }
 
+    private Vector3 FlowerRowOrigin(Transform target) {
+        // 关西最多拔四张北，整行避开本家操作栏和牌谱工具条。
+        if (selfPosPanel != null && target == selfPosPanel.buhuaPosition &&
+            RuleRegistry.CurrentSubRule == "riichi/kansai")
+            return target.position - BackDirection.normalized * (1.45f * heightSpacing);
+        return target.position;
+    }
+
     // 落牌和自由模式落点提示共用同一套槽位计算，包含换行和河牌横置占宽。
     private Vector3 TableTileSlotPosition(Transform target, Vector3 rowDirection, Vector3 nextRowDirection,
         int cardsPerRow, bool isDiscard, bool horizontal) {
-        int row = target.childCount / cardsPerRow;
-        int col = target.childCount % cardsPerRow;
-        Vector3 origin = isDiscard ? DiscardRowOrigin(target, rowDirection) : target.position;
-        return origin + rowDirection.normalized * ComputeRowCenterOffset(target, row, col, cardsPerRow, horizontal)
+        int index = target.childCount;
+        int row = index / cardsPerRow;
+        int col = index % cardsPerRow;
+        if (isDiscard) {
+            GameRecordManager.ResolveActionRuleContext(null, null, out string roomRule, out string subRule);
+            RuleManifest manifest = RuleRegistry.Resolve(roomRule, subRule) ?? RuleRegistry.Current;
+            string layoutSubRule = string.IsNullOrEmpty(subRule) ? roomRule ?? RuleRegistry.CurrentSubRule : subRule;
+            int firstTenTileRow = manifest?.FirstTenTileDiscardRow?.Invoke(layoutSubRule) ?? 0;
+            if (firstTenTileRow > 0 && row >= firstTenTileRow - 1) {
+                int firstRowIndex = firstTenTileRow - 1;
+                int offset = index - firstRowIndex * cardsPerRow;
+                row = firstRowIndex + offset / 10;
+                col = offset % 10;
+            }
+        }
+        Vector3 origin = isDiscard ? DiscardRowOrigin(target, rowDirection) : FlowerRowOrigin(target);
+        return origin + rowDirection.normalized * ComputeRowCenterOffset(target, index - col, col, horizontal)
             + nextRowDirection.normalized * heightSpacing * row;
     }
 
     // 放置3D卡牌 id-位置-类型-玩家位置（协程版本）
-    private IEnumerator Set3DTileCoroutine(int tileId, Transform SetPosition, string SetType, string PlayerPosition, bool isMoqie = false, bool isRiichi = false) {
+    private IEnumerator Set3DTileCoroutine(int tileId, Transform SetPosition, string SetType, string PlayerPosition, bool isMoqie = false, bool isRiichi = false, bool fastForward = false, bool privateFace = false) {
         Debug.Log($"Set3DTileCoroutine:{tileId} {SetType}, {PlayerPosition}, riichi={isRiichi}");
 
         Vector3 currentPosition = SetPosition.position;
@@ -157,19 +177,25 @@ public partial class Game3DManager : MonoBehaviour {
             RegisterLastDiscard(PlayerPosition, cardObj, tileId);
         }
         // 翻面基准是局部旋转，须在最终父节点下缓存，避免后续翻面把平放牌转进桌面。
-        cardObj.transform.SetParent(SetPosition, worldPositionStays: true);
+        TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, SetPosition);
         // 立直横置标记写入 Tile3D，归还对象池时会被清掉
         Tile3D tile3D = cardObj.GetComponent<Tile3D>();
         if (tile3D != null) {
             tile3D.isRiichiHorizontal = useHorizontalLayout;
-            tile3D.SetConcealedFaceDown(tileId == 0);
+            tile3D.SetConcealedFaceDown(privateFace || tileId == 0);
         }
         cardObj.name = $"Card_{SetPosition.childCount}";
 
-        Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
+        Card3DHoverManager.Instance.RegisterCard(cardObj, privateFace ? 0 : tileId);
 
         if (isMoqie) {
             Card3DHoverManager.Instance.SetCardGrayOverlay(cardObj, Card3DHoverManager.Instance.MoqieOverlayColor, Card3DHoverManager.Instance.MoqieOverlayIntensity);
+        }
+
+        if (fastForward) {
+            StopDiscardMoveCoroutine(PlayerPosition);
+            cardObj.transform.position = currentPosition;
+            yield break;
         }
 
         Vector3 startPosition = GetLastRemovePos(PlayerPosition);
@@ -181,7 +207,9 @@ public partial class Game3DManager : MonoBehaviour {
             // 正常出牌已按玩家串行；仍保留定向取消，供鸣牌取走河牌及重建使用。
             StopDiscardMoveCoroutine(PlayerPosition);
             bool moveCompleted = false;
-            Coroutine moveCo = StartCoroutine(MoveCardFromRemovePosition(cardObj, currentPosition, startPosition, () => moveCompleted = true));
+            Coroutine moveCo = StartCoroutine(MoveCardFromRemovePosition(cardObj, currentPosition, startPosition, () => {
+                moveCompleted = true;
+            }));
             _discardMoveCoroutinesByPlayer[PlayerPosition] = moveCo;
             // Unity 中 yield return 一个被 StopCoroutine 停掉的协程可能不再恢复。
             // 同时等待自然完成或登记被取消，确保吃碰取走飞牌后同家队列仍可继续。
@@ -200,7 +228,7 @@ public partial class Game3DManager : MonoBehaviour {
     }
 
     // 放置3D卡牌 id-位置-类型-玩家位置
-    private void Set3DTile(int tileId, Transform SetPosition, string SetType, string PlayerPosition, bool isMoqie = false, bool isRiichi = false, bool usePresentationCopy = false) {
+    internal void Set3DTile(int tileId, Transform SetPosition, string SetType, string PlayerPosition, bool isMoqie = false, bool isRiichi = false, bool usePresentationCopy = false, bool privateFace = false) {
         Debug.Log($"Set3DTile:{tileId} {SetType}, {PlayerPosition}, riichi={isRiichi}");
 
         Vector3 currentPosition = SetPosition.position;
@@ -259,7 +287,7 @@ public partial class Game3DManager : MonoBehaviour {
             int row = SetPosition.childCount / cardsPerRow;
             int col = SetPosition.childCount % cardsPerRow;
             currentPosition = HandRowOrigin(SetPosition, widthdirection)
-                + widthdirection.normalized * ComputeRowCenterOffset(SetPosition, row, col, cardsPerRow, useHorizontalLayout, true)
+                + widthdirection.normalized * ComputeRowCenterOffset(SetPosition, row * cardsPerRow, col, useHorizontalLayout, true)
                 + heightdirection.normalized * handRowStep * row;
         } else {
             currentPosition = TableTileSlotPosition(SetPosition, widthdirection, heightdirection,
@@ -269,8 +297,9 @@ public partial class Game3DManager : MonoBehaviour {
         currentPosition = PlaceTileOnTable(currentPosition, rotation);
         Debug.Log($"创建卡片 {SetPosition.childCount}, 牌ID: {tileId}");
         // 血流花区存放历次和牌标记，多响时同一张牌会出现多份展示副本。
+        GameRecordManager.ResolveActionRuleContext(null, null, out _, out string presentationSubRule);
         bool xueliuMarker = (SetType == "Buhua" || SetType == "BuhuaWithoutAnimation")
-            && SichuanLobby.IsXueliu(GameSession.Current.SubRule);
+            && SichuanLobby.IsXueliu(presentationSubRule);
         GameObject cardObj = (usePresentationCopy || xueliuMarker)
             ? MahjongObjectPool.Instance.SpawnPresentationTile(tileId, currentPosition, rotation)
             : (tileId == 0 ? MahjongObjectPool.Instance.SpawnBlankTile(currentPosition, rotation) : MahjongObjectPool.Instance.Spawn(tileId, currentPosition, rotation));
@@ -283,11 +312,11 @@ public partial class Game3DManager : MonoBehaviour {
             RegisterLastDiscard(PlayerPosition, cardObj, tileId);
         }
         // 与动画放牌保持相同顺序；重连和牌谱中的反复翻面也使用这个基准。
-        cardObj.transform.SetParent(SetPosition, worldPositionStays: true);
+        TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, SetPosition);
         Tile3D tile3D = cardObj.GetComponent<Tile3D>();
         if (tile3D != null) {
             tile3D.isRiichiHorizontal = useHorizontalLayout;
-            tile3D.SetConcealedFaceDown(tileId == 0);
+            tile3D.SetConcealedFaceDown(privateFace || tileId == 0);
         }
         // 和牌倒牌立牌姿态：牌背统一转 180°（回收时由 Tile3D 复位）。
         if (isRecordSet && tile3D != null) {
@@ -295,7 +324,7 @@ public partial class Game3DManager : MonoBehaviour {
         }
         cardObj.name = $"Card_{SetPosition.childCount}";
 
-        Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
+        Card3DHoverManager.Instance.RegisterCard(cardObj, privateFace ? 0 : tileId);
 
         if (isMoqie) {
             Card3DHoverManager.Instance.SetCardGrayOverlay(cardObj, Card3DHoverManager.Instance.MoqieOverlayColor, Card3DHoverManager.Instance.MoqieOverlayIntensity);

@@ -36,14 +36,17 @@ public sealed class HongqueGameState : GameStateBase {
     private bool tableInitialized;
     private int displayedRound = -1;
     private int lastProcessedEventId;
-    private bool selfHasUnmergedDraw;
     private bool gameEndShown;
+    private Coroutine multiRonSequence;
+    private Coroutine pendingKongResultSequence;
+    private int resultLifecycleRound = -1;
     private string lastActionUiKey;
     private string lastTipsUiKey;
     private int lastDiscardTileId;
     private int lastDiscardPlayerIndex = -1;
 
     private static MonoBehaviour Host => GameSession.Current.Host;
+    private static bool IsSpectating => GameSession.Current.IsRealtimeSpectator;
 
     // ---- IGameState ----
 
@@ -53,14 +56,18 @@ public sealed class HongqueGameState : GameStateBase {
             case "reconnect":
             case "update":
                 ApplyState(response.gamestate_id, response.hongque_state);
-                if (response.hongque_state != null && response.hongque_state.sync_mode == "reconnect") {
-                    AutoReconnect.OnGameRestored();
-                }
-                return true;
+                return response.hongque_state != null && ReferenceEquals(state, response.hongque_state);
             case "ready_status":
                 if (response.ready_status_info != null && EndResultPanel.Instance != null) {
                     EndResultPanel.Instance.UpdateReadyStatus(response.ready_status_info.player_to_ready);
                 }
+                return true;
+            case "game_end":
+                GameEndInfo end = response.game_end_info;
+                if (end == null) return true;
+                gameEndShown = true;
+                LocalRecordStore.SavePushedDetail(end.record_detail);
+                NormalGameStateManager.Instance.GameEnd(end.master_seed, end.commitment, end.salt, end.player_final_data);
                 return true;
             default:
                 return false;
@@ -68,48 +75,146 @@ public sealed class HongqueGameState : GameStateBase {
     }
 
     public override bool TryChooseAction(string actionType) {
+        if (IsActive && IsSpectating) return true;
         return IsActive && TryChooseEncodedAction(actionType);
     }
 
     public override bool TryCutTile(int tileId) {
         if (!IsActive || !HongqueTileVisual.IsHongqueId(tileId)) return false;
+        if (IsSpectating) return true;
         SendDiscard(tileId);
         return true;
     }
 
     public override bool TryConfirmRoundResult() {
         if (!IsActive || !IsRoundEnd) return false;
+        if (IsSpectating) return true;
         ConfirmRoundResult();
         return true;
+    }
+
+    private HongqueScoreHintInfo[] cachedWaitHints = Array.Empty<HongqueScoreHintInfo>();
+    private HongqueScoreHintInfo cachedWinHint;
+    private readonly Dictionary<string, HongqueScoreHintInfo[]> scoreHints = new Dictionary<string, HongqueScoreHintInfo[]>();
+    private string requestedHintKey;
+    private Func<IEnumerable<HongqueScoreHintInfo>> requestedCalculation;
+    private Action<HongqueScoreHintInfo[]> presentRequestedHints;
+    private Coroutine hintRoutine;
+
+    // One calculation in flight. If the player crosses several tiles, only the newest request follows it.
+    private void RequestScoreHints(List<int> hand, List<int[]> melds, int? excluded,
+            Action<HongqueScoreHintInfo[]> present, bool stable = false) {
+        melds ??= new List<int[]>();
+        bool w = HongqueWTips.IsActive;
+        bool colourless = w && HongqueWTips.Colourless;
+        int fan = w ? HongqueWTips.MinimumFan : 0;
+        int points = w ? HongqueWTips.MinimumPoints : 0;
+        string key = $"{w}|{colourless}|{fan}|{points}|{excluded}|{string.Join(",", hand.OrderBy(t => t))}|"
+            + string.Join("/", melds.Select(mask => mask == null ? "" : string.Join(",", mask)));
+        presentRequestedHints = present;
+        if (scoreHints.TryGetValue(key, out var hit)) {
+            requestedHintKey = null;
+            present(hit);
+            return;
+        }
+        if (key == requestedHintKey) return;
+        if (stable && HasProvidedTenpaiTips) {
+            TipsBlock.Instance.HideTipsBlock();
+            TipsContainer.Instance.HideTips();
+        }
+        var tiles = new List<int>(hand);
+        var groups = melds.Select(mask => mask == null ? Array.Empty<int>() : (int[])mask.Clone()).ToList();
+        requestedHintKey = key;
+        requestedCalculation = () => w ? HongqueWTips.ScoreHints(tiles, groups, colourless, fan, points)
+            : HongqueTenpai.StandardScoreHints(tiles, groups, excluded);
+        if (hintRoutine == null) hintRoutine = Host.StartCoroutine(ResolveScoreHints());
+    }
+
+    private IEnumerator ResolveScoreHints() {
+        yield return null;
+        try {
+            while (requestedHintKey != null) {
+                string key = requestedHintKey;
+#if UNITY_WEBGL && !UNITY_EDITOR
+                var rows = new List<HongqueScoreHintInfo>();
+                var slice = System.Diagnostics.Stopwatch.StartNew();
+                foreach (var row in requestedCalculation()) {
+                    if (key != requestedHintKey) break;
+                    if (row != null) rows.Add(row);
+                    if (slice.ElapsedMilliseconds >= 2) {
+                        yield return null;
+                        slice.Restart();
+                    }
+                }
+                if (key != requestedHintKey) continue;
+                var hints = rows.ToArray();
+#else
+                var calculate = requestedCalculation;
+                var job = RuleTips.RunSnapshot(() => calculate().Where(h => h != null).ToArray());
+                while (!job.IsCompleted) yield return null;
+                if (job.IsFaulted) {
+                    Debug.LogException(job.Exception.GetBaseException());
+                    if (requestedHintKey == key) requestedHintKey = null;
+                    continue;
+                }
+                var hints = job.Result;
+#endif
+                if (scoreHints.Count >= 128) scoreHints.Clear();
+                scoreHints[key] = hints;
+                if (requestedHintKey == key) {
+                    requestedHintKey = null;
+                    presentRequestedHints(hints);
+                }
+                yield return null;
+            }
+        } finally {
+            hintRoutine = null;
+        }
+    }
+
+    public override bool HasProvidedTenpaiTips => cachedWaitHints.Length > 0 || cachedWinHint != null;
+
+    public override void RefreshProvidedTenpaiTips() {
+        if (!HasProvidedTenpaiTips || TipsContainer.Instance == null) return;
+        HongqueTipsRenderer.Render(TipsContainer.Instance, cachedWaitHints, cachedWinHint);
+    }
+
+    public override void ClearProvidedTenpaiTips() {
+        requestedHintKey = null;
+        cachedWaitHints = Array.Empty<HongqueScoreHintInfo>();
+        cachedWinHint = null;
     }
 
     /// <summary>切牌预览：按"打出该牌后的手牌"本地算虹雀听牌/番数提示。</summary>
     public override bool TryShowCutPreviewTips(int cutTileId, bool canShow) {
         if (!IsActive || TipsContainer.Instance == null) return false;
+        if (!canShow) return true;
         TableMirror mirror = TableMirror.Current;
         List<int> handAfterDiscard = new List<int>(mirror.SelfHandTiles);
         bool removed = handAfterDiscard.Remove(cutTileId);
-        HongqueScoreHintInfo[] localHints = removed
-            ? HongqueTenpai.BuildScoreHints(handAfterDiscard, mirror.Self.combination_masks, cutTileId)
-            : Array.Empty<HongqueScoreHintInfo>();
-        if (!canShow) return true;
-        if (localHints.Length > 0) {
-            TipsContainer.Instance.SetHongqueCutPreviewHints(localHints, cutTileId);
-            TipsContainer.Instance.hasTips = true;
-            TipsContainer.Instance.ShowTips();
-        } else {
-            TipsContainer.Instance.EndCutPreviewTips();
+        var container = TipsContainer.Instance;
+        container.EndCutPreviewTips();
+        if (removed) {
+            int generation = container.HintGeneration;
+            RequestScoreHints(handAfterDiscard, mirror.Self.combination_masks, cutTileId, hints => {
+                if (container == null || container.HintGeneration != generation || hints.Length == 0) return;
+                HongqueTipsRenderer.RenderCutPreview(container, hints, cutTileId);
+                container.hasTips = true;
+                container.ShowTips();
+            });
         }
         return true;
     }
 
     public override void OnSessionReset() {
+        ResetHintJobs();
+        ClearProvidedTenpaiTips();
+        StopResultSequence();
         state = null;
         gamestateId = null;
         tableInitialized = false;
         displayedRound = -1;
         lastProcessedEventId = 0;
-        selfHasUnmergedDraw = false;
         gameEndShown = false;
         lastActionUiKey = null;
         lastTipsUiKey = null;
@@ -118,6 +223,15 @@ public sealed class HongqueGameState : GameStateBase {
     }
 
     // ---- 权威状态投影 ----
+
+    private void ResetHintJobs() {
+        if (hintRoutine != null && Host != null) Host.StopCoroutine(hintRoutine);
+        hintRoutine = null;
+        requestedHintKey = null;
+        presentRequestedHints = null;
+        requestedCalculation = null;
+        scoreHints.Clear();
+    }
 
     public void ApplyState(string newGamestateId, HongqueStateInfo newState) {
         if (newState == null) return;
@@ -141,6 +255,7 @@ public sealed class HongqueGameState : GameStateBase {
             newState.players = state.players;
             newState.hand = state.hand;
             newState.room_id = state.room_id;
+            newState.room_type = state.room_type;
             newState.max_round = state.max_round;
             newState.round_time = state.round_time;
             newState.step_time = state.step_time;
@@ -149,7 +264,6 @@ public sealed class HongqueGameState : GameStateBase {
         HongqueStateInfo previousState = state;
         if (newMatch) {
             lastProcessedEventId = 0;
-            selfHasUnmergedDraw = false;
             gameEndShown = false;
             lastActionUiKey = null;
             lastTipsUiKey = null;
@@ -157,26 +271,44 @@ public sealed class HongqueGameState : GameStateBase {
             lastDiscardPlayerIndex = -1;
             // 将 126 张牌面的同步磁盘加载集中到开局，避免首次见到某张牌时卡住出牌/摸牌帧。
             HongqueTileVisual.PreloadAllTextures();
-            MahjongObjectPool.Instance?.PrewarmHongquePool();
+            MahjongObjectPool.Instance?.PrewarmHongquePool(newState.sub_rule == HongqueWScoring.SubRule ? 2 : 1);
             HongqueTenpai.ClearCaches();
             HongqueScoring.ClearCaches();
+            HongqueWScoring.ClearCaches();
         }
         gamestateId = newGamestateId;
         state = newState;
 
         bool reconnectRestore = state.sync_mode == "reconnect";
         bool roundStart = state.sync_mode == "round_start";
-        HongqueEventInfo openingDraw = reconnectRestore ? null : FindOpeningDrawEvent(state);
-        if (!tableInitialized || newMatch || reconnectRestore || roundStart) {
+        HongqueEventInfo openingDraw = reconnectRestore ? state.pending_draw : FindOpeningDrawEvent(state);
+        bool rebuildTable = !tableInitialized || newMatch || reconnectRestore || roundStart;
+        if (rebuildTable) {
+            ResetHintJobs();
+            StopResultSequence();
+            gameEndShown = false;
+            // Rebuilding the table also clears controls, even at the same action tick.
+            lastActionUiKey = null;
+            lastTipsUiKey = null;
+            lastDiscardTileId = 0;
+            lastDiscardPlayerIndex = -1;
             GameInfo tableState = BuildGameInfo(openingDraw);
             NormalGameStateManager.Instance.InitializeGame(true, state.message, tableState);
             tableInitialized = true;
             displayedRound = state.round;
-            selfHasUnmergedDraw = false;
             if (openingDraw != null) {
                 ApplyIncrementalEvent(openingDraw);
             }
             MarkEventsProcessed(state);
+            if (state.last_discard != null) {
+                lastDiscardTileId = HongqueTileVisual.FromCode(state.last_discard.tile);
+                lastDiscardPlayerIndex = state.last_discard.player;
+                var gsm = NormalGameStateManager.Instance;
+                if (gsm.indexToPosition.TryGetValue(lastDiscardPlayerIndex, out string discardPosition)) {
+                    gsm.lastDiscardPlayerPosition = discardPosition;
+                    Game3DManager.Instance.SyncRecordLastDiscardForRon(discardPosition, lastDiscardTileId);
+                }
+            }
         } else if (state.phase == "round_end" || state.phase == "game_end") {
             // The hand/table mutations have already arrived as incremental
             // events.  Settlement is an overlay and must not rebuild the table.
@@ -186,12 +318,13 @@ public sealed class HongqueGameState : GameStateBase {
             // protocol error, never permission to reconstruct the table.
             ApplyEventBatch(state);
         }
-        ShowRoundResult(previousState, state);
+        ShowRoundResult(previousState, state, rebuildTable);
         if (state.phase == "round_end" || state.phase == "game_end") {
             // Settlement owns the UI until the shared ready phase completes.
             // Do not let the generic no-action branch manufacture a new timer.
             NormalGameStateManager.Instance.SwitchCurrentPlayer("None", "ClearAction", 0);
             if (state.phase == "game_end") {
+                requestedHintKey = null;
                 ShowGameEnd(state);
             } else {
                 ApplyRuleTips();
@@ -219,6 +352,9 @@ public sealed class HongqueGameState : GameStateBase {
             return false;
         }
         if (encodedAction == HongqueActionWords.Win) Send("win");
+        else if (encodedAction.StartsWith(HongqueActionWords.WinPrefix)) {
+            Send("win", null, encodedAction.Substring(HongqueActionWords.WinPrefix.Length));
+        }
         else if (encodedAction == HongqueActionWords.Supplement) Send("supplement");
         else if (encodedAction == HongqueActionWords.Pass) Send("pass");
         else if (encodedAction == HongqueActionWords.ForcePass) Send("force_pass");
@@ -245,12 +381,14 @@ public sealed class HongqueGameState : GameStateBase {
     }
 
     private async void Send(string action, string tile = null, string candidateId = null) {
+        if (!IsActive || IsSpectating || NetworkManager.Instance?.TableInputHeld == true) return;
         try {
             var request = new {
                 type = "gamestate/hongque/action",
                 gamestate_id = gamestateId,
                 action_tick = state.action_tick,
                 action,
+                settlement_id = action == "ready" ? SettlementSync.ResultId : null,
                 tile,
                 candidate_id = candidateId,
             };
@@ -267,18 +405,18 @@ public sealed class HongqueGameState : GameStateBase {
             return;
         }
         List<string> actions = new List<string>();
-        string[] legalActions = state.legal_actions ?? Array.Empty<string>();
+        string[] legalActions = IsSpectating ? Array.Empty<string>() : state.legal_actions ?? Array.Empty<string>();
         if (legalActions.Contains("discard")) actions.Add("cut");
-        if (legalActions.Contains("win")) actions.Add(HongqueActionWords.Win);
+        if (legalActions.Contains("win")) actions.Add(HongqueActionWords.WinAction(GetCandidates("win"), true));
         if (legalActions.Contains("supplement")) actions.Add(HongqueActionWords.Supplement);
         if (state.candidates != null) {
             if (legalActions.Contains("kong") && state.candidates.Any(item => item?.kind == "kong")) {
                 actions.Add(HongqueActionWords.GroupPrefix + "kong");
             }
             if (legalActions.Contains("claim")) {
-                HongqueCandidateInfo ron = state.candidates.FirstOrDefault(item => item?.kind == "win");
-                if (ron != null) actions.Add(HongqueActionWords.ClaimPrefix + ron.id);
-                foreach (string kind in new[] { "rainbow", "triplet", "sequence" }) {
+                string ron = HongqueActionWords.WinAction(GetCandidates("win"), false);
+                if (ron != null) actions.Add(ron);
+                foreach (string kind in new[] { "double", "triplet", "rainbow", "sequence" }) {
                     if (state.candidates.Any(item => item?.kind == kind)) actions.Add(HongqueActionWords.GroupPrefix + kind);
                 }
             }
@@ -311,6 +449,11 @@ public sealed class HongqueGameState : GameStateBase {
             gsm.SwitchCurrentPlayer(
                 "self", switchType, state.remaining_time, state.you,
                 false, null, state.step_remaining);
+        } else if (IsSpectating) {
+            gsm.SwitchCurrentPlayer("None", "ClearAction", 0);
+            if (gsm.indexToPosition.TryGetValue(state.current_player, out string position)) {
+                BoardCanvas.Instance.ShowCurrentPlayer(position, state.wall_count);
+            }
         } else if (state.phase != "turn") {
             // resolving 是出牌事件与鸣牌询问之间的中间帧；claim 无操作表示本家
             // 已经回答。两者都只能清理输入，不能用 AskHandAction(0, ...)
@@ -345,35 +488,57 @@ public sealed class HongqueGameState : GameStateBase {
             state.action_tick.ToString(),
             state.phase ?? string.Empty,
             state.tips.ToString(),
+            state.count_tips.ToString(),
             state.current_player.ToString(),
             state.you.ToString(),
-            state.win_hint?.tile ?? string.Empty,
+            state.local_win_context?.tile ?? state.win_hint?.tile ?? string.Empty,
+            state.local_win_context?.self_draw.ToString() ?? string.Empty,
+            state.local_win_context?.before_first_discard.ToString() ?? string.Empty,
+            state.wall_count.ToString(),
             lastDiscardTileId.ToString(),
             handKey,
             meldKey
         });
         if (tipsUiKey == lastTipsUiKey) return;
         lastTipsUiKey = tipsUiKey;
-        if (!state.tips || state.phase == "round_end" || state.phase == "game_end") {
+        if (!(state.tips || state.count_tips) || state.phase == "round_end" || state.phase == "game_end") {
             TipsBlock.Instance.HideTipsBlock();
             TipsContainer.Instance.HideTips();
             return;
         }
         HongqueScoreHintInfo[] waits = Array.Empty<HongqueScoreHintInfo>();
-        bool showStableWaits = state.win_hint == null
+        HongqueScoreHintInfo winHint = state.win_hint;
+        if (state.local_win_context != null && gsm != null && gsm.player_to_info != null
+                && gsm.player_to_info.TryGetValue("self", out PlayerInfoClass currentMelds)) {
+            winHint = HongqueScoring.BuildWinHint(gsm.selfHandTiles,
+                currentMelds.combination_masks, state.local_win_context);
+        }
+        bool showStableWaits = winHint == null
             && (state.phase == "turn" || state.phase == "claim")
             && !(state.phase == "turn" && state.current_player == state.you);
         if (showStableWaits && gsm != null && gsm.player_to_info != null
                 && gsm.player_to_info.TryGetValue("self", out PlayerInfoClass selfMelds)) {
-            waits = HongqueTenpai.BuildScoreHints(
+            RequestScoreHints(
                 gsm.selfHandTiles,
                 selfMelds.combination_masks,
-                lastDiscardPlayerIndex == state.you ? lastDiscardTileId : (int?)null);
-        }
-        if (state.win_hint != null || waits.Length > 0) {
-            TipsBlock.Instance.ShowHongqueTips(waits, state.win_hint);
+                lastDiscardPlayerIndex == state.you ? lastDiscardTileId : (int?)null,
+                result => PresentRuleHints(result, null), stable: true);
             return;
         }
+        requestedHintKey = null;
+        PresentRuleHints(waits, winHint);
+    }
+
+    private void PresentRuleHints(HongqueScoreHintInfo[] waits, HongqueScoreHintInfo winHint) {
+        if (winHint != null || waits.Length > 0) {
+            cachedWaitHints = waits ?? Array.Empty<HongqueScoreHintInfo>();
+            cachedWinHint = winHint;
+            TipsContainer.Instance.SetCustomWaitingTiles(HongqueTipsRenderer.ExtractWaitingTileIds(cachedWaitHints, cachedWinHint));
+            HongqueTipsRenderer.Render(TipsContainer.Instance, cachedWaitHints, cachedWinHint);
+            TipsBlock.Instance.ShowProvidedTips();
+            return;
+        }
+        ClearProvidedTenpaiTips();
         TipsBlock.Instance.HideTipsBlock();
         TipsContainer.Instance.HideTips();
     }
@@ -409,6 +574,7 @@ public sealed class HongqueGameState : GameStateBase {
             case "sequence":
             case "triplet":
             case "rainbow":
+            case "double":
             case "kong":
             case "presence":
             case "self_draw":
@@ -437,11 +603,6 @@ public sealed class HongqueGameState : GameStateBase {
         if (actionEvent.type == "draw" || actionEvent.type == "supplement") {
             bool isSupplement = actionEvent.type == "supplement";
             int tileId = string.IsNullOrEmpty(actionEvent.tile) ? 0 : HongqueTileVisual.FromCode(actionEvent.tile);
-            if (actionEvent.player == state.you && selfHasUnmergedDraw) {
-                // 补牌可以在同一回合连续发生。先把上一张摸牌收进主列，随后
-                // deal_tile 才能把新牌放到唯一的最右摸牌位；两步均走原手牌队列。
-                GameCanvas.Instance.ChangeHandCards("ReSetHandCards", 0, null, null);
-            }
             if (isSupplement && gsm.indexToPosition.TryGetValue(actionEvent.player, out string supplementPosition)) {
                 // 补牌不移出花牌：使用专属报声，再由静音的补牌摸牌动作加入新张。
                 GameCanvas.Instance.ShowActionDisplay(supplementPosition, HongqueActionWords.Supplement, RuleId);
@@ -452,7 +613,6 @@ public sealed class HongqueGameState : GameStateBase {
                 new[] { isSupplement ? "deal_buhua_tile" : "deal_tile" },
                 actionEvent.player, null, null, null, null,
                 tileId, null, null, null, null, isSilent: isSupplement);
-            if (actionEvent.player == state.you) selfHasUnmergedDraw = true;
             return;
         }
         if (actionEvent.type == "discard") {
@@ -462,7 +622,6 @@ public sealed class HongqueGameState : GameStateBase {
             gsm.DoAction(
                 new[] { "cut" }, actionEvent.player, tileId, null, null, actionEvent.cut_class,
                 null, null, null, null, null, isSilent: false);
-            if (actionEvent.player == state.you) selfHasUnmergedDraw = false;
             return;
         }
 
@@ -483,7 +642,7 @@ public sealed class HongqueGameState : GameStateBase {
         int claimedTile = HongqueTileVisual.FromCode(actionEvent.tile);
         int[] meldMask = BuildMeldMask(actionEvent);
         string baseKind = string.IsNullOrEmpty(actionEvent.base_kind) ? actionEvent.type : actionEvent.base_kind;
-        bool rainbow = actionEvent.type == "rainbow";
+        bool rainbow = actionEvent.type == "rainbow" || actionEvent.type == "double";
         bool claimApplied = actionEvent.silent;
         string tableAction = baseKind == "triplet" ? "peng" : "chi_left";
         int[] meldTiles = ConvertTiles(actionEvent.tiles);
@@ -494,10 +653,9 @@ public sealed class HongqueGameState : GameStateBase {
             null, null, null, meldMask, target,
             isSilent: rainbow || claimApplied, cut_from_player: actionEvent.from_player);
         NormalizeHongqueMeldMasks(actionEvent.player);
-        if (actionEvent.player == state.you) selfHasUnmergedDraw = false;
         if (rainbow && !claimApplied
                 && gsm.indexToPosition.TryGetValue(actionEvent.player, out string position)) {
-            GameCanvas.Instance.ShowActionDisplay(position, HongqueActionWords.Rainbow, RuleId);
+            GameCanvas.Instance.ShowActionDisplay(position, actionEvent.type == "double" || actionEvent.kind == "double" ? HongqueActionWords.Double : HongqueActionWords.Rainbow, RuleId);
         }
     }
 
@@ -512,8 +670,8 @@ public sealed class HongqueGameState : GameStateBase {
             return;
         }
         string kind = string.IsNullOrEmpty(actionEvent.kind) ? actionEvent.base_kind : actionEvent.kind;
-        if (kind == "rainbow") {
-            GameCanvas.Instance.ShowActionDisplay(position, HongqueActionWords.Rainbow, RuleId);
+        if (kind == "rainbow" || kind == "double") {
+            GameCanvas.Instance.ShowActionDisplay(position, actionEvent.type == "double" || actionEvent.kind == "double" ? HongqueActionWords.Double : HongqueActionWords.Rainbow, RuleId);
             return;
         }
         string action = kind == "win" ? "hu" : (kind == "triplet" ? "peng" : "chi_left");
@@ -560,7 +718,7 @@ public sealed class HongqueGameState : GameStateBase {
             if (mask[i] != 0) meldTiles.Add(mask[i]);
         }
         string oldCode = playerInfo.combination_tiles[actionEvent.meld_index];
-        HongqueMeldShape shape = HongqueScoring.ClassifyMeld(meldTiles);
+        HongqueMeldShape shape = HongqueWTips.IsActive ? HongqueWScoring.Classify(meldTiles) : HongqueScoring.ClassifyMeld(meldTiles);
         string prefix = shape == null
             ? (oldCode.Length > 0 ? oldCode[0].ToString() : "s")
             : (shape.Kind == "triplet" ? "k" : shape.Kind == "rainbow" ? "h" : "s");
@@ -570,27 +728,21 @@ public sealed class HongqueGameState : GameStateBase {
         playerInfo.combination_tiles[actionEvent.meld_index] = prefix + firstTile;
         playerInfo.combination_masks[actionEvent.meld_index] = ToVerticalMeldMask(mask.ToArray());
 
-        // 移出本次加入手牌的手牌：self 同步 2D/3D 手牌，其它家只减计数。
+        // 逻辑手牌立即消费；可见的删牌、移入副露与报声由同一家动画队列按步完成。
         for (int i = 0; i < addedCodes.Length; i++) {
             int tileId = HongqueTileVisual.FromCode(addedCodes[i]);
             if (position == "self") {
                 gsm.selfHandTiles.Remove(tileId);
-                GameCanvas.Instance.ChangeHandCards("RemoveJiagangCard", tileId, null, null);
             } else {
                 playerInfo.hand_tiles_count = Mathf.Max(0, playerInfo.hand_tiles_count - 1);
             }
-            // 虹雀杠不走通用“加杠后摸牌”流程，但桌面 3D 手牌仍须实减一张并收拢。
-            Game3DManager.Instance.RemoveHongqueKongHandTile(position, tileId);
         }
         if (position == "self") {
             playerInfo.hand_tiles_count = gsm.selfHandTiles.Count;
         }
 
-        // 声音/动作字样 + 按权威数据重建该家全部副露。
-        SoundManager.Instance.PlayActionSound(position, "gang");
-        GameCanvas.Instance.ShowActionDisplay(position, "gang", "hongque");
-        Game3DManager.Instance.RebuildPlayerMelds(position);
-        selfHasUnmergedDraw = false;
+        Game3DManager.Instance.PlayHongqueKong(position, ConvertTiles(addedCodes),
+            playerInfo.combination_masks, actionEvent.meld_index);
     }
 
     private static int[] ToVerticalMeldMask(int[] mask) {
@@ -634,9 +786,35 @@ public sealed class HongqueGameState : GameStateBase {
         Send("ready");
     }
 
-    private void ShowRoundResult(HongqueStateInfo previous, HongqueStateInfo current) {
+    private void StopResultSequence() {
+        resultLifecycleRound = -1;
+        if (pendingKongResultSequence != null && Host != null) Host.StopCoroutine(pendingKongResultSequence);
+        pendingKongResultSequence = null;
+        if (multiRonSequence != null && Host != null) Host.StopCoroutine(multiRonSequence);
+        multiRonSequence = null;
+        RoundEndPresentation.Instance?.StopActiveSequence();
+    }
+
+    private void ShowRoundResult(HongqueStateInfo previous, HongqueStateInfo current, bool restored) {
         if (current?.round_result == null || current.phase != "round_end") return;
-        if (previous != null && previous.phase == "round_end" && previous.action_tick == current.action_tick) return;
+        if (resultLifecycleRound != current.round && current.round_result.winner_indices?.Length > 0
+                && current.round_result.winners?.Length > 0) {
+            // 接受结算即开始缓存 ready；杠字、语音和倒牌都属于本轮结算生命周期。
+            // 同轮重入只恢复演出，不得再次清空等待期间已收到的准备状态。
+            EndResultPanel.Instance?.BeginGameResultLifecycle();
+            resultLifecycleRound = current.round;
+        }
+        if (!restored && Game3DManager.Instance != null && Game3DManager.Instance.HasPendingHongqueWinAnnouncement) {
+            // 连续杠批次紧跟自摸结算时，包括空手和也必须先完成每张牌的落位。
+            // 在 SettlementSync 消费结果之前等待，避免 ready 更新重复启动或提前显示分数。
+            if (pendingKongResultSequence == null)
+                pendingKongResultSequence = Host.StartCoroutine(ShowResultAfterTableAnimations(previous, current));
+            return;
+        }
+        if (pendingKongResultSequence != null) return;
+        if (!SettlementSync.Present(SettlementSync.Current, restored)) return;
+        if (!restored && previous != null && previous.phase == "round_end"
+                && previous.round == current.round && previous.action_tick == current.action_tick) return;
         int[] winners = current.round_result.winner_indices ?? Array.Empty<int>();
         NormalGameStateManager gsm = NormalGameStateManager.Instance;
         if (current.round_result.scores == null || current.round_result.scores.Count != 4) {
@@ -647,7 +825,7 @@ public sealed class HongqueGameState : GameStateBase {
         gsm.SwitchCurrentPlayer("None", "ClearAction", 0);
         TipsBlock.Instance?.HideTipsBlock();
         TipsContainer.Instance?.HideTips();
-        RecordScoreboardSettlements(current, scores);
+        RecordScoreboardSettlements(current, restored);
         foreach (KeyValuePair<int, string> seat in gsm.indexToPosition) {
             if (scores.TryGetValue(seat.Key, out int score) && gsm.player_to_info.TryGetValue(seat.Value, out PlayerInfoClass info)) {
                 info.score = score;
@@ -659,13 +837,16 @@ public sealed class HongqueGameState : GameStateBase {
             return;
         }
         if (current.round_result.winners == null || current.round_result.winners.Length == 0) return;
-
+        if (restored) {
+            HongqueWinnerResultInfo last = current.round_result.winners.LastOrDefault(item => item != null);
+            if (last != null) PresentHuResult(last, scores, current, finalPanel: true);
+            return;
+        }
         if (current.round_result.multi_ron && current.round_result.winners.Length > 1) {
             // 多家和：按服务端座位顺序依次展示每位赢家的结算面板，
             // 中间面板自动关闭，最后一家才进入确认/准备阶段。
-            EndResultPanel.Instance?.BeginGameResultLifecycle();
             EndResultPanel.Instance?.SetReadyStatusVisible(false);
-            Host.StartCoroutine(ShowMultiRonSequence(current, scores));
+            multiRonSequence = Host.StartCoroutine(ShowMultiRonSequence(current, scores));
             return;
         }
 
@@ -677,36 +858,53 @@ public sealed class HongqueGameState : GameStateBase {
         PresentHuResult(result, scores, current, finalPanel: true);
     }
 
-    private static void RecordScoreboardSettlements(
-        HongqueStateInfo current, Dictionary<int, int> finalScores) {
+    private IEnumerator ShowResultAfterTableAnimations(HongqueStateInfo previous, HongqueStateInfo current) {
+        int generation = Game3DManager.Instance.RecordHandAnimationVersion;
+        while (Game3DManager.Instance != null && Game3DManager.Instance.HasPendingHongqueWinAnnouncement) {
+            yield return null;
+            if (Game3DManager.Instance == null || generation != Game3DManager.Instance.RecordHandAnimationVersion) {
+                pendingKongResultSequence = null;
+                yield break;
+            }
+        }
+        pendingKongResultSequence = null;
+        if (state != null && state.phase == "round_end" && state.round == current.round)
+            ShowRoundResult(previous, current, restored: false);
+    }
+
+    private static void RecordScoreboardSettlements(HongqueStateInfo current, bool restored) {
         NormalGameStateManager gsm = NormalGameStateManager.Instance;
         if (gsm == null || current?.round_result == null) return;
         HongqueWinnerResultInfo[] winners = current.round_result.winners
             ?? Array.Empty<HongqueWinnerResultInfo>();
-        if (winners.Length == 0) {
-            gsm.AppendExternalRoundSettlementSnapshot(
-                -1, finalScores, 0, Array.Empty<string>(), "liuju",
-                Array.Empty<int>(), Array.Empty<int[]>(), null,
-                new Dictionary<int, int>());
-            return;
+        int count = Math.Max(1, winners.Length);
+        int scoreRows = gsm.player_to_info.Values.Max(info => info.score_history?.Count ?? 0);
+        if (restored) {
+            // Full snapshots already include these score rows. Restore only their
+            // explanations, without adding scores or duplicate history entries.
+            while (gsm.roundSettlementHistory.Count < scoreRows) gsm.roundSettlementHistory.Add(null);
         }
-        // 服务端 score_history 按整局只追加一行；多家和的逐家面板仍分别展示，
-        // 但计分板必须合并成同一局的一行，否则下一局同步时行数不一致会清空快照。
-        int primaryWinnerIndex = current.round_result.winner_indices?.FirstOrDefault()
-            ?? winners.FirstOrDefault(item => item != null)?.player
-            ?? -1;
-        HongqueWinnerResultInfo result = winners.FirstOrDefault(
-            item => item != null && item.player == primaryWinnerIndex)
-            ?? winners.FirstOrDefault(item => item != null);
-        if (result == null) return;
-        string huClass = current.round_result.reason == "self_draw" ? "hu_self" : "hu";
-        Dictionary<int, int> roundChanges = current.round_result.score_changes != null
-            ? new Dictionary<int, int>(current.round_result.score_changes)
-            : new Dictionary<int, int>();
-        gsm.AppendExternalRoundSettlementSnapshot(
-            result.player, finalScores, result.points, BuildFanTokens(result), huClass,
-            ConvertTiles(result.hand), BuildResultMeldMasks(result.melds),
-            result.@base, roundChanges);
+        for (int i = 0; i < count; i++) {
+            HongqueWinnerResultInfo result = winners.Length == 0 ? null : winners[i];
+            int winner = result?.player ?? -1;
+            var changes = new Dictionary<int, int>();
+            foreach (int seat in gsm.indexToPosition.Keys)
+                changes[seat] = result?.score_changes != null && result.score_changes.TryGetValue(seat, out int delta) ? delta : 0;
+            string huClass = result == null ? "liuju"
+                : current.round_result.reason == "self_draw" ? "hu_self" : "hu";
+            string username = winner >= 0 ? gsm.player_to_info[gsm.indexToPosition[winner]].username : "";
+            var snapshot = ScoreHistorySettlementHelper.CreateFromShowResult(
+                gsm.subRule, huClass, winner, username, result?.points ?? 0, BuildFanTokens(result),
+                ConvertTiles(result?.hand), BuildResultMeldMasks(result?.melds),
+                result?.@base, null, null, changes);
+            if (restored) {
+                int row = scoreRows - count + i;
+                if (row >= 0) gsm.roundSettlementHistory[row] = snapshot;
+            } else {
+                SettlementPresenter.Current.AppendScoreboard(snapshot, changes);
+            }
+        }
+        GameSceneUIManager.Instance.UpdateScoreRecord();
     }
 
     private static string[] BuildFanTokens(HongqueWinnerResultInfo result) {
@@ -724,16 +922,11 @@ public sealed class HongqueGameState : GameStateBase {
         Dictionary<int, int[]> simultaneousHuHands = results
             .Where(item => item != null)
             .ToDictionary(item => item.player, item => ConvertTiles(item.hand));
-        // 多家和开始时先把计分板还原到本局结算前；随后每张面板只加入当前赢家得分。
-        // 避免统一倒牌期间提前看到所有赢家的最终分数。
+        // Reconstruct the pre-settlement scores, then apply each authoritative
+        // winner row in order, including that hand's discarder penalty.
         Dictionary<int, int> initialScores = new Dictionary<int, int>(finalScores);
-        for (int i = 0; i < order.Length; i++) {
-            int player = order[i];
-            if (current.round_result.score_changes != null
-                    && current.round_result.score_changes.TryGetValue(player, out int points)
-                    && initialScores.ContainsKey(player)) {
-                initialScores[player] -= points;
-            }
+        foreach (var change in current.round_result.score_changes) {
+            if (initialScores.ContainsKey(change.Key)) initialScores[change.Key] -= change.Value;
         }
         foreach (KeyValuePair<int, string> seat in gsm.indexToPosition) {
             if (initialScores.TryGetValue(seat.Key, out int score)
@@ -748,40 +941,15 @@ public sealed class HongqueGameState : GameStateBase {
             if (result == null) continue;
             bool isLast = i == order.Length - 1;
             EndResultPanel.Instance?.SetReadyStatusVisible(isLast);
-            // 本阶段增减：只带当前赢家自己的加分（虹雀不扣分，无扣分项）。
-            // 不能把 round_result.score_changes（所有赢家合并）传给面板，
-            // 否则第一家就会把后续赢家的变更一起展示出来。
-            // EndResultPanel 进入本流程前，本地分数已经同步为整局最终分。
-            // 因此必须显式给所有玩家写入本阶段 delta=0；若省略后续赢家，通用解析器会把
-            // “阶段分数尚未包含其和牌得分”误判为一次负分变化。
-            // score_changes 使用 original_player_index 键，与通用结算面板的优先解析口径一致。
             Dictionary<int, int> stageScoreChanges = new Dictionary<int, int>();
             foreach (KeyValuePair<int, string> seat in gsm.indexToPosition) {
+                int delta = result.score_changes.TryGetValue(seat.Key, out int value) ? value : 0;
+                initialScores[seat.Key] += delta;
                 if (gsm.player_to_info.TryGetValue(seat.Value, out PlayerInfoClass playerInfo)) {
-                    stageScoreChanges[playerInfo.original_player_index] = 0;
+                    stageScoreChanges[playerInfo.original_player_index] = delta;
                 }
             }
-            if (current.round_result.score_changes != null
-                    && current.round_result.score_changes.TryGetValue(result.player, out int winnerPoints)
-                    && winnerPoints != 0) {
-                if (gsm.indexToPosition.TryGetValue(result.player, out string winnerPosition)
-                        && gsm.player_to_info.TryGetValue(winnerPosition, out PlayerInfoClass winnerInfo)) {
-                    stageScoreChanges[winnerInfo.original_player_index] = winnerPoints;
-                } else {
-                    stageScoreChanges[result.player] = winnerPoints;
-                }
-            }
-            // 阶段分数 = 最终分 - 尚未结算赢家的得分（虹雀赢家仅自加得分，无交叉支付）。
-            Dictionary<int, int> stageScores = new Dictionary<int, int>(finalScores);
-            for (int j = i + 1; j < order.Length; j++) {
-                int laterPlayer = order[j];
-                int laterPoints = current.round_result.score_changes != null
-                    && current.round_result.score_changes.TryGetValue(laterPlayer, out int p)
-                    ? p : 0;
-                if (stageScores.ContainsKey(laterPlayer)) {
-                    stageScores[laterPlayer] -= laterPoints;
-                }
-            }
+            Dictionary<int, int> stageScores = new Dictionary<int, int>(initialScores);
             yield return PresentHuResultCoroutine(
                 result, stageScores, stageScoreChanges, current, isLast,
                 i == 0 ? simultaneousHuHands : null,
@@ -800,16 +968,23 @@ public sealed class HongqueGameState : GameStateBase {
         string[] fanTokens = BuildFanTokens(result);
         string huClass = current.round_result.reason == "self_draw" ? "hu_self" : "hu";
         // 与其他麻将规则共用完整结算链：清操作与提示 -> 和牌字样/音效 -> 3D 倒牌 -> 结算面板。
-        // room_rule=hongque 会使用普通荣和的原地倒牌，不会进入国标“从河里拿回和牌张”的分支。
+        // 荣和复用河牌移入流程，计分用完整手牌只传给通用结算，不改变桌面手牌数据。
         yield return RoundEndPresentation.Instance.PresentHuResultSequenceCoroutine(
             result.player, scores, result.points, fanTokens, huClass,
             ConvertTiles(result.hand), Array.Empty<int>(),
             BuildResultMeldMasks(result.melds),
             result.@base, null, null, stageScoreChanges,
             isSilent: current.round_result.silent,
+            hepaiTile: ResolveWinningPresentationTile(result),
             finalPanel: finalPanel,
             simultaneousHuHands: simultaneousHuHands,
             skipHandReveal: skipHandReveal);
+    }
+
+    private static int ResolveWinningPresentationTile(HongqueWinnerResultInfo result) {
+        // 0 保留旧协议的默认行为；-1 表示新协议明确说明没有独立和牌张。
+        if (!result.HasWinningTile) return 0;
+        return string.IsNullOrEmpty(result.winning_tile) ? -1 : HongqueTileVisual.FromCode(result.winning_tile);
     }
 
     private void PresentHuResult(
@@ -819,13 +994,14 @@ public sealed class HongqueGameState : GameStateBase {
         string[] fanTokens = BuildFanTokens(result);
         string huClass = current.round_result.reason == "self_draw" ? "hu_self" : "hu";
         // 与其他麻将规则共用完整结算链：清操作与提示 -> 和牌字样/音效 -> 3D 倒牌 -> 结算面板。
-        // room_rule=hongque 会使用普通荣和的原地倒牌，不会进入国标“从河里拿回和牌张”的分支。
+        // 荣和复用河牌移入流程，计分用完整手牌只传给通用结算，不改变桌面手牌数据。
         RoundEndPresentation.Instance.PresentHuResultSequence(
             result.player, scores, result.points, fanTokens, huClass,
             ConvertTiles(result.hand), Array.Empty<int>(),
             BuildResultMeldMasks(result.melds),
             result.@base, null, null, current.round_result.score_changes,
             isSilent: current.round_result.silent,
+            hepaiTile: ResolveWinningPresentationTile(result),
             finalPanel: finalPanel);
     }
 
@@ -834,7 +1010,8 @@ public sealed class HongqueGameState : GameStateBase {
     /// 关闭上一局的结算面板，用最终分数展示排位并允许返回大厅。
     /// </summary>
     private void ShowGameEnd(HongqueStateInfo current) {
-        if (gameEndShown) return;
+        // Ranked games must wait for the authoritative game_end packet with Elo results.
+        if (gameEndShown || GameSession.Current.RoomType == "match") return;
         gameEndShown = true;
         HongqueRoundResultInfo result = current.round_result;
         if (result?.scores == null || result.scores.Count != 4) {
@@ -874,6 +1051,7 @@ public sealed class HongqueGameState : GameStateBase {
                 ["score"] = score,
                 ["rank"] = i + 1,
                 ["pt"] = 0f,
+                ["currency_delta_minor"] = 0L,
                 ["original_player_index"] = player.index,
             };
         }
@@ -919,7 +1097,10 @@ public sealed class HongqueGameState : GameStateBase {
         return new GameInfo {
             room_id = state.room_id,
             gamestate_id = gamestateId,
+            view_player_index = IsSpectating ? state.you : (int?)null,
             tips = state.tips,
+            count_tips = state.count_tips,
+            pointer_tips = state.pointer_tips,
             current_player_index = state.current_player,
             action_tick = state.action_tick,
             max_round = state.max_round,
@@ -927,16 +1108,18 @@ public sealed class HongqueGameState : GameStateBase {
             current_round = state.round,
             step_time = state.step_time,
             round_time = state.round_time,
-            room_type = "custom",
+            room_type = string.IsNullOrEmpty(state.room_type) ? "custom" : state.room_type,
+            match_queue_type = state.match_queue_type,
+            match_tier = state.match_tier,
             room_rule = "hongque",
-            sub_rule = "hongque/v1.6",
+            sub_rule = state.sub_rule,
             dealer_index = state.dealer,
             players_info = players,
             player_entry_order = players.Select(player => player.user_id).ToArray(),
             self_hand_tiles = self.hand_tiles ?? Array.Empty<int>(),
             dora_indicators = Array.Empty<int>(),
             kan_dora_indicators = Array.Empty<int>(),
-            detailed_config = new Dictionary<string, object>(),
+            detailed_config = new Dictionary<string, object> { {"hongque_colourless", state.hongque_colourless}, {"hongque_min_fan", state.hongque_min_fan}, {"hongque_min_points", state.hongque_min_points} },
         };
     }
 

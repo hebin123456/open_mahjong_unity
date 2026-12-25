@@ -1,15 +1,37 @@
+from ..game_calculation.team_rules import is_team_sub_rule
 from ..database.duplicate_walls import apply_duplicate_room_config, load_duplicate_wall
 from typing import Dict, Optional
-from .room_validators import GBRoomValidator, MMCValidator, RiichiRoomValidator, SichuanRoomValidator, ChangshaRoomValidator, JiandanRoomValidator, TaiwanRoomValidator, FreeRoomValidator, ShanghaiRoomValidator
+from .room_validators import GBRoomValidator, MMCValidator, RiichiRoomValidator, SichuanRoomValidator, ChangshaRoomValidator, ZhongyongRoomValidator, TaiwanRoomValidator, FreeRoomValidator, ShanghaiRoomValidator
+from .filipino_room import FilipinoRoomValidator, create_filipino_room
+from .vietnamese_room import VietnameseRoomValidator, create_vietnamese_room
 from .hongkong_room import HongKongRoomValidator, create_hongkong_room
 from .guizhou_room import GuizhouRoomValidator, create_guizhou_room
 from .hangzhou_room import HangzhouRoomValidator, create_hangzhou_room, enforce_hangzhou_tactical_room
 from .yixing_room import YixingRoomValidator, create_yixing_room
+from .malaysia_room import MalaysiaRoomValidator, create_malaysia_room
+from .nanjing_room import NanjingRoomValidator, create_nanjing_room
+from .fuzhou_room import FuzhouRoomValidator, create_fuzhou_room
 from .wenzhou_room import WenzhouRoomValidator, create_wenzhou_room
+from .nanchang_room import NanchangRoomValidator, create_nanchang_room
+from .shangrao_room import ShangraoRoomValidator, create_shangrao_room
+from .new_chinese_room import NewChineseRoomValidator, create_new_chinese_room
+from .xiangshan_room import XiangshanRoomValidator, create_xiangshan_room
+from .kawuxing_room import KawuxingRoomValidator, create_kawuxing_room
+from .beijing_room import BeijingRoomValidator, create_beijing_room
+from .duocai_room import DuocaiRoomValidator, create_duocai_room
 from .changchun_room import ChangchunRoomValidator
 from .hongzhong_room import HongzhongRoomValidator, create_hongzhong_room
+from .jiujiang_room import JiujiangRoomValidator, create_jiujiang_room
+from .singapore_room import SingaporeRoomValidator, create_singapore_room
 from .guangdong_room import GuangdongRoomValidator
+from .shenyang_room import ShenyangRoomValidator
 from .shanxi_room import ShanxiRoomValidator
+from .wuhan_room import WuhanRoomValidator
+from .legacy_rooms import (
+    create_gb_room, create_qingque_room, create_changsha_room, create_zhongyong_room,
+    create_hongque_room, create_free_room, create_classical_room, create_shanghai_room,
+    create_sichuan_room, create_taiwan_room, create_riichi_room,
+)
 from ..response import Response, public_room_data
 from ..gamestate.game_changsha.open_kong import normalize_open_kong_count
 from .room_seats import get_seats, seat_player, unseat_player
@@ -42,22 +64,38 @@ class RoomManager:
         self.room_validators = {
             "guobiao": GBRoomValidator,
             "changsha": ChangshaRoomValidator,
-            "jiandan": JiandanRoomValidator,
-            "hongque": JiandanRoomValidator,
+            "zhongyong": ZhongyongRoomValidator,
+            "hongque": ZhongyongRoomValidator,
             "free": FreeRoomValidator,
             "mmc": MMCValidator,
             "riichi": RiichiRoomValidator,
             "sichuan": SichuanRoomValidator,
             "taiwan": TaiwanRoomValidator,
             "hongkong": HongKongRoomValidator,
+            "filipino": FilipinoRoomValidator,
+            "vietnamese": VietnameseRoomValidator,
             "guizhou": GuizhouRoomValidator,
             "yixing": YixingRoomValidator,
+            "malaysia": MalaysiaRoomValidator,
+            "nanjing": NanjingRoomValidator,
+            "fuzhou": FuzhouRoomValidator,
             "wenzhou": WenzhouRoomValidator,
+            "nanchang": NanchangRoomValidator,
+            "shangrao": ShangraoRoomValidator,
+            "new_chinese": NewChineseRoomValidator,
+            "xiangshan": XiangshanRoomValidator,
+            "kawuxing": KawuxingRoomValidator,
+            "beijing": BeijingRoomValidator,
+            "duocai": DuocaiRoomValidator,
             "hangzhou": HangzhouRoomValidator,
             "hongzhong": HongzhongRoomValidator,
+            "jiujiang": JiujiangRoomValidator,
+            "singapore": SingaporeRoomValidator,
             "changchun": ChangchunRoomValidator,
             "guangdong": GuangdongRoomValidator,
             "shanxi": ShanxiRoomValidator,
+            "shenyang": ShenyangRoomValidator,
+            "wuhan": WuhanRoomValidator,
             "shanghai": ShanghaiRoomValidator,
         }
         # 不同规则挂载的游戏验证器
@@ -86,6 +124,9 @@ class RoomManager:
         return None
 
     def _reject_room_entry_conflicts(self, user_id: int, action: str = "进入或创建房间") -> Optional[Response]:
+        party_manager = getattr(self.game_server, 'party_manager', None)
+        if party_manager and party_manager.multi(user_id):
+            return Response(type='tips', success=False, message='请先离开队伍，再进入或创建自定义房间')
         if user_id in getattr(self, "event_seating_users", ()):
             return Response(type="tips", success=False, message="正在为您组桌，请稍候")
         blocked = self._reject_if_in_active_game(user_id, action)
@@ -101,7 +142,35 @@ class RoomManager:
                 success=False,
                 message="您已匹配到对局，请完成当前对局后再进入或创建房间",
             )
+        if self.find_player_room(user_id) is not None:
+            return Response(type="tips", success=False, message="已经处于一个房间中，请先退出房间再创建或加入房间")
         return None
+
+    def find_player_room(self, user_id: int):
+        from .sichuan_lobby import find_member
+        lobby = find_member(self, user_id)
+        if lobby is not None:
+            return lobby
+        return next((room for room in self.rooms.values() if user_id in room.get("player_list", [])), None)
+
+    def is_room_member_online(self, user_id: int) -> bool:
+        connection = self.game_server.user_id_to_connection.get(user_id)
+        return connection is not None and not getattr(connection, "event_disconnecting", False)
+
+    def _remove_offline_room_members(self, room: dict, departed_users=()) -> None:
+        """对局解锁后移除离线及已离开对局的真人。"""
+        if room.get("is_game_running") or room.get("event_seating_pending"):
+            return
+        for user_id in list(room.get("player_list", [])):
+            if user_id <= 10 or (user_id not in departed_users and self.is_room_member_online(user_id)):
+                continue
+            unseat_player(room, user_id)
+            connection = self.game_server.user_id_to_connection.get(user_id)
+            if connection is not None and getattr(connection, "current_room_id", None) == room.get("room_id"):
+                connection.current_room_id = None
+            room["ready_list"] = [uid for uid in room.get("ready_list", []) if uid != user_id]
+            for key in (user_id, str(user_id)):
+                room.get("player_settings", {}).pop(key, None)
 
     def _normalize_event_id(self, event_id) -> Optional[str]:
         if event_id is None:
@@ -221,7 +290,13 @@ class RoomManager:
                         continue
                 elif is_event_room:
                     continue
-                room_list.append(room_data)
+                if room_data.get("duplicate_lobby_room_id"):
+                    if room_data["room_id"] != room_data["duplicate_lobby_room_id"]:
+                        continue
+                    from .sichuan_lobby import public_lobby
+                    room_list.append(public_lobby(self, room_data))
+                else:
+                    room_list.append(room_data)
             return Response(
                 type="room/get_room_list",
                 success=True,
@@ -236,1000 +311,74 @@ class RoomManager:
                 message=f"获取房间列表失败: {str(e)}"
             )
 
-    async def create_GB_room(self, player_id: str, room_name: str, gameround: int, 
-                           password: str, roundTimerValue: int, stepTimerValue: int, tips: bool, random_seed: int = 0, open_cuohe: bool = False, sub_rule: str = "guobiao/standard", hepai_limit: int = 8, tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, cuohe_type: int = 0, event_id: Optional[str] = None, count_tips: bool = False, use_flowers: bool = True, pointer_tips: bool = True, tian_di_ren_he: bool = False) -> Response:
-        try:
-            # 检查玩家是否存在
-            if player_id not in self.game_server.players:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="请先登录"
-                )
+    async def create_GB_room(self, *args, **kwargs) -> Response:
+        return await create_gb_room(self, *args, **kwargs)
 
-            # 获取玩家信息
-            player = self.game_server.players[player_id] # 拿取 PlayerConnection
-            if not player.user_id:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="请先登录"
-                )
-            host_user_id = player.user_id  # 获取房主ID
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username  # 获取房主名（用于显示）
+    async def create_Qingque_room(self, *args, **kwargs) -> Response:
+        return await create_qingque_room(self, *args, **kwargs)
 
-            # 获取房主的设置信息
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="获取用户设置失败"
-                )
+    async def create_Changsha_room(self, *args, **kwargs) -> Response:
+        return await create_changsha_room(self, *args, **kwargs)
 
-            # 构建房间配置
-            has_password = False
-            if password == "":
-                has_password = False
-            else:
-                has_password = True
-            
-            if sub_rule == "guobiao/blood_battle":
-                open_cuohe, tactical_call, hepai_limit = False, False, 8
+    async def create_Zhongyong_room(self, *args, **kwargs) -> Response:
+        return await create_zhongyong_room(self, *args, **kwargs)
 
-            if sub_rule == "guobiao/lanshi":
-                hepai_limit, open_cuohe, cuohe_type = 5, True, 1
+    async def create_Hongque_room(self, *args, **kwargs) -> Response:
+        return await create_hongque_room(self, *args, **kwargs)
 
-            # 校验起和番限制（1-64）
-            hepai_limit = max(1, min(64, hepai_limit))
-            cuohe_type = 0 if cuohe_type not in (0, 1) else cuohe_type
+    async def create_Free_room(self, *args, **kwargs) -> Response:
+        return await create_free_room(self, *args, **kwargs)
 
-            # 传参配置 传入的参数
-            room_config = {
-                "room_name": room_name, # 房间名
-                "game_round": gameround, # 最大局数
-                "round_timer": roundTimerValue, # 局时
-                "step_timer": stepTimerValue, # 步时
-                "random_seed": random_seed, # 随机种子
-                "open_cuohe": open_cuohe, # 是否开启错和
-                "cuohe_type": cuohe_type, # 错和形式
-                "tactical_call": tactical_call, # 战术鸣牌
-                "claim_protection": claim_protection, # 鸣牌保护
-                "use_flowers": False if sub_rule == "guobiao/lanshi" else use_flowers,
-                "tian_di_ren_he": tian_di_ren_he if sub_rule in ("guobiao/standard", "guobiao/sanma", "guobiao/blood_battle") else False,
-            }
+    async def create_Classical_room(self, *args, **kwargs) -> Response:
+        return await create_classical_room(self, *args, **kwargs)
 
-            # 拿取国标麻将验证器 使用验证器验证room_config
-            try:
-                validator_class = self.room_validators["guobiao"]
-                validated_config = validator_class(**room_config) # 解包room_config 调用验证器方法
-            except ValueError as e:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message=f"房间配置无效: {str(e)}"
-                )
+    async def create_Shanghai_room(self, *args, **kwargs) -> Response:
+        return await create_shanghai_room(self, *args, **kwargs)
 
-            # 生成房间ID
-            room_id = self._generate_room_id()
-
-            # 创建房间数据头
-            room_data = {
-                "room_id": room_id, # 房间ID
-                "room_type": "custom", # 房间类型（自定义对局）
-                "room_rule": "guobiao", # 房间规则（用于游戏与统计）
-                "sub_rule": sub_rule, # 子规则
-                "hepai_limit": hepai_limit, # 起和番限制
-                "tourist_limit": tourist_limit, # 游客限制
-                "allow_spectator": allow_spectator, # 允许观战
-                "max_player": player_count_for_sub_rule(sub_rule), # 最大玩家数
-                "player_list": [host_user_id], # 玩家列表（使用 user_id）
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },  # 玩家ID到设置信息的映射
-                "has_password": has_password, # 是否有密码
-                "tips": tips, # 是否开启提示
-                "show_moqie_hint": False, # 手摸切灰显（创建房间 UI 后续可改）
-                "host_user_id": host_user_id, # 房主ID
-                "host_name": host_name, # 房主名（用于显示）
-                "is_game_running": False, # 游戏是否正在运行
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            # 将房间数据尾 添加到room_data中
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            # 存储room_data到房间字典中 如果有密码保存密码
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            # 更新玩家信息
-            player.current_room_id = room_id
-
-            # 广播房间信息
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type = "room/create_room_done",
-                success = True,
-                message = "房间创建成功",
-                room_info = room_data
-            )
-
-        except Exception as e:
-            return Response(
-                type="error_message",
-                success=False,
-                message=f"创建房间失败: {str(e)}"
-            )
-
-    async def create_Qingque_room(self, player_id: str, room_name: str, gameround: int,
-                                  password: str, roundTimerValue: int, stepTimerValue: int,
-                                  tips: bool, random_seed: int = 0, open_cuohe: bool = False, sub_rule: str = "qingque/standard", tourist_limit: bool = False, allow_spectator: bool = True, tactical_call: bool = False, claim_protection: bool = True, event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        """
-        创建青雀房间。
-        青雀规则不支持错和，open_cuohe 参数会被忽略，统一按 False 处理。
-        """
-        try:
-            # 检查玩家是否存在
-            if player_id not in self.game_server.players:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="请先登录"
-                )
-
-            # 获取玩家信息
-            player = self.game_server.players[player_id] # 拿取 PlayerConnection
-            if not player.user_id:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="请先登录"
-                )
-            host_user_id = player.user_id  # 获取房主ID
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username  # 获取房主名（用于显示）
-
-            # 获取房主的设置信息
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message="获取用户设置失败"
-                )
-
-            # 构建房间配置
-            has_password = False
-            if password == "":
-                has_password = False
-            else:
-                has_password = True
-            
-            # 传参配置 传入的参数（青雀规则不支持错和，强制为 False）
-            room_config = {
-                "room_name": room_name, # 房间名
-                "game_round": gameround, # 最大局数
-                "round_timer": roundTimerValue, # 局时
-                "step_timer": stepTimerValue, # 步时
-                "random_seed": random_seed, # 随机种子
-                "open_cuohe": False, # 青雀规则不支持错和，固定为 False
-                "tactical_call": tactical_call, # 战术鸣牌
-                "claim_protection": claim_protection, # 鸣牌保护
-            }
-
-            # 拿取国标麻将验证器（青雀规则与国标类似，复用验证器）
-            try:
-                validator_class = self.room_validators["guobiao"]
-                validated_config = validator_class(**room_config) # 解包room_config 调用验证器方法
-            except ValueError as e:
-                return Response(
-                    type="tips",
-                    success=False,
-                    message=f"房间配置无效: {str(e)}"
-                )
-
-            # 生成房间ID
-            room_id = self._generate_room_id()
-
-            # 创建房间数据头
-            room_data = {
-                "room_id": room_id, # 房间ID
-                "room_type": "custom", # 房间类型（自定义对局）
-                "room_rule": "qingque", # 房间规则（用于游戏与统计）
-                "sub_rule": sub_rule, # 子规则
-                "hepai_limit": 1, # 青雀起和限制固定为1
-                "tourist_limit": tourist_limit, # 游客限制
-                "allow_spectator": allow_spectator, # 允许观战
-                "max_player": 4, # 最大玩家数
-                "player_list": [host_user_id], # 玩家列表（使用 user_id）
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },  # 玩家ID到设置信息的映射
-                "has_password": has_password, # 是否有密码
-                "tips": tips, # 是否开启提示
-                "show_moqie_hint": False, # 手摸切灰显（创建房间 UI 后续可改）
-                "host_user_id": host_user_id, # 房主ID
-                "host_name": host_name, # 房主名（用于显示）
-                "is_game_running": False, # 游戏是否正在运行
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            # 将房间数据尾 添加到room_data中
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            # 存储room_data到房间字典中 如果有密码保存密码
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            # 更新玩家信息
-            player.current_room_id = room_id
-
-            # 广播房间信息
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type = "room/create_room_done",
-                success = True,
-                message = "房间创建成功",
-                room_info = room_data
-            )
-
-        except Exception as e:
-            return Response(
-                type="error_message",
-                success=False,
-                message=f"创建房间失败: {str(e)}"
-        )
-
-    async def create_Changsha_room(self, player_id: str, room_name: str, gameround: int,
-                                   password: str, roundTimerValue: int, stepTimerValue: int,
-                                   tips: bool, random_seed: int = 0, sub_rule: str = "changsha/classic_double_bird",
-                                   tourist_limit: bool = False, allow_spectator: bool = True,
-                                   tactical_call: bool = False, claim_protection: bool = True,
-                                   open_kong_replacement_count: int = 2,
-                                   initial_hu_si_xi: bool = True,
-                                   initial_hu_ban_ban_hu: bool = True,
-                                   initial_hu_que_yi_se: bool = True,
-                                   initial_hu_liu_liu_shun: bool = True,
-                                   initial_hu_san_tong: bool = True,
-                                   bird_count: int = 2,
-                                   dealer_bird: bool = True,
-                                   base_score_no_dealer: bool = False,
-                                   small_hu_score: int = 2,
-                                   big_hu_score: int = 8,
-                                   event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True,
-                                   small_hu_self_draw_only: bool = False,
-                                   score_cap_type: str = "none", score_cap_value: int = 0) -> Response:
-        """创建长沙麻将房间。当前接入经典双鸟规则。"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            has_password = password != ""
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "open_cuohe": False,
-                "tactical_call": tactical_call,
-                "claim_protection": claim_protection,
-                "open_kong_replacement_count": open_kong_replacement_count,
-                "initial_hu_si_xi": initial_hu_si_xi,
-                "initial_hu_ban_ban_hu": initial_hu_ban_ban_hu,
-                "initial_hu_que_yi_se": initial_hu_que_yi_se,
-                "initial_hu_liu_liu_shun": initial_hu_liu_liu_shun,
-                "initial_hu_san_tong": initial_hu_san_tong,
-                "bird_count": bird_count,
-                "dealer_bird": dealer_bird,
-                "base_score_no_dealer": base_score_no_dealer,
-                "small_hu_score": small_hu_score,
-                "big_hu_score": big_hu_score,
-                "small_hu_self_draw_only": small_hu_self_draw_only,
-                "score_cap_type": score_cap_type,
-                "score_cap_value": score_cap_value,
-            }
-
-            try:
-                validator_class = self.room_validators["changsha"]
-                validated_config = validator_class(**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "changsha",
-                "sub_rule": sub_rule,
-                "hepai_limit": 1,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },
-                "has_password": has_password,
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            player.current_room_id = room_id
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data
-            )
-
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def create_Jiandan_room(
-        self,
-        player_id: str,
-        room_name: str,
-        gameround: int,
-        password: str,
-        roundTimerValue: int,
-        stepTimerValue: int,
-        tips: bool,
-        random_seed: int = 0,
-        sub_rule: str = "jiandan/standard",
-        tourist_limit: bool = False,
-        allow_spectator: bool = True,
-        tactical_call: bool = False,
-        claim_protection: bool = True,
-        event_id: Optional[str] = None,
-        count_tips: bool = False,
-        pointer_tips: bool = True,
-    ) -> Response:
-        """Create a standard Zhongyong or Nanque room; the subrule fixes hand flow."""
-        try:
-            # The old creation endpoint is only an alias; every new record uses the current family.
-            if sub_rule == "jiandan/standard":
-                sub_rule = "zhongyong/nanque"
-            if sub_rule not in {"zhongyong/standard", "zhongyong/nanque"}:
-                return Response(type="tips", success=False, message="不支持的中庸子规则")
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "tactical_call": tactical_call,
-                "claim_protection": claim_protection,
-            }
-            try:
-                validated_config = self.room_validators["jiandan"](**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "zhongyong",
-                "sub_rule": sub_rule,
-                "hepai_limit": 0,
-                "open_cuohe": False,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get("username", player.username),
-                        "title_id": host_settings.get("title_id", 1),
-                        "profile_image_id": host_settings.get("profile_image_id", 1),
-                        "character_id": host_settings.get("character_id", 1),
-                        "voice_id": host_settings.get("voice_id", 1),
-                    }
-                },
-                "has_password": password != "",
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": player.username,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if password:
-                self.room_passwords[room_id] = password
-            player.current_room_id = room_id
-            await self._broadcast_room_info(room_id)
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data,
-            )
-        except Exception as e:
-            logger.error("创建中庸／南雀房间失败: %s", e, exc_info=True)
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def create_Hongque_room(
-        self, player_id: str, room_name: str, gameround: int, password: str,
-        roundTimerValue: int, stepTimerValue: int, tips: bool,
-        random_seed: int = 0, sub_rule: str = "hongque/v1.6",
-        tourist_limit: bool = False, allow_spectator: bool = False,
-        hepai_way: str = "multi_ron",
-        count_tips: bool = False,
-        pointer_tips: bool = True,
-    ) -> Response:
-        """Create a memory-only Hongque prototype room."""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            blocked = self._reject_room_entry_conflicts(player.user_id, "创建房间")
-            if blocked:
-                return blocked
-            settings = self.game_server.db_manager.get_user_settings(player.user_id)
-            if not settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-            validated = self.room_validators["hongque"](
-                room_name=room_name, game_round=gameround,
-                round_timer=roundTimerValue, step_timer=stepTimerValue,
-                random_seed=random_seed,
-            )
-            room_id = self._generate_room_id()
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "hongque",
-                "sub_rule": sub_rule,
-                "hepai_limit": 0,
-                "open_cuohe": False,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": False,
-                "hepai_way": hepai_way if hepai_way in ("head_bump", "multi_ron") else "multi_ron",
-                "max_player": 4,
-                "player_list": [player.user_id],
-                "player_settings": {player.user_id: {
-                    "user_id": player.user_id,
-                    "username": settings.get("username", player.username),
-                    "title_id": settings.get("title_id", 1),
-                    "profile_image_id": settings.get("profile_image_id", 1),
-                    "character_id": settings.get("character_id", 1),
-                    "voice_id": settings.get("voice_id", 1),
-                }},
-                "has_password": bool(password),
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": player.user_id,
-                "host_name": player.username,
-                "is_game_running": False,
-            }
-            room_data.update(validated.dict())
-            # Hongque exposes actual hand count to clients (4/8/12/16), unlike
-            # wind-based rules whose game_round remains a 1-4 wind count.
-            room_data["game_round"] = validated.game_round * 4
-            room_data["is_player_set_random_seed"] = validated.random_seed != 0
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if password:
-                self.room_passwords[room_id] = password
-            player.current_room_id = room_id
-            await self._broadcast_room_info(room_id)
-            return Response(type="room/create_room_done", success=True,
-                            message="虹雀原型房间创建成功", room_info=room_data)
-        except ValueError as exc:
-            return Response(type="tips", success=False, message=f"房间配置无效: {exc}")
-        except Exception as exc:
-            logger.error("创建虹雀原型房间失败: %s", exc, exc_info=True)
-            return Response(type="error_message", success=False, message=f"创建房间失败: {exc}")
-
-    async def create_Free_room(
-        self, player_id: str, room_name: str, password: str,
-        random_seed: int = 0, sub_rule: str = "free/standard",
-        tourist_limit: bool = False,
-        wall_wan: bool = True, wall_tong: bool = True, wall_suo: bool = True,
-        wall_winds: bool = True, wall_dragons: bool = True, wall_flowers: bool = True,
-        pointer_tips: bool = True,
-    ) -> Response:
-        """创建自由模式房间：无观战、无计时、不入库牌谱。"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            blocked = self._reject_room_entry_conflicts(player.user_id, "创建房间")
-            if blocked:
-                return blocked
-            settings = self.game_server.db_manager.get_user_settings(player.user_id)
-            if not settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-            validated = self.room_validators["free"](
-                room_name=room_name,
-                random_seed=random_seed,
-                wall_wan=wall_wan,
-                wall_tong=wall_tong,
-                wall_suo=wall_suo,
-                wall_winds=wall_winds,
-                wall_dragons=wall_dragons,
-                wall_flowers=wall_flowers,
-            )
-            room_id = self._generate_room_id()
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "free",
-                "sub_rule": sub_rule or "free/standard",
-                "hepai_limit": 0,
-                "open_cuohe": False,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": False,
-                "min_players_to_start": 1,
-                "max_player": 4,
-                "player_list": [player.user_id],
-                "player_settings": {player.user_id: {
-                    "user_id": player.user_id,
-                    "username": settings.get("username", player.username),
-                    "title_id": settings.get("title_id", 1),
-                    "profile_image_id": settings.get("profile_image_id", 1),
-                    "character_id": settings.get("character_id", 1),
-                    "voice_id": settings.get("voice_id", 1),
-                }},
-                "has_password": bool(password),
-                "tips": False,
-                "show_moqie_hint": False,
-                "host_user_id": player.user_id,
-                "host_name": player.username,
-                "is_game_running": False,
-                "game_round": 1,
-                "round_timer": 0,
-                "step_timer": 0,
-            }
-            room_data.update(validated.dict())
-            room_data["min_players_to_start"] = 1
-            room_data["is_player_set_random_seed"] = validated.random_seed != 0
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if password:
-                self.room_passwords[room_id] = password
-            player.current_room_id = room_id
-            await self._broadcast_room_info(room_id)
-            return Response(type="room/create_room_done", success=True,
-                            message="自由模式房间创建成功", room_info=room_data)
-        except ValueError as exc:
-            return Response(type="tips", success=False, message=f"房间配置无效: {exc}")
-        except Exception as exc:
-            logger.error("创建自由模式房间失败: %s", exc, exc_info=True)
-            return Response(type="error_message", success=False, message=f"创建房间失败: {exc}")
-
-    async def create_Classical_room(self, player_id: str, room_name: str, gameround: int,
-                                    password: str, roundTimerValue: int, stepTimerValue: int,
-                                    tips: bool, random_seed: int = 0, sub_rule: str = "classical/standard", tourist_limit: bool = False, allow_spectator: bool = True, event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        """创建古典麻将房间"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            has_password = password != ""
-
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "open_cuohe": False,
-            }
-
-            try:
-                validator_class = self.room_validators["guobiao"]
-                validated_config = validator_class(**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "classical",
-                "sub_rule": sub_rule,
-                "hepai_limit": 1,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },
-                "has_password": has_password,
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            player.current_room_id = room_id
-
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data
-            )
-
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def create_Shanghai_room(self, player_id: str, room_name: str, gameround: int,
-                                    password: str, roundTimerValue: int, stepTimerValue: int,
-                                    tips: bool, random_seed: int = 0, sub_rule: str = "shanghai/qiaoma", tourist_limit: bool = False, allow_spectator: bool = True, event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0) -> Response:
-        """创建上海敲麻麻将房间"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            has_password = password != ""
-
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "open_cuohe": False,
-                "sub_rule": sub_rule,
-                "hepai_limit": hepai_limit,
-            }
-
-            try:
-                validator_class = self.room_validators["shanghai"]
-                validated_config = validator_class(**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "shanghai",
-                "sub_rule": sub_rule,
-                "hepai_limit": validated_config.hepai_limit,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },
-                "has_password": has_password,
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            player.current_room_id = room_id
-
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data
-            )
-
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def create_Sichuan_room(self, player_id: str, room_name: str, gameround: int,
-                                  password: str, roundTimerValue: int, stepTimerValue: int,
-                                  tips: bool, random_seed: int = 0, sub_rule: str = "sichuan/standard",
-                                  tourist_limit: bool = False, allow_spectator: bool = True,
-                                  tactical_call: bool = False, blood_battle: bool = True, claim_protection: bool = True, event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True, hepai_limit: int = 0) -> Response:
-        """创建四川麻将（血战到底）房间。blood_battle 为可选开关。"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            has_password = password != ""
-
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "sub_rule": sub_rule,
-                "tactical_call": tactical_call,
-                # 血流有自己的“和后留桌直到牌墙结束”状态机，
-                # 不接受标准四川血战开关覆盖。
-                "blood_battle": False if sub_rule in ("sichuan/xueliu", "sichuan/xueliu_exchange") else blood_battle,
-                "hepai_limit": hepai_limit,
-                "claim_protection": claim_protection,
-            }
-
-            try:
-                validator_class = self.room_validators["sichuan"]
-                validated_config = validator_class(**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "sichuan",
-                "sub_rule": sub_rule,
-                "hepai_limit": validated_config.hepai_limit,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },
-                "has_password": has_password,
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            player.current_room_id = room_id
-
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data
-            )
-
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
+    async def create_Sichuan_room(self, *args, **kwargs) -> Response:
+        return await create_sichuan_room(self, *args, **kwargs)
 
     async def create_Hangzhou_room(self, player_id, **config):
         return await create_hangzhou_room(self, player_id, **config)
 
+    async def create_Singapore_room(self, player_id, **config):
+        return await create_singapore_room(self, player_id, **config)
+
+    async def create_Jiujiang_room(self, player_id, **config):
+        return await create_jiujiang_room(self, player_id, **config)
+
     async def create_Hongzhong_room(self, player_id, **config):
         return await create_hongzhong_room(self, player_id, **config)
 
+    async def create_NewChinese_room(self, player_id, **config):
+        return await create_new_chinese_room(self, player_id, **config)
+
+    async def create_Xiangshan_room(self, player_id, **config):
+        return await create_xiangshan_room(self, player_id, **config)
+
+    async def create_Kawuxing_room(self, player_id, **config):
+        return await create_kawuxing_room(self, player_id, **config)
+
+    async def create_Beijing_room(self, player_id, **config):
+        return await create_beijing_room(self, player_id, **config)
+
+    async def create_Shangrao_room(self, player_id, **config):
+        return await create_shangrao_room(self, player_id, **config)
+
+    async def create_Duocai_room(self, player_id, **config):
+        return await create_duocai_room(self, player_id, **config)
+
+    async def create_Nanchang_room(self, player_id, **config):
+        return await create_nanchang_room(self, player_id, **config)
+
     async def create_Wenzhou_room(self, player_id, **config):
         return await create_wenzhou_room(self, player_id, **config)
+
+    async def create_Fuzhou_room(self, player_id, **config):
+        return await create_fuzhou_room(self, player_id, **config)
+
+    async def create_Nanjing_room(self, player_id, **config):
+        return await create_nanjing_room(self, player_id, **config)
 
     async def create_Yixing_room(self, player_id, **config):
         return await create_yixing_room(self, player_id, **config)
@@ -1237,237 +386,28 @@ class RoomManager:
     async def create_Guizhou_room(self, player_id, **config):
         return await create_guizhou_room(self, player_id, **config)
 
+    async def create_Filipino_room(self, player_id, **config):
+        return await create_filipino_room(self, player_id, **config)
+    async def create_Vietnamese_room(self, player_id, **config):
+        return await create_vietnamese_room(self, player_id, **config)
+
     async def create_HongKong_room(self, player_id, **config):
         return await create_hongkong_room(self, player_id, **config)
 
-    async def create_Taiwan_room(self, player_id: str, room_name: str, gameround: int,
-                                  password: str, roundTimerValue: int, stepTimerValue: int,
-                                  tips: bool, random_seed: int = 0,
-                                  sub_rule: str = "taiwan/standard",
-                                  tourist_limit: bool = False,
-                                  allow_spectator: bool = True,
-                                  open_cuohe: bool = False,
-                                  cuohe_type: int = 0,
-                                  detailed_config: Optional[dict] = None,
-                                  event_id: Optional[str] = None, count_tips: bool = False, pointer_tips: bool = True) -> Response:
-        """创建台湾麻将标准规则房间。"""
+    async def create_Taiwan_room(self, *args, **kwargs) -> Response:
+        return await create_taiwan_room(self, *args, **kwargs)
+
+    async def create_Riichi_room(self, *args, **kwargs) -> Response:
+        return await create_riichi_room(self, *args, **kwargs)
+
+    async def join_room(self, player_id: str, room_id: str, password: str, *, expected_instance_id: Optional[str] = None, seat_index=None) -> Response:
         try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            cuohe_type = 0 if cuohe_type not in (0, 1) else cuohe_type
-            room_config = {
-                "room_name": room_name,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "sub_rule": sub_rule or "taiwan/standard",
-                "tips": tips,
-                "open_cuohe": open_cuohe,
-                "cuohe_type": cuohe_type,
-                "detailed_config": detailed_config,
-            }
-            try:
-                validated_config = self.room_validators["taiwan"](**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-            has_password = password != ""
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "taiwan",
-                "sub_rule": validated_config.sub_rule,
-                "hepai_limit": validated_config.detailed_config["minimum_tai"],
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1),
-                    }
-                },
-                "has_password": has_password,
-                "tips": validated_config.tips,
-                "show_moqie_hint": False,
-                "open_cuohe": validated_config.open_cuohe,
-                "cuohe_type": validated_config.cuohe_type,
-                "tactical_call": False,
-                "claim_protection": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-            player.current_room_id = room_id
-
-            await self._broadcast_room_info(room_id)
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data,
-            )
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def create_Riichi_room(self, player_id: str, room_name: str, gameround: int,
-                                 password: str, roundTimerValue: int, stepTimerValue: int,
-                                 tips: bool, random_seed: int = 0,
-                                 sub_rule: str = "riichi/standard",
-                                 open_cuohe: bool = False,
-                                 hepai_limit: int = 1,
-                                 red_dora: bool = True,
-                                 allow_kuikae: bool = False,
-                                 open_xiru: bool = True,
-                                 open_tobi: bool = True,
-                                 hepai_way: str = "head_bump",
-                                 tourist_limit: bool = False,
-                                 allow_spectator: bool = True,
-                                 event_id: Optional[str] = None, count_tips: bool = False, starting_score: Optional[int] = None, pointer_tips: bool = True, detailed_config: Optional[dict] = None, claim_protection: bool = False) -> Response:
-        """创建立直麻将房间"""
-        try:
-            if player_id not in self.game_server.players:
-                return Response(type="tips", success=False, message="请先登录")
-
-            player = self.game_server.players[player_id]
-            if not player.user_id:
-                return Response(type="tips", success=False, message="请先登录")
-            host_user_id = player.user_id
-            blocked = self._reject_room_entry_conflicts(host_user_id, "创建房间")
-            if blocked:
-                return blocked
-            event_id = self._normalize_event_id(event_id)
-            event_blocked = self._validate_event_for_room(event_id, host_user_id)
-            if event_blocked:
-                return event_blocked
-            host_name = player.username
-
-            host_settings = self.game_server.db_manager.get_user_settings(host_user_id)
-            if not host_settings:
-                return Response(type="tips", success=False, message="获取用户设置失败")
-
-            has_password = password != ""
-
-            hepai_limit = max(1, min(64, hepai_limit))
-
-            room_config = {
-                "room_name": room_name,
-                "claim_protection": claim_protection,
-                "game_round": gameround,
-                "round_timer": roundTimerValue,
-                "step_timer": stepTimerValue,
-                "random_seed": random_seed,
-                "open_cuohe": open_cuohe,
-                "hepai_limit": hepai_limit,
-                "red_dora": red_dora,
-                "starting_score": starting_score if starting_score is not None else (35000 if sub_rule == "riichi/sanma" else 50000 if sub_rule == "riichi/langyong" else 25000),
-                "sub_rule": sub_rule,
-                "detailed_config": detailed_config,
-                "allow_kuikae": allow_kuikae,
-                "open_xiru": open_xiru,
-                "open_tobi": open_tobi,
-                "hepai_way": hepai_way,
-            }
-
-            try:
-                validator_class = self.room_validators["riichi"]
-                validated_config = validator_class(**room_config)
-            except ValueError as e:
-                return Response(type="tips", success=False, message=f"房间配置无效: {str(e)}")
-
-            room_id = self._generate_room_id()
-
-            room_data = {
-                "room_id": room_id,
-                "room_type": "custom",
-                "room_rule": "riichi",
-                "sub_rule": sub_rule,
-                "tourist_limit": tourist_limit,
-                "allow_spectator": allow_spectator,
-                "max_player": 3 if sub_rule == "riichi/sanma" else 4,
-                "player_list": [host_user_id],
-                "player_settings": {
-                    host_user_id: {
-                        "user_id": host_user_id,
-                        "username": host_settings.get('username', host_name),
-                        "title_id": host_settings.get('title_id', 1),
-                        "profile_image_id": host_settings.get('profile_image_id', 1),
-                        "character_id": host_settings.get('character_id', 1),
-                        "voice_id": host_settings.get('voice_id', 1)
-                    }
-                },
-                "has_password": has_password,
-                "tips": tips,
-                "show_moqie_hint": False,
-                "host_user_id": host_user_id,
-                "host_name": host_name,
-                "is_game_running": False,
-            }
-            self._apply_event_fields(room_data, event_id)
-
-            room_data.update(validated_config.dict())
-            room_data["is_player_set_random_seed"] = validated_config.random_seed != 0
-
-            room_data["count_tips"] = count_tips
-            apply_duplicate_room_config(room_data)
-            room_data["pointer_tips"] = bool(pointer_tips)
-            room_data.setdefault("instance_id", str(uuid.uuid4()))
-            self.rooms[room_id] = room_data
-            if has_password:
-                self.room_passwords[room_id] = password
-
-            player.current_room_id = room_id
-
-            await self._broadcast_room_info(room_id)
-
-            return Response(
-                type="room/create_room_done",
-                success=True,
-                message="房间创建成功",
-                room_info=room_data
-            )
-
-        except Exception as e:
-            return Response(type="error_message", success=False, message=f"创建房间失败: {str(e)}")
-
-    async def join_room(self, player_id: str, room_id: str, password: str) -> Response:
-        try:
+            # Invitation identity is checked in the same synchronous section as seating,
+            # before even restoring an existing member. Never fall back to the short ID.
+            if expected_instance_id is not None:
+                from .room_invites import matching_room, EXPIRED_MESSAGE
+                if matching_room(self, room_id, expected_instance_id) is None:
+                    return Response(type="error_message", success=False, message=EXPIRED_MESSAGE)
             # 检查房间是否存在
             if room_id not in self.rooms:
                 return Response(
@@ -1477,7 +417,21 @@ class RoomManager:
                 )
 
             room_data = self.rooms[room_id]
-            
+            if room_data.get("duplicate_lobby_room_id"):
+                from .sichuan_lobby import join
+                return await join(self, player_id, room_data, password)
+            if room_data.get("duplicate_match_id") and room_data.get("duplicate_status") in ("completed", "cancelled"):
+                return Response(type="error_message", success=False, message="该组复式比赛已结束，请加入新的比赛房间")
+            player = self.game_server.players[player_id]
+            if room_data.get("admin_closing"):
+                return Response(type="error_message", success=False, message="房间正在关闭")
+            if not player.user_id:
+                return Response(type="error_message", success=False, message="请先登录")
+            # 恢复既有成员身份不占新座位，也不重新检查房间密码或容量。
+            if player.user_id in room_data["player_list"]:
+                player.current_room_id = room_id
+                return Response(type="room/refresh_room_info", success=True,
+                                message="已恢复房间", room_info=room_data)
             # 检查游戏是否正在运行
             if room_data.get("is_game_running", False):
                 return Response(
@@ -1548,7 +502,7 @@ class RoomManager:
                 )
             
             # 更新房间信息
-            seat_player(room_data, player.user_id)
+            seat_player(room_data, player.user_id, seat_index)
             # 更新玩家设置映射
             if "player_settings" not in room_data:
                 room_data["player_settings"] = {}
@@ -1608,7 +562,16 @@ class RoomManager:
                 )
 
             room_data = self.rooms[room_id]
+            if room_data.get("duplicate_lobby_room_id"):
+                from .sichuan_lobby import leave
+                response = await leave(self, Connect_id, room_data)
+                if response.success and not room_data.get("event_id") and room_data.get("room_type") == "custom":
+                    from .sichuan_duplicate import delete_pair
+                    await delete_pair(self, room_data, only_if_empty=True)
+                return response
             player = self.game_server.players[Connect_id]
+            if is_team_sub_rule(room_data.get("sub_rule")) and room_data.get("is_game_running"):
+                return Response(type="error_message", success=False, message="双打对局中阵容已锁定，请通过对局离开或重连")
             
             if not player.user_id:
                 return Response(
@@ -1639,6 +602,8 @@ class RoomManager:
             # 更新玩家设置映射
             if "player_settings" in room_data and player.user_id in room_data["player_settings"]:
                 del room_data["player_settings"][player.user_id]
+
+            self._remove_offline_room_members(room_data)
 
             # 比赛场空房保留；普通房空了或仅剩机器人则销毁
             if len(room_data["player_list"]) == 0:
@@ -1711,6 +676,39 @@ class RoomManager:
         if (not player or player.user_id != room.get("host_user_id")
                 or player.current_room_id != room_id):
             return Response(type="error_message", success=False, message="只有房主可以添加机器人")
+        return await self._seat_room_bot(room_id, room, bot_user_id, seat_index)
+
+    async def admin_add_event_bot(self, room_id, event_id, instance_id, bot_user_id, seat_index):
+        """Called only by the authenticated management proxy, scoped to one event room."""
+        room = self.rooms.get(room_id)
+        if room is None:
+            return Response(type="error_message", success=False, message="房间不存在")
+        if not event_id or room.get("event_id") != event_id:
+            return Response(type="error_message", success=False, message="房间不属于该赛事或基地")
+        if not instance_id or room.get("instance_id") != instance_id:
+            return Response(type="error_message", success=False, message="房间已变化，请刷新后重试")
+        blocked = self._validate_event_for_room(event_id, None)
+        if blocked:
+            return blocked
+        if room.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import action, pair_for
+            pair = pair_for(self, room)
+            result = await action(self, None, room_id, dict(action="add_bot", seat_index=seat_index,
+                bot_kind=bot_user_id, roster_revision=pair.data["lobby"]["revision"]), admin_bot=True)
+            return result or Response(type="tips", success=True, message="机器人已添加到房间")
+        return await self._seat_room_bot(room_id, room, bot_user_id, seat_index)
+
+    async def _seat_room_bot(self, room_id, room, bot_user_id, seat_index):
+        if room.get("duplicate_lobby_room_id"):
+            return Response(type="tips", success=False, message="请通过八人房间的座位添加机器人")
+        if type(bot_user_id) is not int or bot_user_id not in (0, 2, 3):
+            return Response(type="error_message", success=False, message="机器人类型无效")
+        if room.get("admin_closing") or room.get("event_seating_pending"):
+            return Response(type="error_message", success=False, message="房间正在关闭或安排入座，请稍后再试")
+        if room.get("duplicate_match_id"):
+            pair = self.game_server.gamestate_manager.sichuan_duplicate_matches.get(room["duplicate_match_id"])
+            if pair is None or pair.data["status"] != "waiting" or pair.lock.locked():
+                return Response(type="error_message", success=False, message="复式比赛当前不能调整阵容")
         if room.get("is_game_running", False):
             return Response(type="error_message", success=False, message="游戏正在进行中，无法添加机器人")
         if room.get("room_rule") == "free":
@@ -1747,6 +745,11 @@ class RoomManager:
                 )
 
             room_data = self.rooms[room_id]
+            if room_data.get("duplicate_lobby_room_id"):
+                from .sichuan_lobby import action, pair_for
+                pair = pair_for(self, room_data)
+                return await action(self, Connect_id, room_id, dict(action="remove", seat_index=seat_index,
+                    user_id=target_user_id, roster_revision=pair.data["lobby"]["revision"]))
 
             # 检查请求者是否为房主
             self._sync_room_host(room_data)
@@ -1805,7 +808,7 @@ class RoomManager:
                     message="您已被房主移出房间"
                 )
                 try:
-                    await target_conn.websocket.send_json(kick_response.dict(exclude_none=True))
+                    await target_conn.websocket.send_json(kick_response.model_dump(exclude_none=True))
                 except Exception as e:
                     logger.error(f"向被移除玩家 user_id={target_user_id} 发送消息失败: {e}")
 
@@ -1846,6 +849,10 @@ class RoomManager:
             )
 
     async def set_bot_speed(self, Connect_id: str, room_id: str, speed) -> Optional[Response]:
+        room = self.rooms.get(room_id)
+        if room and room.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import setting
+            return await setting(self, Connect_id, room, "bot_speed", speed)
         from ..gamestate.public.ai.pacing import BOT_SPEEDS
 
         room = self.rooms.get(room_id)
@@ -1867,7 +874,20 @@ class RoomManager:
         await self._broadcast_room_info(room_id)
         return None
 
+    async def set_sichuan_real_time(self, Connect_id: str, room_id: str, real_time, tactical_grace_seconds) -> Optional[Response]:
+        room = self.rooms.get(room_id)
+        if room is None:
+            return Response(type="tips", success=False, message="房间不存在")
+        if room.get("room_rule") != "sichuan" or not room.get("duplicate_lobby_room_id"):
+            return Response(type="tips", success=False, message="真实时间与第二等待时间仅支持川麻双打复式")
+        from .sichuan_lobby import timing_settings
+        return await timing_settings(self, Connect_id, room, real_time, tactical_grace_seconds)
+
     async def set_claim_protection(self, Connect_id: str, room_id: str, enabled) -> Optional[Response]:
+        room = self.rooms.get(room_id)
+        if room and room.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import setting
+            return await setting(self, Connect_id, room, "claim_protection", enabled)
         from ..gamestate.public.claim_protection import supports_claim_protection
         room = self.rooms.get(room_id)
         player = self.game_server.players.get(Connect_id)
@@ -1887,7 +907,44 @@ class RoomManager:
         await self._broadcast_room_info(room_id)
         return None
 
-    async def set_player_ready(self, Connect_id: str, room_id: str, ready: bool) -> Optional[Response]:
+    async def set_room_team(self, Connect_id, room_id, *, revision, seat_index=None, team_id=None, role_id=None):
+        from .room_teams import assign_team
+        room = self.rooms.get(room_id)
+        player = self.game_server.players.get(Connect_id)
+        if room is None or player is None or player.user_id not in room.get("player_list", []):
+            return Response(type="error_message", success=False, message="玩家不在房间中")
+        get_seats(room)
+        self._sync_room_host(room)
+        try:
+            assign_team(room, player.user_id, seat_index, team_id, revision, role_id=role_id)
+        except ValueError as exc:
+            return Response(type="error_message", success=False, message=str(exc))
+        await self._broadcast_room_info(room_id)
+        return None
+
+    async def move_duplicate_seat(self, Connect_id, room_id, *, revision, seat_index, target_seat):
+        from .room_seats import move_duplicate_seat
+        room = self.rooms.get(room_id)
+        if room and room.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import action
+            return await action(self, Connect_id, room_id, dict(action="seat", source_seat=seat_index,
+                seat_index=target_seat, roster_revision=revision))
+        player = self.game_server.players.get(Connect_id)
+        if room is None or player is None or player.user_id not in room.get("player_list", []):
+            return Response(type="error_message", success=False, message="玩家不在房间中")
+        self._sync_room_host(room)
+        try:
+            move_duplicate_seat(room, player.user_id, seat_index, target_seat, revision)
+        except ValueError as exc:
+            return Response(type="error_message", success=False, message=str(exc))
+        await self._broadcast_room_info(room_id)
+        return None
+
+    async def set_player_ready(self, Connect_id: str, room_id: str, ready: bool, roster_revision=None) -> Optional[Response]:
+        room = self.rooms.get(room_id)
+        if room and room.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import ready as set_lobby_ready
+            return await set_lobby_ready(self, Connect_id, room, ready, roster_revision)
         """设置玩家准备状态。房主无需准备；机器人默认视为已准备，不进入 ready_list。
         成功时返回 None（状态通过 refresh_room_info 广播刷新），失败时返回错误 Response。"""
         try:
@@ -1911,6 +968,9 @@ class RoomManager:
             if player.user_id == room_data.get("host_user_id"):
                 return Response(type="tips", success=False, message="房主无需准备")
 
+            from .room_teams import validate_revision
+            if is_team_sub_rule(room_data.get("sub_rule")):
+                validate_revision(room_data, roster_revision)
             ready_list = room_data.setdefault("ready_list", [])
             if ready:
                 if player.user_id not in ready_list:
@@ -1931,8 +991,13 @@ class RoomManager:
         player_list = room_data.get("player_list", [])
         ready_list = room_data.get("ready_list", [])
         self._sync_room_host(room_data)
+        owner = room_data.get("host_user_id")
+        if room_data.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import pair_for, tables, host
+            pair = pair_for(self, room_data)
+            owner = host(pair, tables(self, pair))
         for user_id in player_list:
-            if user_id == room_data.get("host_user_id"):
+            if user_id == owner:
                 continue  # 房主无需准备
             if user_id <= 10:
                 continue  # 机器人默认已准备
@@ -1969,6 +1034,12 @@ class RoomManager:
 
         seats = get_seats(room_data)
         room_data["seat_list"] = [user_id if user_id > 10 else -1 for user_id in seats]
+        if is_team_sub_rule(room_data.get("sub_rule")):
+            from .room_teams import invalidate_ready
+            room_data["team_by_seat"] = [team if uid > 10 else -1 for uid, team in zip(seats, room_data["team_by_seat"])]
+            if "team_role_by_seat" in room_data:
+                room_data["team_role_by_seat"] = [role if uid > 10 else -1 for uid, role in zip(seats, room_data["team_role_by_seat"])]
+            invalidate_ready(room_data)
         room_data["player_list"] = [user_id for user_id in player_list if user_id > 10]
 
         ready_list = room_data.get("ready_list", [])
@@ -1990,7 +1061,8 @@ class RoomManager:
         host_settings = room_data.get("player_settings", {}).get(host_user_id, {})
         room_data["host_name"] = host_settings.get("username", f"用户{host_user_id}") if host_user_id else ""
 
-    async def finish_custom_game_room(self, room_id: str, *, expected_gamestate_id: str, expected_instance_id=None):
+    async def finish_custom_game_room(self, room_id: str, *, expected_gamestate_id: str,
+                                      expected_instance_id=None, departed_users=(), reattach_players=()):
         """Release only the lobby association owned by this exact game."""
         room = self.rooms.get(room_id)
         if (room is None or room.get("active_gamestate_id") != expected_gamestate_id
@@ -1999,6 +1071,42 @@ class RoomManager:
         room.pop("active_gamestate_id", None)
         room["is_game_running"] = False
         room["ready_list"] = []
+        if is_team_sub_rule(room.get("sub_rule")):
+            from .room_teams import invalidate_ready
+            invalidate_ready(room)
+        # A player who left the socket only to reconnect the active game is
+        # still part of the custom-room roster. Restore that seat before
+        # dropping genuinely abandoned or offline members.
+        seats = get_seats(room)
+        for user_id, profile in dict(reattach_players or {}).items():
+            user_id = int(user_id)
+            if user_id in departed_users or user_id in room.get("player_list", []):
+                continue
+            seat_index = profile.get("seat_index")
+            if not isinstance(seat_index, int) or not 0 <= seat_index < len(seats) or seats[seat_index] > 10:
+                seat_index = next((index for index, value in enumerate(seats) if value <= 10), None)
+            if seat_index is None:
+                continue
+            seats[seat_index] = user_id
+            room.setdefault("player_list", []).append(user_id)
+            room.setdefault("player_settings", {})[user_id] = profile.get("settings", {"user_id": user_id})
+            connection = self.game_server.user_id_to_connection.get(user_id)
+            if connection is not None:
+                connection.current_room_id = room_id
+        room["seat_list"] = seats
+        self._remove_offline_room_members(room, departed_users)
+        if room.get("duplicate_match_id"):
+            pair = self.game_server.gamestate_manager.sichuan_duplicate_matches.get(room["duplicate_match_id"])
+            if pair:
+                self._sync_room_host(room)
+                from .sichuan_duplicate import finish_pair
+                await finish_pair(self, room, pair)
+                return
+        if not any(uid > 10 for uid in room.get("player_list", [])):
+            if not self._is_persist_empty_room(room):
+                await self.destroy_room(room_id)
+                return
+            self._remove_all_bots_from_room(room)
         self._sync_room_host(room)
         await self._broadcast_room_info(room_id)
 
@@ -2011,6 +1119,15 @@ class RoomManager:
             return Response(type="tips", success=False, message="请先登录")
 
         user_id = player.user_id
+        from .sichuan_lobby import find_member, public_lobby, pair_for, tables, location
+        lobby_room = find_member(self, user_id)
+        if lobby_room is not None:
+            pair = pair_for(self, lobby_room)
+            rooms = tables(self, pair)
+            seated = location(rooms, user_id)
+            player.current_room_id = rooms[seated[0]]["room_id"] if seated else lobby_room["room_id"]
+            return Response(type="room/refresh_room_info", success=True, message="房间信息更新",
+                            room_info=public_lobby(self, lobby_room))
         for room_id, room_data in self.rooms.items():
             if user_id in room_data.get("player_list", []):
                 from .tuidao_room import enforce_tuidao_tactical_room
@@ -2038,7 +1155,13 @@ class RoomManager:
 
     async def _broadcast_room_info(self, room_id: str):
         """广播房间信息给所有房间内的玩家"""
+        from .minecraft_table import staging
+        if staging.get():
+            return
         room_data = self.rooms[room_id]
+        if room_data.get("duplicate_lobby_room_id"):
+            from .sichuan_lobby import broadcast
+            return await broadcast(self, room_data)
         from .changchun_room import enforce_changchun_tactical_room
         enforce_changchun_tactical_room(room_data)
         enforce_hangzhou_tactical_room(room_data)
@@ -2066,15 +1189,19 @@ class RoomManager:
                     player_setting = room_data.get("player_settings", {}).get(user_id, {})
                     username = player_setting.get("username", f"用户{user_id}")
                     logger.debug(f"正在广播给玩家 user_id={user_id}, username={username}")
-                    await player_conn.websocket.send_json(response.dict(exclude_none=True))
+                    from ..gamestate.public.connection_delivery import send_bounded
+                    await send_bounded(player_conn.websocket, response.model_dump(exclude_none=True))
                     logger.debug(f"广播成功")
                 except Exception as e:
                     logger.error(f"广播给玩家 user_id={user_id} 失败: {e}")
 
 
+    async def create_malaysia_room(self, player_id, **config):
+        return await create_malaysia_room(self, player_id, **config)
+
     async def create_empty_event_room(self, event_id: str, room_rule: str, room_config: dict,
                                       password: str = "", created_by: Optional[int] = None,
-                                      broadcast: bool = True) -> Response:
+                                      broadcast: bool = True, _paired_internal: bool = False) -> Response:
         """管理端创建比赛场空房间（无房主，第一个加入的真人成为房主）。"""
         event_id = self._normalize_event_id(event_id)
         event_blocked = self._validate_event_for_room(event_id, None)
@@ -2082,11 +1209,31 @@ class RoomManager:
             return event_blocked
 
         rule = (room_rule or "").strip()
+        for key in ("tips", "tourist_limit", "allow_spectator", "count_tips", "pointer_tips", "dora_tips", "claim_protection", "tactical_call", "blood_battle", "open_cuohe", "use_flowers"):
+            if key in room_config and type(room_config[key]) is not bool:
+                return Response(type="tips", success=False, message=f"{key}必须为布尔值")
+        from ..game_calculation.sichuan.duplicate_rules import is_duplicate_sub_rule
+        from .sichuan_timing import timing_config
+        try:
+            duplicate_timing = timing_config(room_config.get("sub_rule") if rule == "sichuan" else None, room_config)
+        except ValueError as error:
+            return Response(type="tips", success=False, message=f"房间配置无效: {error}")
+        if room_config.get("reuse_training_room") and not is_duplicate_sub_rule(room_config.get("sub_rule")):
+            return Response(type="tips", success=False, message="重复使用仅支持训练牌山")
+        if room_config.get("wall_source") is not None and not is_duplicate_sub_rule(room_config.get("sub_rule")):
+            return Response(type="tips", success=False, message="牌山来源选项仅支持川麻双打复式")
+        if is_duplicate_sub_rule(room_config.get("sub_rule")) and not _paired_internal:
+            if rule != "sichuan":
+                return Response(type="tips", success=False, message="复式子规则与房间玩法不一致")
+            from .sichuan_duplicate import create_pair
+            return await create_pair(self, event_id, room_config["sub_rule"], room_config, password, created_by)
         if room_config.get("duplicate_key") and room_config.get("sub_rule") == "guobiao/blood_battle":
             raise ValueError("国标血战暂不支持复式牌墙")
-        if room_config.get("duplicate_key") and rule != "guobiao":
-            return Response(type="tips", success=False, message="复式牌墙仅支持国标麻将（含蓝十改）")
+        from ..database.duplicate_walls import supports_duplicate_room
+        if room_config.get("duplicate_key") and not supports_duplicate_room({"room_rule": rule, "sub_rule": room_config.get("sub_rule")}):
+            return Response(type="tips", success=False, message="复式牌墙仅支持国标麻将（含蓝十改）和川麻双打复式")
         rule_defaults = {
+            "hongque": ("hongque/v1.6", "hongque"),
             "guobiao": ("guobiao/standard", "guobiao"),
             "qingque": ("qingque/standard", "guobiao"),
             "classical": ("classical/standard", "guobiao"),
@@ -2097,12 +1244,24 @@ class RoomManager:
             "hongkong": ("hongkong/qingzhang", "hongkong"),
             "guizhou": ("guizhou/standard", "guizhou"),
             "yixing": ("yixing/standard", "yixing"),
+            "malaysia": ("malaysia/traditional84", "malaysia"),
+            "nanjing": ("nanjing/mil2024", "nanjing"),
+            "fuzhou": ("fuzhou/standard", "fuzhou"),
             "wenzhou": ("wenzhou/mil2024", "wenzhou"),
+            "nanchang": ("nanchang/mil2026", "nanchang"),
+            "shangrao": ("shangrao/standard", "shangrao"),
+            "new_chinese": ("new_chinese/standard", "new_chinese"),
+            "beijing": ("beijing/chipengti", "beijing"),
+            "duocai": ("duocai/guobiao", "duocai"),
             "hangzhou": ("hangzhou/mil2025", "hangzhou"),
             "hongzhong": ("hongzhong/mil2024", "hongzhong"),
+            "jiujiang": ("jiujiang/standard", "jiujiang"),
+            "singapore": ("singapore/spgg2024", "singapore"),
             "changchun": ("changchun/mil2024", "changchun"),
             "guangdong": ("guangdong/tuidao_mil2024", "guangdong"),
             "shanxi": ("shanxi/mil2023", "shanxi"),
+            "shenyang": ("shenyang/mil2025", "shenyang"),
+            "wuhan": ("wuhan/mil2025", "wuhan"),
         }
         if rule not in rule_defaults:
             return Response(type="tips", success=False, message=f"不支持的规则: {rule}")
@@ -2116,26 +1275,46 @@ class RoomManager:
 
         try:
             base_config = {
-                "room_name": room_config.get("room_name") or f"赛事房间-{event_id[-6:]}",
+                "room_name": room_config.get("room_name") or (f"赛事房间-{event_id[-6:]}" if event_id else "管理员房间"),
                 "game_round": int(room_config.get("game_round", 4)),
                 "round_timer": int(room_config.get("round_timer", 20)),
                 "step_timer": int(room_config.get("step_timer", 5)),
-                "random_seed": room_config.get("random_seed", 0) if rule == "guangdong" else int(room_config.get("random_seed", 0) or 0),
+                "random_seed": room_config.get("random_seed", 0) or 0,
             }
         except (TypeError, ValueError) as error:
             return Response(type="tips", success=False, message=f"房间配置无效: {error}")
         try:
-            if rule == "guobiao":
+            if rule == "hongque":
+                from .hongque_room import normalize_hongque_config
+                hongque_config = normalize_hongque_config({**room_config, "sub_rule": sub_rule})
+                if base_config["game_round"] not in (4, 8, 12, 16):
+                    raise ValueError("虹雀局数必须为 4、8、12 或 16")
+                validated = self.room_validators["hongque"](**{**base_config, "game_round": base_config["game_round"] // 4})
+                hepai_limit = 0
+            elif rule == "guobiao":
                 validated = self.room_validators["guobiao"](
                     **base_config,
+                    jinluo_mode=room_config.get("jinluo_mode", False),
+                    jinluo_weather=room_config.get("jinluo_weather", "dragon_pairs"),
                     use_flowers=False if sub_rule == "guobiao/lanshi" else room_config.get("use_flowers", True),
-                    tian_di_ren_he=room_config.get("tian_di_ren_he", False) if sub_rule in ("guobiao/standard", "guobiao/sanma", "guobiao/blood_battle") else False,
+                    tian_di_ren_he=room_config.get("tian_di_ren_he", False) if sub_rule in ("guobiao/standard", "guobiao/sanma", "guobiao/blood_battle", "guobiao/transparent", "guobiao/transparent_realtime", "guobiao/four_jokers", "guobiao/huahun", "guobiao/sixteen") else False,
+                    no_joker_bonus=room_config.get("no_joker_bonus", "add8"),
+                    black_flower_progressive=room_config.get("black_flower_progressive", True),
+                    joker_multi_wait=room_config.get("joker_multi_wait", False) if sub_rule in ("guobiao/four_jokers", "guobiao/huahun") else False,
                     open_cuohe=True if sub_rule == "guobiao/lanshi" else bool(room_config.get("open_cuohe", False)),
                     cuohe_type=1 if sub_rule == "guobiao/lanshi" else int(room_config.get("cuohe_type", 0) or 0),
                     tactical_call=bool(room_config.get("tactical_call", False)),
                     claim_protection=room_config.get("claim_protection", True),
                 )
                 hepai_limit = 5 if sub_rule == "guobiao/lanshi" else max(1, min(64, int(room_config.get("hepai_limit", 8))))
+                if sub_rule == "guobiao/blood_battle":
+                    validated.open_cuohe, validated.tactical_call, hepai_limit = False, False, 8
+                    validated.cuohe_type = 0
+                from ..game_calculation.guobiao_jinluo import validate_room_config
+                validate_room_config(sub_rule, validated.jinluo_mode, validated.jinluo_weather)
+                if validated.jinluo_mode:
+                    validated.open_cuohe, hepai_limit = True, 8
+                    validated.tian_di_ren_he = True
             elif rule == "qingque":
                 validated = self.room_validators["guobiao"](
                     **base_config,
@@ -2159,7 +1338,8 @@ class RoomManager:
                     open_cuohe=bool(room_config.get("open_cuohe", False)),
                     hepai_limit=max(1, min(64, int(room_config.get("hepai_limit", 1)))),
                     red_dora=bool(room_config.get("red_dora", True)),
-                    starting_score=room_config.get("starting_score", 35000 if sub_rule == "riichi/sanma" else 50000 if sub_rule == "riichi/langyong" else 25000),
+                    dora_tips=bool(room_config.get("dora_tips", True)),
+                    starting_score=room_config.get("starting_score", 35000 if sub_rule in ("riichi/sanma", "riichi/kansai") else 50000 if sub_rule == "riichi/langyong" else 120000 if sub_rule == "riichi/aotenjou" else 25000),
                     allow_kuikae=bool(room_config.get("allow_kuikae", False)),
                     open_xiru=bool(room_config.get("open_xiru", True)),
                     open_tobi=bool(room_config.get("open_tobi", True)),
@@ -2171,13 +1351,26 @@ class RoomManager:
                     **base_config,
                     sub_rule=sub_rule,
                     hepai_limit=room_config.get("hepai_limit", 0),
-                    tactical_call=bool(room_config.get("tactical_call", False)),
+                    tactical_call=bool(room_config.get("tactical_call", True)),
                     blood_battle=bool(room_config.get("blood_battle", True)),
                     claim_protection=room_config.get("claim_protection", True),
+                    hide_moqie=room_config.get("hide_moqie", False),
+                    show_moqie_hint=bool(room_config.get("show_moqie_hint", False)),
                 )
                 hepai_limit = validated.hepai_limit
-            elif rule == "shanxi":
-                validated = self.room_validators["shanxi"](
+            elif rule == "duocai":
+                validated = self.room_validators["duocai"](
+                    **{**base_config, "game_round": room_config.get("game_round", 2 if sub_rule == "duocai/riichi" else 4)},
+                    sub_rule=sub_rule, detailed_config=room_config.get("detailed_config"),
+                    **{key: room_config[key] for key in ("tips", "use_flowers", "open_cuohe", "tactical_call", "claim_protection", "tian_di_ren_he", "allow_spectator", "tourist_limit", "count_tips", "pointer_tips", "dora_tips", "starting_score") if key in room_config})
+                hepai_limit = 1 if sub_rule == "duocai/riichi" else 8
+            elif rule == "wuhan":
+                validated = self.room_validators["wuhan"](**base_config, sub_rule=sub_rule,
+                    detailed_config=room_config.get("detailed_config"),
+                    **{key: room_config[key] for key in ("tips", "use_flowers", "open_cuohe", "tactical_call", "claim_protection", "tian_di_ren_he", "allow_spectator", "tourist_limit", "count_tips", "pointer_tips") if key in room_config})
+                hepai_limit = 6
+            elif rule in ("shanxi", "shenyang"):
+                validated = self.room_validators[rule](
                     **base_config, sub_rule=sub_rule, tips=room_config.get("tips", False),
                     detailed_config=room_config.get("detailed_config"),
                     **{key: room_config[key] for key in ("use_flowers", "open_cuohe", "tactical_call", "claim_protection", "tian_di_ren_he", "allow_spectator", "tourist_limit", "count_tips", "pointer_tips") if key in room_config},
@@ -2191,15 +1384,16 @@ class RoomManager:
                     **{key: room_config[key] for key in ("use_flowers", "tian_di_ren_he", "open_cuohe", "tactical_call", "claim_protection", "allow_spectator", "tourist_limit", "count_tips", "pointer_tips", "hepai_limit") if key in room_config},
                 )
                 hepai_limit = 0
-            elif rule in ("guizhou", "yixing", "wenzhou", "hongzhong", "hangzhou", "changchun"):
+            elif rule in ("malaysia", "filipino", "vietnamese", "guizhou", "fuzhou", "nanjing", "yixing", "wenzhou", "nanchang", "shangrao", "beijing", "new_chinese", "hongzhong", "hangzhou", "changchun", "jiujiang", "singapore"):
                 validated = self.room_validators[rule](
                     **{**base_config, **{key: room_config[key] for key in ("game_round", "round_timer", "step_timer") if key in room_config}},
                     sub_rule=sub_rule, tips=room_config.get("tips", True),
                     detailed_config=room_config.get("detailed_config"),
-                    **({"hepai_limit": room_config["hepai_limit"]} if rule == "hongzhong" and "hepai_limit" in room_config else {}),
+                    **({"hepai_limit": room_config["hepai_limit"]} if rule in ("hongzhong", "jiujiang", "singapore", "beijing", "new_chinese") and "hepai_limit" in room_config else {}),
+                    **({"starting_score": room_config["starting_score"]} if rule in ("beijing", "new_chinese") and "starting_score" in room_config else {}),
                     **{key: room_config[key] for key in ("use_flowers", "open_cuohe", "tactical_call", "claim_protection", "tian_di_ren_he", "allow_spectator", "tourist_limit", "count_tips", "pointer_tips") if key in room_config},
                 )
-                hepai_limit = 0
+                hepai_limit = 5 if rule == "malaysia" else 1 if sub_rule not in ("nanchang/standard", "nanchang/new") and rule in ("jiujiang", "nanchang", "shangrao", "singapore") else 0
             elif rule == "hongkong":
                 validated = self.room_validators["hongkong"](
                     **base_config, sub_rule=sub_rule, tips=tips,
@@ -2218,9 +1412,17 @@ class RoomManager:
                 )
                 hepai_limit = validated.detailed_config["minimum_tai"]
             else:
+                from ..gamestate.game_changsha.exchange_six_config import SUB_RULE, normalize_config
+                room_config = normalize_config(room_config, sub_rule)
+                changsha_base = dict(base_config)
+                if sub_rule == SUB_RULE and "game_round" in room_config:
+                    changsha_base["game_round"] = room_config["game_round"]
                 validated = self.room_validators["changsha"](
-                    **base_config,
+                    **changsha_base,
                     open_cuohe=False,
+                    show_moqie_hint=room_config.get("show_moqie_hint", False),
+                    count_tips=room_config.get("count_tips", False),
+                    pointer_tips=room_config.get("pointer_tips", True),
                     tactical_call=bool(room_config.get("tactical_call", False)),
                     claim_protection=room_config.get("claim_protection", True),
                     open_kong_replacement_count=normalize_open_kong_count(room_config.get("open_kong_replacement_count", 2)),
@@ -2237,6 +1439,9 @@ class RoomManager:
                     small_hu_self_draw_only=room_config.get("small_hu_self_draw_only", False),
                     score_cap_type=room_config.get("score_cap_type", "none"),
                     score_cap_value=room_config.get("score_cap_value", 0),
+                    exchange_selection_seconds=room_config.get("exchange_selection_seconds", 30),
+                    first_exchange_wait_seconds=room_config.get("first_exchange_wait_seconds", 2),
+                    exchange_round_count=room_config.get("exchange_round_count") if sub_rule == SUB_RULE else None,
                 )
                 hepai_limit = 1
         except Exception as e:
@@ -2247,6 +1452,7 @@ class RoomManager:
             "room_id": room_id,
             "room_type": "custom",
             "room_rule": rule,
+            "instance_id": str(uuid.uuid4()),
             "sub_rule": sub_rule,
             "tourist_limit": tourist_limit,
             "allow_spectator": allow_spectator,
@@ -2265,7 +1471,17 @@ class RoomManager:
         if hepai_limit is not None:
             room_data["hepai_limit"] = hepai_limit
         self._apply_event_fields(room_data, event_id)
-        room_data.update(validated.dict())
+        room_data.update(validated.model_dump())
+        room_data.update(duplicate_timing)
+        for key, default in (("count_tips", False), ("pointer_tips", True)):
+            value = room_config.get(key, default)
+            if type(value) is not bool:
+                return Response(type="tips", success=False, message=f"{key}必须为布尔值")
+            room_data[key] = value
+        if rule == "hongque":
+            room_data.update(hongque_config)
+            room_data["game_round"] = validated.game_round * 4
+
         room_data["is_player_set_random_seed"] = validated.random_seed != 0
 
         try:
@@ -2292,7 +1508,13 @@ class RoomManager:
         items = []
         for room_data in self.rooms.values():
             if room_data.get("event_id") == event_id:
-                items.append(public_room_data(room_data))
+                if room_data.get("duplicate_lobby_room_id"):
+                    if room_data["room_id"] != room_data["duplicate_lobby_room_id"]:
+                        continue
+                    from .sichuan_lobby import public_lobby
+                    items.append(public_lobby(self, room_data))
+                else:
+                    items.append(public_room_data(room_data))
         return items
 
     async def admin_destroy_event_room(self, room_id: str, event_id: Optional[str] = None) -> Response:
@@ -2303,6 +1525,9 @@ class RoomManager:
             return Response(type="tips", success=False, message="不是比赛场房间")
         if event_id and room_data.get("event_id") != event_id:
             return Response(type="tips", success=False, message="房间不属于该赛事")
+        if room_data.get("duplicate_match_id"):
+            from .sichuan_duplicate import delete_pair
+            return await delete_pair(self, room_data)
         if room_data.get("is_game_running"):
             return Response(type="tips", success=False, message="对局进行中，请先结束对局再删除房间")
         if room_data.get("event_seating_pending"):
@@ -2370,6 +1595,9 @@ class RoomManager:
         return self._event_auto_player_allowed(event, user_id, conn)
 
     def _event_auto_player_allowed(self, event, user_id, conn) -> bool:
+        parties = getattr(self.game_server, 'party_manager', None)
+        if parties and parties.multi(user_id):
+            return False
         db = self.game_server.db_manager
         cfg = db.parse_entry_config(event.get("entry_config"))
         from ..event.auto_match import event_auto_match_config
@@ -2391,7 +1619,7 @@ class RoomManager:
             cfg = event_auto_match_config(event)
             if not event or event.get("status") != "active" or cfg.get("enabled") is not True:
                 return None
-            count = player_count((cfg.get("room_config") or {}).get("sub_rule")) if cfg.get("room_rule") == "riichi" else 4
+            count = player_count_for_sub_rule((cfg.get("room_config") or {}).get("sub_rule"))
             ids = []
             for row in self.game_server.db_manager.list_event_ready_players(event_id):
                 uid = int(row["user_id"])
@@ -2411,6 +1639,9 @@ class RoomManager:
         self, admin_user_id, event_id, user_ids, room_rule, room_config, *, automatic,
     ) -> Response:
         from ..game_calculation.riichi.sanma import player_count
+        from ..game_calculation.sichuan.duplicate_rules import is_duplicate_sub_rule
+        if is_duplicate_sub_rule((room_config or {}).get("sub_rule")):
+            return Response(type="event/seat_table", success=False, message="双打复式请使用开闭室成对创建，再按固定风位入座")
         event_id = self._normalize_event_id(event_id)
         if not event_id:
             return Response(type="event/seat_table", success=False, message="场馆无效")
@@ -2425,7 +1656,7 @@ class RoomManager:
             if parsed in ids:
                 return Response(type="event/seat_table", success=False, message="不能重复选择同一玩家")
             ids.append(parsed)
-        count = player_count((room_config or {}).get("sub_rule")) if room_rule == "riichi" else 4
+        count = player_count_for_sub_rule((room_config or {}).get("sub_rule"))
         if len(ids) != count:
             return Response(type="event/seat_table", success=False, message=f"请恰好选择 {count} 名准备中的玩家")
 

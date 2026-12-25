@@ -8,7 +8,7 @@ from dataclasses import replace
 from ...game_calculation.shanghai import qiaoma
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan import action_check as turn_actions
-from ..game_taiwan.boardcast import (
+from ..game_taiwan.broadcast import (
     broadcast_game_start, broadcast_do_action, broadcast_result,
     broadcast_game_end, broadcast_refresh_player_tag_list,
 )
@@ -140,7 +140,14 @@ class ShanghaiGameState(TaiwanGameState):
             missed_win_blocks_self_draw=False, missed_win_blocks_claims=False,
             seven_flowers_steal_eighth_enabled=False,
         )
-        self.rules_dict = {"edition": "MIL2024", "fan_cap": 3}
+        self.qing3_hun2_peng2 = (room_data.get("detailed_config") or {}).get(qiaoma.QING3_HUN2_PENG2) is True
+        self.enable_tian_qiao = (room_data.get("detailed_config") or {}).get(qiaoma.ENABLE_TIAN_QIAO) is True
+        self.forbid_lajihe_dadiao = (room_data.get("hepai_limit", 0) == 1
+                                    and (room_data.get("detailed_config") or {}).get(qiaoma.FORBID_LAJIHE_DADIAO) is True)
+        self.rules_dict = {"edition": "MIL2024", "fan_cap": 3,
+                           qiaoma.QING3_HUN2_PENG2: self.qing3_hun2_peng2,
+                           qiaoma.ENABLE_TIAN_QIAO: self.enable_tian_qiao,
+                           qiaoma.FORBID_LAJIHE_DADIAO: self.forbid_lajihe_dadiao}
         self.dead_wall_count = 0
         self.hepai_limit = 1 if room_data.get("hepai_limit", 0) == 1 else 0
         from .bot import shanghai_smart_bot_action
@@ -155,6 +162,8 @@ class ShanghaiGameState(TaiwanGameState):
             player.passed_pungs = set()
             player.opening_flowers_done = False
             player.locked_waits = set()
+            player.tian_qiao = False
+            player.tag_list[:] = [tag for tag in player.tag_list if tag != "tian_qiao"]
             player.tag_list[:] = [tag for tag in player.tag_list if not tag.startswith("chengbao_")]
 
     def refresh_waits(self, player_index):
@@ -174,6 +183,9 @@ class ShanghaiGameState(TaiwanGameState):
             declared_ready=player.declared_ready, self_draw=source == "self_draw",
             replacement=source == "self_draw" and self.last_draw_after_kong,
             rob_kong=source == "robbing_kong", min_fan=self.hepai_limit,
+            qing3_hun2_peng2=self.qing3_hun2_peng2,
+            tian_qiao=self.enable_tian_qiao and player.tian_qiao,
+            forbid_lajihe_dadiao=self.forbid_lajihe_dadiao,
         )
 
     def ready_candidate_cuts(self, player_index):
@@ -190,8 +202,22 @@ class ShanghaiGameState(TaiwanGameState):
         return candidates
 
     def _declare_ready(self, player_index):
+        player = self.player_list[player_index]
+        # 在弃牌提交后调用；累计弃牌数不会因这张牌被吃碰杠而减少。
+        if not player.declared_ready:
+            player.tian_qiao = bool(self.enable_tian_qiao and player.discard_count == 1
+                                   and not self.table_claim_or_kong
+                                   and not any(item.combination_tiles for item in self.player_list))
+            if player.tian_qiao and "tian_qiao" not in player.tag_list:
+                player.tag_list.append("tian_qiao")
         super()._declare_ready(player_index)
         self.player_list[player_index].locked_waits = set(self.refresh_waits(player_index))
+
+    def _record_ready_state(self, player_index):
+        player = self.player_list[player_index]
+        if not getattr(player, "tian_qiao", False):
+            return super()._record_ready_state(player_index)
+        self._record_state("ready", player_index, "tian_qiao", "T")
 
     def _register_initial_heavenly_ready(self):
         pass
@@ -266,7 +292,8 @@ class ShanghaiGameState(TaiwanGameState):
             result[player_index] = ["buhua"]
             return result
         result = turn_actions.check_action_hand_action(self, player_index)
-        if "hu_self" in result[player_index]:
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
+        if "hu_self" in result[player_index] and not is_auto_cut_bot(player):
             result[player_index] = ["hu_self"]
             return result
         if not has_draw_slot(player) and not self.opening_dealer_action:
@@ -346,10 +373,11 @@ class ShanghaiGameState(TaiwanGameState):
         return None
 
     async def execute_cut(self, player_index, action_data, *, declare_ready=False, is_timeout_action=False):
+        from ..public.ai.auto_cut_policy import is_auto_cut_bot
         # 服务端执行入口也挡住强制和牌／加杠，不能靠伪造切牌绕过。
         if any(tile in self.flower_tiles for tile in self.player_list[player_index].hand_tiles):
             return
-        if self.score_candidate(player_index, "self_draw"):
+        if not is_auto_cut_bot(self.player_list[player_index]) and self.score_candidate(player_index, "self_draw"):
             self.accept_self_draw(player_index)
             return
         forced = self._declared_ready_auto_jiagang_tile(player_index)
@@ -475,6 +503,7 @@ class ShanghaiGameState(TaiwanGameState):
                 player.round_number_history.append(self.current_round)
             counter = winner.record_counter
             counter.recorded_fans.append(labels)
+            labels = qiaoma.display_fan_names(labels, self.qing3_hun2_peng2)
             counter.win_score += detail["base_score"]
             counter.win_turn += self.xunmu
             if item["source"] == "self_draw":

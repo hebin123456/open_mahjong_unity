@@ -4,7 +4,7 @@ using UnityEngine.UI;
 using UnityEngine.EventSystems;
 using TMPro;
 
-public partial class GameCanvas : MonoBehaviour {
+public partial class GameCanvas : MonoBehaviour, ITableHudHost {
     [Header("左上房间信息")]
     [SerializeField] private Button openScoreRecordPanelButton; // 点击打开计分板的面板/按钮
     [SerializeField] private TMP_Text openScoreRecordButtonText; // 按钮文本（可不填：会自动从按钮子节点找）
@@ -34,9 +34,11 @@ public partial class GameCanvas : MonoBehaviour {
     [SerializeField] private HandCardSelectionController handCardSelectionController;
     [SerializeField] private TMP_Text remianTimeText;        // 剩余时间文本(显示剩余时间[20+5])
     [SerializeField] public Transform ActionButtonContainer;  // 询问操作容器(显示吃,碰,杠,胡,补花,抢杠等按钮)
-    [SerializeField] private Transform ExtraActionButton; // 场景常驻槽；当前仅供虹雀“补牌”使用
+    [SerializeField] private Transform ExtraActionButton; // 场景常驻槽；虹雀“补牌”和四海“埋牌”共用
     [SerializeField] private Transform DedicatedActionButtonContainer; // 独立布局容器；清单 UsesDedicatedActionButtonContainer 时使用
     [SerializeField] public Transform ActionBlockContenter;  // 询问操作内容提示(显示吃,碰,杠,胡,补花,抢杠等按钮的多种结果)
+    [SerializeField] private ActionChoicePanel actionChoicePanel;
+    public ActionChoicePanel ChoicePanel => actionChoicePanel;
 
     [Header("本家状态标记槽（族按槽名点亮，见 SetSelfStatusIndicator）")]
     [SerializeField] private GameObject selfFuritenIndicator;     // 槽 furiten：振听（日麻）
@@ -65,20 +67,45 @@ public partial class GameCanvas : MonoBehaviour {
     [Header("游戏配置模块")]
     private bool isArranged = false; // 是否已经排列过手牌
 
-    // 手牌处理队列管理
-    private Queue<System.Func<Coroutine>> changeHandCardQueue = new Queue<System.Func<Coroutine>>();
+    // 手牌处理状态：数据增删全部当帧同步提交，不再通过阻塞协程队列排队；
+    // 视觉位移统一由 _handLayoutAnimEpoch + RunHandReflowAnim 追踪，保留 IsChangeHandCardProcessing 兼容契约。
     private bool isChangeHandCardProcessing = false;
-    private Coroutine _processChangeHandCardQueueCoroutine;
+    private bool _isDrawEntryAnimating = false;
+    private int _drawEntryAnimVersion = 0;
     public string ActionBlockContainerState = "None"; // 操作块容器状态
 
     private float tileCardWidth; // 手牌预制体宽度
 
     public static GameCanvas Instance { get; private set; }
+    private Transform ruleHintOverlayRoot;
     public Transform HandCardsContainer => handCardsContainer;
     public RectTransform HandCardsContainerRect => handCardsContainer as RectTransform;
     public bool IsChangeHandCardProcessing => isChangeHandCardProcessing;
-    public bool IsHandReflowAnimating => _handReflowAnimDepth > 0 || _freeDrawAnimation != null;
+    public bool IsDrawEntryAnimating => _isDrawEntryAnimating;
+    public bool IsHandReflowAnimating => _handReflowAnimDepth > 0 || _drawReflowAnimation != null;
     public void SetHandArranged(bool value) { isArranged = value; }
+
+    /// <summary>
+    /// 规则纯展示提示层统一挂载点：自带 CanvasGroup(blocksRaycasts = false, interactable = false)，
+    /// 保证动态提示面板、公开牌与声明浮层在任何状态下都不会拦截下方吃碰杠等操作点击。
+    /// </summary>
+    protected Transform GetRuleHintOverlayRoot() {
+        if (ruleHintOverlayRoot == null) {
+            var go = new GameObject("RuleHintOverlayRoot", typeof(RectTransform), typeof(CanvasGroup));
+            go.layer = gameObject.layer;
+            go.transform.SetParent(transform, false);
+            var rect = (RectTransform)go.transform;
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.pivot = new Vector2(.5f, .5f);
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+            var group = go.GetComponent<CanvasGroup>();
+            group.blocksRaycasts = false;
+            group.interactable = false;
+            ruleHintOverlayRoot = go.transform;
+        }
+        return ruleHintOverlayRoot;
+    }
 
     private int _handReflowAnimDepth;
     private int _handLayoutAnimEpoch;
@@ -91,6 +118,10 @@ public partial class GameCanvas : MonoBehaviour {
             return;
         }
         Instance = this;
+        DecisionHudLayout.Apply(remianTimeText ? remianTimeText.rectTransform : null, ActionButtonContainer,
+            DedicatedActionButtonContainer, ActionButtonPrefab ? ActionButtonPrefab.transform as RectTransform : null);
+        ActionButtonVisualRegistry.Initialize(actionButtonColorPresets);
+        ApplyFixedActionVisualButtons();
         if (handCardDragController == null) {
             handCardDragController = GetComponent<HandCardDragController>();
         }
@@ -118,12 +149,14 @@ public partial class GameCanvas : MonoBehaviour {
         SetScoreRecordOpen(false); // 初始化按钮文字与状态
         remianTimeText.text = ""; // 清空剩余时间文本
         InitializeStickerUi();
+        EnsureMobileLayout();
     }
 
     // 计分板被外部关闭时调整
     public void SetScoreRecordOpen(bool open) {
         if (openScoreRecordButtonText != null) {
-            openScoreRecordButtonText.text = open ? "关闭计分板" : "打开计分板";
+            bool compactHud = openScoreRecordPanelButton != null && openScoreRecordPanelButton.GetComponentInChildren<TableHudSourceGraphic>(true)?.utilityIcon == true;
+            TableText.Set(openScoreRecordButtonText, compactHud ? (open ? "收起" : "计分") : (open ? "关闭计分板" : "打开计分板"));
         }
     }
 
@@ -132,20 +165,19 @@ public partial class GameCanvas : MonoBehaviour {
     /// </summary>
     private void StopAndClearChangeHandCardQueue()
     {
-        StopFreeDrawAnimation(finish: false);
+        CancelDingqueReveal();
+        ClearXueliuExchangePresentation();
+        StopDrawReflowAnimation(finish: false);
         _handLayoutAnimEpoch++;
-        while (changeHandCardQueue.Count > 0) changeHandCardQueue.Dequeue();
-        if (isChangeHandCardProcessing && _processChangeHandCardQueueCoroutine != null)
-        {
-            StopCoroutine(_processChangeHandCardQueueCoroutine);
-            _processChangeHandCardQueueCoroutine = null;
-            isChangeHandCardProcessing = false;
-        }
+        _drawEntryAnimVersion++;
+        _isDrawEntryAnimating = false;
+        isChangeHandCardProcessing = false;
         _handReflowAnimDepth = 0;
         ClearPendingLocalCuts();
     }
 
     public void ClearHandCardQueue() {
+        ResetWashizuRealtimeHand();
         StopAndClearChangeHandCardQueue();
     }
 
@@ -173,6 +205,7 @@ public partial class GameCanvas : MonoBehaviour {
     /// 退出对局/牌谱/观战后还原 2D 玩家信息与手牌区。
     /// </summary>
     public void ResetForExit() {
+        HideExchangeSixState();
         ClearHandCardQueue();
         HandCardSelectionController.Instance.DisarmAll();
         for (int i = handCardsContainer.childCount - 1; i >= 0; i--) {
@@ -258,7 +291,10 @@ public partial class GameCanvas : MonoBehaviour {
         // 更新轮数面板信息
         if (roundPanel != null) {
             var gm = NormalGameStateManager.Instance;
-            string ruleForPanel = !string.IsNullOrEmpty(gm.subRule) ? gm.subRule : gameInfo?.sub_rule;
+            string ruleForPanel = !string.IsNullOrEmpty(gameInfo?.sub_rule)
+                ? gameInfo.sub_rule
+                : gameInfo?.room_rule;
+            if (string.IsNullOrEmpty(ruleForPanel)) ruleForPanel = gm?.subRule;
             roundPanel.UpdateRoomInfo(gameInfo, ruleForPanel);
         } else {
             Debug.LogWarning("RoundPanel reference is not set in GameCanvas!");
@@ -369,17 +405,38 @@ public partial class GameCanvas : MonoBehaviour {
             }
         }
 
+        Dictionary<string, object> detailedConfig = roundData?.detailedConfig;
+        if (subRule == ChangshaGameState.ExchangeSixSubRule) {
+            int exchangeRoundCount = ReadIntValue(gameRecord.gameTitle, "exchange_round_count", 0);
+            if (exchangeRoundCount > 0) {
+                detailedConfig = detailedConfig != null
+                    ? new Dictionary<string, object>(detailedConfig)
+                    : new Dictionary<string, object>();
+                detailedConfig["exchange_round_count"] = exchangeRoundCount;
+            }
+        }
+
         GameInfo gameInfo = new GameInfo {
+            unlimited_rounds = ReadBoolValue(gameRecord.gameTitle, "unlimited_rounds", false),
             is_duplicate = ReadBoolValue(gameRecord.gameTitle, "is_duplicate", false),
             duplicate_round_count = ReadIntValue(gameRecord.gameTitle, "duplicate_round_count", 1),
             duplicate_wall_type = ReadStringValue(gameRecord.gameTitle, "duplicate_wall_type", ""),
             room_type = recordRoomType,
+            match_queue_type = ReadStringValue(gameRecord.gameTitle, "match_queue_type", ""),
+            match_tier = ReadStringValue(gameRecord.gameTitle, "match_tier", ""),
             room_rule = roomRule,
             sub_rule = subRule,
             hepai_limit = ReadIntValue(gameRecord.gameTitle, "hepai_limit", 0),
             max_round = maxRound,
             current_round = currentRound,
-            detailed_config = roundData?.detailedConfig,
+            detailed_config = detailedConfig,
+            fuzhou_info = roundData?.fuzhou,
+            beijing_info = roundData?.beijing,
+            nanchang_info = roundData?.nanchang,
+            shangrao_info = roundData?.shangrao,
+            wenzhou_info = roundData?.wenzhou,
+            duocai_info = roundData?.duocai,
+            sanhua = roundData?.sanhua,
             commitment = CommitmentSaltDisplay.ReadCommitmentFromGameTitle(gameRecord.gameTitle),
             salt = CommitmentSaltDisplay.ReadSaltFromGameTitle(gameRecord.gameTitle),
             honba = honba,
@@ -389,11 +446,26 @@ public partial class GameCanvas : MonoBehaviour {
             isPlayerSetRandomSeed = ReadBoolValue(gameRecord.gameTitle, "is_player_set_random_seed", false)
                 || ReadBoolValue(gameRecord.gameTitle, "isPlayerSetRandomSeed", false)
         };
+        gameInfo.sichuan_teams = SichuanRoundScoreState.RecordSnapshot(gameRecord, currentRoundIndex);
+        if (SichuanLobby.IsDuplicate(subRule)) {
+            gameInfo.duplicate_match = new DuplicateMatchInfo {
+                table = ReadStringValue(gameRecord.gameTitle, "duplicate_table", "open"),
+                scoring = SichuanLobby.IsXueliu(subRule) ? "raw_difference" : "imp",
+                planned_boards = gameRecord.gameRound.rounds.Count,
+                status = "replay",
+                sync_mode = gameRecord.gameTitle.TryGetValue("duplicate_sync_mode", out var mode) && bool.TryParse(mode?.ToString(), out bool sync) ? sync : (bool?)null,
+            };
+        }
         roundPanel.UpdateRoomInfo(
             gameInfo,
             ruleForPanel,
             CommitmentSaltDisplay.ReadMasterSeedFromGameTitle(gameRecord.gameTitle));
+        var replay = GameRecordManager.Instance;
+        if (replay?.MatchSession != null && !replay.MatchSession.IsLiveSession)
+            UpdateMatchReplayScores(MatchReplayProjection.ScoreAt(replay.MatchSession, currentRoundIndex, replay.currentNode));
     }
+
+    public void UpdateMatchReplayScores(MatchReplayProjection.Scores scores) => roundPanel?.UpdateMatchReplayScores(scores);
 
     private static string ReadStringValue(Dictionary<string, object> source, string key, string defaultValue) {
         if (source == null || !source.TryGetValue(key, out object value) || value == null) {
@@ -435,11 +507,14 @@ public partial class GameCanvas : MonoBehaviour {
     public void UpdatePlayerTagList(
         Dictionary<int, string[]> player_to_tag_list,
         IReadOnlyDictionary<int, string> player_positions = null,
-        string roomRule = null
+        string roomRule = null,
+        int[] ghostDiscardCounts = null
     ) {
         bool useLiveContext = player_positions == null;
         if (useLiveContext) {
             player_positions = NormalGameStateManager.Instance.indexToPosition;
+            roomRule ??= GameSession.Current.RoomRule;
+            ghostDiscardCounts = (RuleRegistry.ActiveGameState as GuangdongMilGameState)?.Info?.ghost_discard_counts;
         }
         if (player_to_tag_list == null || player_positions == null) return;
 
@@ -469,7 +544,9 @@ public partial class GameCanvas : MonoBehaviour {
 
                 // 更新面板的标签列表
                 if (targetPanel != null) {
-                    targetPanel.UpdateTagList(tag_list, roomRule);
+                    int? ghostCount = ghostDiscardCounts != null && player_index >= 0 && player_index < ghostDiscardCounts.Length
+                        ? ghostDiscardCounts[player_index] : (int?)null;
+                    targetPanel.UpdateTagList(tag_list, roomRule, ghostCount);
                 }
             }
         }
@@ -486,9 +563,13 @@ public partial class GameCanvas : MonoBehaviour {
     public const string StatusSlotShunhe = "shunhe";
     public const string StatusSlotLangyongWave = "langyong_wave";
 
+    private static readonly Color StatusBlue = new Color32(50, 114, 191, 255);
+
     private struct StatusSlot {
         public GameObject Root;
         public TMP_Text Text;
+        public SelfStatusBanner Banner;
+        public Color Color;
     }
 
     private Dictionary<string, StatusSlot> statusSlots;
@@ -497,10 +578,19 @@ public partial class GameCanvas : MonoBehaviour {
         get {
             if (statusSlots == null) {
                 statusSlots = new Dictionary<string, StatusSlot> {
-                    { StatusSlotFuriten, new StatusSlot { Root = selfFuritenIndicator } },
-                    { StatusSlotShunhe, new StatusSlot { Root = selfShunheIndicator, Text = selfShunheText } },
-                    { StatusSlotLangyongWave, new StatusSlot { Root = langyongWaveIndicator } },
+                    { StatusSlotFuriten, new StatusSlot { Root = selfFuritenIndicator, Color = new Color32(190, 59, 67, 255) } },
+                    { StatusSlotShunhe, new StatusSlot { Root = selfShunheIndicator, Text = selfShunheText, Color = new Color32(151, 102, 28, 255) } },
+                    { StatusSlotLangyongWave, new StatusSlot { Root = langyongWaveIndicator, Color = StatusBlue } },
                 };
+                foreach (string name in new List<string>(statusSlots.Keys)) {
+                    StatusSlot slot = statusSlots[name];
+                    if (slot.Root == null) continue;
+                    slot.Banner = slot.Root.GetComponent<SelfStatusBanner>() ?? slot.Root.AddComponent<SelfStatusBanner>();
+                    slot.Banner.Initialize(slot.Text, StaticCardPrefab, slot.Color);
+                    statusSlots[name] = slot;
+                    var parent = slot.Root.transform.parent;
+                    if (parent.GetComponent<SelfStatusStack>() == null) parent.gameObject.AddComponent<SelfStatusStack>();
+                }
             }
             return statusSlots;
         }
@@ -509,15 +599,24 @@ public partial class GameCanvas : MonoBehaviour {
     /// <summary>收起全部状态标记。标签刷新 / 开局 / 退出时调用，之后由族按需再点亮。</summary>
     public void ClearSelfStatusIndicators() {
         foreach (StatusSlot slot in StatusSlots.Values) {
-            if (slot.Root != null) slot.Root.SetActive(false);
+            if (slot.Banner != null) slot.Banner.Hide();
         }
     }
 
     /// <summary>点亮 / 收起一个状态标记；text 非空时写入槽内文字。未配置的槽静默忽略。</summary>
-    public void SetSelfStatusIndicator(string slotName, bool visible, string text = null) {
-        if (!StatusSlots.TryGetValue(slotName, out StatusSlot slot) || slot.Root == null) return;
-        slot.Root.SetActive(visible);
-        if (visible && text != null && slot.Text != null) slot.Text.text = text;
+    public void SetSelfStatusIndicator(string slotName, bool visible, string text = null, int tileId = 0, Color? color = null) {
+        if (!StatusSlots.TryGetValue(slotName, out StatusSlot slot) || slot.Banner == null) return;
+        if (!visible) { slot.Banner.Hide(); return; }
+        slot.Root.SetActive(true);
+        slot.Banner.SetColor(color ?? slot.Color);
+        slot.Banner.SetContent(text, tileId);
+    }
+
+    /// <summary>Only an authorized private snapshot may provide the persistent bao tile.</summary>
+    public void SetSelfBaoIndicator(bool visible, int tile, bool exhausted, bool finalFour) {
+        string text = exhausted ? "无宝" : visible && tile > 0 ? "宝牌" : "";
+        if (finalFour) text += text.Length > 0 ? "\n末四张" : "末四张";
+        SetSelfStatusIndicator(StatusSlotShunhe, text.Length > 0, text, visible && !exhausted ? tile : 0, StatusBlue);
     }
 
     /// <summary>清空后让当前族重新点亮自己的标记（对局路径；牌谱路径只清空）。</summary>
@@ -526,11 +625,19 @@ public partial class GameCanvas : MonoBehaviour {
         RuleRegistry.ActiveGameState?.RefreshSelfStatusIndicators();
     }
 
-    public void ClearActionButton() {
+    internal void ClearActionChoices() {
         ActionBlockContainerState = "None";
+        actionChoicePanel?.Hide();
+        ActionBlockContenter.GetComponent<UpwardPopupLayout>()?.ClearVirtualActions();
         foreach (Transform child in ActionBlockContenter){
             Destroy(child.gameObject);
         }
+    }
+
+    public void ClearActionButton() {
+        if (RiichiCutSelectionController.Instance?.IsChoosingHandTarget == true)
+            RiichiCutSelectionController.Instance.ExitRiichiCutMode();
+        ClearActionChoices();
         ClearSpawnedActionButtons(ActionButtonContainer);
         ClearSpawnedActionButtons(DedicatedActionButtonContainer);
         SetPersistentActionButton(null);
@@ -639,12 +746,14 @@ public partial class GameCanvas : MonoBehaviour {
             TileCard tc = handCardsContainer.GetChild(i).GetComponent<TileCard>();
             if (tc == null) continue;
             bool selectable;
-            if (hasForcedCut) {
+            if (RiichiCutSelectionController.Instance.IsChoosingHandTarget) {
+                selectable = RiichiCutSelectionController.Instance.AllowsTarget(tc.tileId);
+            } else if (hasForcedCut) {
                 selectable = tc.currentGetTile && forced.Contains(tc.tileId);
             } else if (inRiichiCutMode) {
                 selectable = candidates.ContainsKey(tc.tileId);
             } else if (selfReadyLocked) {
-                selectable = tc.currentGetTile;
+                selectable = tc.currentGetTile && (state == null || state.CanCutTile(tc.tileId));
             } else {
                 selectable = !forbidden.Contains(tc.tileId) && (state == null || state.CanCutTile(tc.tileId));
             }
@@ -677,7 +786,7 @@ public partial class GameCanvas : MonoBehaviour {
     }
 
     /// <summary>
-    /// 摸切快捷 / 自动出牌：优先打出摸牌张，否则打出 handSortIndex 最大的手牌；
+    /// 摸切快捷 / 自动出牌：优先打出摸牌张，否则打出主手牌排序最右侧的牌；
     /// 只在族允许打出（IGameState.CanCutTile，如四川定缺先打）的牌里选。
     /// </summary>
     public bool TriggerMoqieHandCardClick() {
@@ -691,8 +800,6 @@ public partial class GameCanvas : MonoBehaviour {
         bool restricted = false;
 
         TileCard drawTileCard = null;
-        TileCard rightmostTileCard = null;
-        int maxHandSortIndex = -1;
 
         for (int i = 0; i < handCardsContainer.childCount; i++) {
             TileCard tileCard = handCardsContainer.GetChild(i).GetComponent<TileCard>();
@@ -704,13 +811,18 @@ public partial class GameCanvas : MonoBehaviour {
             if (tileCard.currentGetTile) {
                 drawTileCard = tileCard;
             }
-            if (tileCard.handSortIndex > maxHandSortIndex) {
-                maxHandSortIndex = tileCard.handSortIndex;
-                rightmostTileCard = tileCard;
-            }
         }
 
-        TileCard targetTileCard = drawTileCard ?? rightmostTileCard;
+        TileCard targetTileCard = drawTileCard;
+        if (targetTileCard == null) {
+            List<TileCard> orderedHand = GetMainHandCardsOrdered();
+            for (int i = orderedHand.Count - 1; i >= 0; i--) {
+                if (state == null || state.CanCutTile(orderedHand[i].tileId)) {
+                    targetTileCard = orderedHand[i];
+                    break;
+                }
+            }
+        }
         if (targetTileCard == null || !targetTileCard.IsSelectableForCut()) {
             Debug.LogWarning("自动出牌失败：手牌容器中没有可出的牌");
             return false;
@@ -719,6 +831,80 @@ public partial class GameCanvas : MonoBehaviour {
         targetTileCard.TriggerClick();
         Debug.Log($"自动出牌：触发牌ID {targetTileCard.tileId}，摸切={targetTileCard.currentGetTile}，排序位置={targetTileCard.handSortIndex}，规则限切={restricted}");
         return true;
+    }
+
+    // ---- ITableHudHost 与统一生命周期调度 ----
+
+    private IRuleCanvasExtension _activeRuleExtension;
+    private RuleManifest _activeRuleExtensionManifest;
+    private string _activeRuleExtensionSubRule;
+
+    public IRuleCanvasExtension ActiveRuleExtension => _activeRuleExtension;
+    Transform ITableHudHost.RootTransform => transform;
+    RectTransform ITableHudHost.RootRect => transform as RectTransform;
+    Transform ITableHudHost.RuleHintOverlayRoot => GetRuleHintOverlayRoot();
+    Transform ITableHudHost.ActionButtonHost => ActionButtonHost;
+    Transform ITableHudHost.ActionBlockContainer => ActionBlockContenter;
+    GameObject ITableHudHost.StaticCardPrefab => StaticCardPrefab;
+    bool ITableHudHost.IsActiveAndEnabled => isActiveAndEnabled;
+    Coroutine ITableHudHost.StartHostCoroutine(System.Collections.IEnumerator routine) => StartCoroutine(routine);
+    void ITableHudHost.StopHostCoroutine(Coroutine routine) { if (routine != null) StopCoroutine(routine); }
+    void ITableHudHost.ClearActionButtons() => ClearActionButton();
+    void ITableHudHost.SetActionButtons(List<string> words) => SetActionButton(words);
+
+    public GamePlayerPanel GetPlayerPanel(string position) {
+        switch (position) {
+            case "self": return playerSelfPanel;
+            case "left": return playerLeftPanel;
+            case "top": return playerTopPanel;
+            case "right": return playerRightPanel;
+            default: return null;
+        }
+    }
+
+    public void SyncRuleCanvasExtension() {
+        RuleManifest manifest = RuleRegistry.Current;
+        string subRule = RuleRegistry.CurrentSubRule;
+        if (_activeRuleExtensionManifest == manifest && _activeRuleExtensionSubRule == subRule) return;
+        _activeRuleExtension?.Dispose();
+        _activeRuleExtension = null;
+        _activeRuleExtensionManifest = manifest;
+        _activeRuleExtensionSubRule = subRule;
+        if (manifest?.CreateCanvasExtension != null) {
+            _activeRuleExtension = manifest.CreateCanvasExtension(this);
+            _activeRuleExtension?.Attach(this);
+            if (isActiveAndEnabled) _activeRuleExtension?.OnHostEnabled();
+        }
+    }
+
+    private void OnEnable() {
+        RuleRegistry.CurrentChanged -= SyncRuleCanvasExtension;
+        RuleRegistry.CurrentChanged += SyncRuleCanvasExtension;
+        SyncRuleCanvasExtension();
+        OnStickerHostEnabled();
+        _activeRuleExtension?.OnHostEnabled();
+    }
+
+    private void LateUpdate() {
+        _activeRuleExtension?.OnLateTick();
+        OnExchangeSixLateTick();
+    }
+
+    private void OnDisable() {
+        if (_retainClaimActionsAtZero || IsWaitingForDraw) StopTimeRunning();
+        CancelDingqueReveal(finish: true);
+        ClearXueliuExchangePresentation();
+        OnExchangeSixHostDisabled();
+        _activeRuleExtension?.OnHostDisabled();
+    }
+
+    private void OnDestroy() {
+        RuleRegistry.CurrentChanged -= SyncRuleCanvasExtension;
+        OnStickerHostDestroyed();
+        _activeRuleExtension?.Dispose();
+        _activeRuleExtension = null;
+        _activeRuleExtensionManifest = null;
+        _activeRuleExtensionSubRule = null;
     }
 
 }

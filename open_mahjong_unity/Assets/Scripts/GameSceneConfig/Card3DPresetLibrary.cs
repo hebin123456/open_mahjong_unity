@@ -25,14 +25,6 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
     private object pendingReplay;
     private int pendingReplayOrdinal;
     private Card3DAppearance editorBeforeRuntime;
-    private sealed class RotationEdit
-    {
-        public Card3DRotationMode Mode;
-        public List<string> Ids;
-        public string SelectedId;
-        public Card3DAppearance Appearance;
-    }
-    private RotationEdit rotationEdit;
     public string CurrentRuntimePresetId { get; private set; }
 
     public static Card3DPresetLibrary Ensure(ConfigManager owner)
@@ -42,22 +34,34 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
         if (library.config == null) library.Initialize(owner);
         return library;
     }
+    bool readingDocument;
     private void Initialize(ConfigManager owner)
     {
         Instance = this; config = owner;
         captureAppearance = config.CaptureCard3DAppearance;
         applyAppearance = appearance => {
+#if !UNITY_WEBGL || UNITY_EDITOR
             Card3DPresetTextureCache.Warm(new[] { appearance });
+#endif
             config.ApplyCard3DAppearance(appearance);
             CardBackManager.RefreshAfterPreset();
         };
         applyRuntimeAppearance = appearance => {
+#if !UNITY_WEBGL || UNITY_EDITOR
             Card3DPresetTextureCache.Warm(new[] { appearance });
+#endif
             config.ApplyCard3DAppearance(appearance, false);
             CardBackManager.RefreshAfterPreset();
         };
         storage = new Card3DPresetStorage(Path.Combine(Application.persistentDataPath, "Card3DPresets"));
-        UnityAssetIdb.EnsureReady(() => {
+        ReadDocument();
+    }
+    internal void ReadDocument()
+    {
+        if (Ready || readingDocument) return;
+        readingDocument = true;
+        UnityAssetIdb.WithAssets(new[] { Card3DPresetStorage.DocumentKey }, () => {
+            readingDocument = false;
             if (this == null) return;
             try {
                 string json = storage.Read();
@@ -65,8 +69,12 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
                     Data = JsonUtility.FromJson<Card3DPresetData>(json);
                     if (Data == null || Data.version < 1 || Data.version > 2) throw new InvalidDataException("卡牌预设存档版本无法读取");
                 }
+                string savedSelection = Data.selectedId;
+                string beforeNormalization = JsonUtility.ToJson(Data);
                 Data.Normalize(); Ready = true;
+                if (Data.selectedId != savedSelection) Apply(Data.selectedId);
                 config.Card3DAppearanceChanged += OnAppearanceEdited;
+                if (SynchronizeRotation() || JsonUtility.ToJson(Data) != beforeNormalization) MarkDirty();
                 WarmTextures(); Changed?.Invoke();
                 if (pendingRound != null) { var round = pendingRound; pendingRound = null; BeginRound(round); }
                 else if (pendingReplay != null) { var record = pendingReplay; pendingReplay = null; BeginReplayRound(record, pendingReplayOrdinal); }
@@ -74,7 +82,7 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
                 // Do not replace an unreadable existing library with an empty one.
                 Debug.LogWarning("卡牌预设读取失败，原存档已保留：" + e.Message);
             }
-        });
+        }, reason => { readingDocument = false; ReportError("读取卡牌预设失败：" + reason); });
     }
     private void OnAppearanceEdited()
     {
@@ -88,86 +96,86 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
         if (dirty && !saving) Save();
     }
     private void OnApplicationPause(bool paused) { if (paused) Flush(); }
-    private void OnApplicationQuit() { CancelRotationEdit(); Flush(); }
+    private void OnApplicationQuit() => Flush();
     private void OnDestroy()
     {
         Flush(); if (config != null) config.Card3DAppearanceChanged -= OnAppearanceEdited;
         if (Instance == this) Instance = null;
     }
     public void Flush() { if (!Ready) return; CaptureEdits(); if (dirty && !saving) Save(); }
-    private Card3DAppearance SnapshotCurrent()
+    private static IEnumerable<string> SnapshotInputs(Card3DAppearance a)
     {
-        var a = (editorBeforeRuntime ?? captureAppearance()).Copy();
+        if (a.backImageCustom && !Card3DPresetStorage.IsSnapshotImage(a.backImage)) yield return a.backImage;
+        if (a.backgroundImageCustom && !Card3DPresetStorage.IsSnapshotImage(a.backgroundImage)) yield return a.backgroundImage;
+    }
+    private Card3DAppearance SnapshotImages(Card3DAppearance a)
+    {
         a.backImage = storage.SnapshotImage(a.backImage, a.backImageCustom);
         a.backgroundImage = storage.SnapshotImage(a.backgroundImage, a.backgroundImageCustom);
         return a;
     }
+    private readonly Dictionary<Card3DPreset, int> pendingEdits = new Dictionary<Card3DPreset, int>();
+    private int nextEdit;
     private void CaptureEdits()
     {
         if (!edited || applying) return;
         edited = false;
         var preset = Data.custom.Find(p => p.id == Data.selectedId);
         if (preset == null) return; // Built-ins remain immutable; + saves the current working copy.
-        try {
-            var snapshot = SnapshotCurrent();
-            if (JsonUtility.ToJson(snapshot) == JsonUtility.ToJson(preset.appearance)) return;
-            preset.appearance = snapshot; MarkDirty(); WarmTextures(); Changed?.Invoke();
-        } catch (Exception e) { ReportError(e.Message); }
+        var appearance = (editorBeforeRuntime ?? captureAppearance()).Copy();
+        int request = ++nextEdit;
+        pendingEdits[preset] = request;
+        UnityAssetIdb.WithAssets(SnapshotInputs(appearance), () => {
+            if (!pendingEdits.TryGetValue(preset, out var current) || current != request) return;
+            pendingEdits.Remove(preset);
+            if (!Data.custom.Contains(preset)) return;
+            try {
+                var snapshot = SnapshotImages(appearance);
+                if (JsonUtility.ToJson(snapshot) == JsonUtility.ToJson(preset.appearance)) return;
+                preset.appearance = snapshot; SynchronizeRotation(); MarkDirty(); WarmTextures(); Changed?.Invoke();
+            } catch (Exception e) { ReportError(e.Message); }
+        }, message => {
+            if (pendingEdits.TryGetValue(preset, out var current) && current == request) {
+                pendingEdits.Remove(preset); ReportError(message);
+            }
+        });
     }
-    public bool Add(string name)
+    public void AddWithImages(string name, Action<bool> done)
+    {
+        if (!Ready) { done(false); return; }
+        BeginEditing();
+        var appearance = captureAppearance().Copy();
+        UnityAssetIdb.WithAssets(SnapshotInputs(appearance), () => done(Add(name, appearance)),
+            message => { ReportError(message); done(false); });
+    }
+    public bool Add(string name) => Add(name, null);
+    private bool Add(string name, Card3DAppearance appearance)
     {
         if (!Ready || string.IsNullOrWhiteSpace(name)) return false;
-        CancelRotationEdit();
         BeginEditing();
         name = name.Trim();
         if (Data.All().Any(p => p.name == name)) { ReportError("预设名称已存在，请换一个名称"); return false; }
         try {
             CaptureEdits();
-            var preset = new Card3DPreset { id = Guid.NewGuid().ToString("N"), name = name, appearance = SnapshotCurrent() };
+            var preset = new Card3DPreset { id = Guid.NewGuid().ToString("N"), name = name, appearance = SnapshotImages(appearance ?? (editorBeforeRuntime ?? captureAppearance()).Copy()) };
             Data.custom.Add(preset); Data.selectedId = preset.id; MarkDirty(); WarmTextures(); Changed?.Invoke(); Flush(); return true;
         } catch (Exception e) { ReportError(e.Message); return false; }
     }
     public void Select(string id)
     {
         if (!Ready || Data.Find(id) == null) return;
-        CancelRotationEdit();
         BeginEditing(); CaptureEdits(); Apply(id); MarkDirty(); Flush();
     }
     public bool Remove(string id)
     {
         if (!Ready || Card3DPresetData.IsBuiltin(id) || !Data.custom.Exists(p => p.id == id)) return false;
-        CancelRotationEdit(); BeginEditing(); CaptureEdits();
+        BeginEditing(); CaptureEdits();
         Data.custom.RemoveAll(p => p.id == id);
         Data.rotationIds.RemoveAll(value => value == id);
-        if (Data.confirmedPresets.RemoveAll(p => p.id == id) > 0) {
-            if (Data.confirmedRotation == Card3DRotationMode.Alternating || Data.confirmedPresets.Count == 0) {
-                Data.confirmedRotation = Card3DRotationMode.None;
-                Data.confirmedPresets.Clear();
-            }
-            Data.confirmedRevision++; Data.ResetRotationCursor();
-        }
-        if ((Data.rotation == Card3DRotationMode.Alternating && Data.rotationIds.Count != 2)
-            || (Data.rotation == Card3DRotationMode.Random && Data.rotationIds.Count == 0))
-            Data.rotation = Card3DRotationMode.None;
+        SynchronizeRotation();
         if (Data.selectedId == id) Apply(Card3DPresetData.BlueId);
         // Snapshot image files may be shared by other presets; never delete their upload sources.
         MarkDirty(); WarmTextures(); Changed?.Invoke(); Flush(); return true;
-    }
-    public void BeginRotationEdit()
-    {
-        if (!Ready || rotationEdit != null) return;
-        BeginEditing(); CaptureEdits(); Flush();
-        rotationEdit = new RotationEdit { Mode = Data.rotation, Ids = new List<string>(Data.rotationIds),
-            SelectedId = Data.selectedId, Appearance = captureAppearance().Copy() };
-    }
-    public void CancelRotationEdit()
-    {
-        if (rotationEdit == null) return;
-        var previous = rotationEdit; rotationEdit = null;
-        Data.rotation = previous.Mode; Data.rotationIds = previous.Ids;
-        edited = false;
-        Apply(previous.SelectedId, previous.Appearance);
-        MarkDirty(); Flush();
     }
     private void Apply(string id, Card3DAppearance appearance = null)
     {
@@ -182,43 +190,50 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
     public void SetRotation(Card3DRotationMode mode)
     {
         if (!Ready || Data.rotation == mode) return;
-        if (mode == Card3DRotationMode.None) CancelRotationEdit(); else BeginRotationEdit();
         BeginEditing(); CaptureEdits(); Data.rotation = mode; Data.Normalize();
-        // No-rotation is an explicit immediate off action; other modes remain drafts until Confirm.
-        if (mode == Card3DRotationMode.None) {
-            Data.confirmedRotation = mode; Data.confirmedPresets.Clear(); Data.confirmedRevision++; Data.ResetRotationCursor();
-        }
-        WarmTextures(); Changed?.Invoke();
-        if (mode == Card3DRotationMode.None) { MarkDirty(); Flush(); }
+        SynchronizeRotation(); MarkDirty(); WarmTextures(); Changed?.Invoke(); Flush();
     }
     public bool SetIncluded(string id, bool included)
     {
         if (!Ready || Data.rotation == Card3DRotationMode.None) return false;
-        BeginRotationEdit();
+        BeginEditing(); CaptureEdits();
         if (!Data.SetIncluded(id, included, out bool first)) return false;
+        SynchronizeRotation(); MarkDirty();
         // Only an empty -> one transition immediately synchronizes the scene.
         if (first) Apply(id);
-        WarmTextures(); Changed?.Invoke(); return true;
+        WarmTextures(); Changed?.Invoke(); Flush(); return true;
     }
-    public bool ConfirmRotation()
+    private bool SynchronizeRotation()
     {
-        if (!Ready || !Data.CanConfirm) return false;
-        BeginEditing(); CaptureEdits();
+        if (!Ready) return false;
         try {
+            var mode = Data.CanConfirm ? Data.rotation : Card3DRotationMode.None;
             var snapshots = new List<Card3DPreset>();
-            foreach (string id in Data.rotationIds) {
+            foreach (string id in mode == Card3DRotationMode.None ? Enumerable.Empty<string>() : Data.rotationIds) {
                 var source = Data.Find(id); if (source == null) return false;
                 var a = source.appearance.Copy();
                 a.backImage = storage.SnapshotImage(a.backImage, a.backImageCustom);
                 a.backgroundImage = storage.SnapshotImage(a.backgroundImage, a.backgroundImageCustom);
                 snapshots.Add(new Card3DPreset { id=source.id, name=source.name, appearance=a });
             }
-            Data.confirmedPresets = snapshots; Data.confirmedRotation = Data.rotation;
-            Data.confirmedRevision++; Data.ResetRotationCursor();
-            if (snapshots.Count > 0 && Data.rotation != Card3DRotationMode.None) Apply(snapshots[0].id, snapshots[0].appearance);
-            rotationEdit = null;
-            MarkDirty(); WarmTextures(); Changed?.Invoke(); Flush(); return true;
-        } catch (Exception e) { ReportError("无法确认轮转，原配置已保留：" + e.Message); return false; }
+            bool changed = Data.confirmedRotation != mode || snapshots.Count != Data.confirmedPresets.Count;
+            for (int i = 0; !changed && i < snapshots.Count; i++)
+                changed = JsonUtility.ToJson(snapshots[i]) != JsonUtility.ToJson(Data.confirmedPresets[i]);
+            if (!changed) return false;
+            // Keep the saved field names compatible with existing libraries; selections apply immediately.
+            Data.confirmedPresets = snapshots; Data.confirmedRotation = mode; Data.confirmedRevision++;
+            // Preserve the last round's id, so changing a selection cannot re-use it as a new "first" round.
+            return true;
+        } catch (Exception e) { ReportError("无法应用卡牌轮转设置，原配置已保留：" + e.Message); return false; }
+    }
+    // Compatibility for older callers; there is no deferred or cancellable selection now.
+    public void BeginRotationEdit() => BeginEditing();
+    public void CancelRotationEdit() => Flush();
+    public bool ConfirmRotation()
+    {
+        if (!Ready) return false;
+        if (SynchronizeRotation()) { MarkDirty(); WarmTextures(); Changed?.Invoke(); }
+        Flush(); return Data.CanConfirm;
     }
     public void BeginEditing()
     {
@@ -242,7 +257,6 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
     {
         if (!Ready) return;
         // Preserve saved user presets; the caller is resetting the working scene, not the library.
-        rotationEdit = null;
         edited = false; Data.selectedId = Card3DPresetData.BlueId;
         Data.rotation = Card3DRotationMode.None; Data.rotationIds.Clear(); Data.ResetRotationCursor();
         Data.confirmedRotation = Card3DRotationMode.None; Data.confirmedPresets.Clear(); Data.confirmedRevision++;
@@ -253,7 +267,6 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
         if (info == null) return;
         pendingReplay = null;
         if (!Ready) { pendingRound = info; return; }
-        CancelRotationEdit();
         CaptureEdits();
         // Per-hand history length and honba distinguish repeated round numbers (including renchan).
         int history = info.players_info == null || info.players_info.Length == 0 ? 0 : info.players_info.Max(p => p?.score_history?.Length ?? 0);
@@ -269,7 +282,6 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
         if (record == null || ordinal < 0) return;
         pendingRound = null;
         if (!Ready) { pendingReplay = record; pendingReplayOrdinal = ordinal; return; }
-        CancelRotationEdit();
         CaptureEdits();
         string id = Data.ReplayRound(record, ordinal, random);
         if (id == null) return;
@@ -279,7 +291,6 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
     {
         var list = new List<Card3DAppearance> { captureAppearance() };
         if (editorBeforeRuntime != null) list.Add(editorBeforeRuntime);
-        if (rotationEdit != null) list.Add(rotationEdit.Appearance);
         var selected = Data.Find(Data.selectedId); if (selected != null) list.Add(selected.appearance);
         if (Data.rotation != Card3DRotationMode.None)
             foreach (string id in Data.rotationIds) { var p = Data.Find(id); if (p != null) list.Add(p.appearance); }
@@ -290,20 +301,15 @@ public sealed class Card3DPresetLibrary : MonoBehaviour
     private void WarmTextures()
     {
         if (config == null) return;
+#if !UNITY_WEBGL || UNITY_EDITOR
         var list = RetainedAppearances(); Card3DPresetTextureCache.Warm(list); Card3DPresetTextureCache.ReleaseExcept(list);
+#endif
     }
     private void MarkDirty() { dirty = true; revision++; }
     private void Save()
     {
         saving = true; int writingRevision = revision;
-        // Other saves (pause, automatic edits) must not persist an unconfirmed dialog.
-        var persisted = Data;
-        if (rotationEdit != null) {
-            persisted = JsonUtility.FromJson<Card3DPresetData>(JsonUtility.ToJson(Data));
-            persisted.rotation = rotationEdit.Mode; persisted.rotationIds = rotationEdit.Ids;
-            persisted.selectedId = rotationEdit.SelectedId;
-        }
-        storage.Write(JsonUtility.ToJson(persisted), () => {
+        storage.Write(JsonUtility.ToJson(Data), () => {
             saving = false; dirty = revision != writingRevision;
             if (dirty && this != null) Save();
         }, error => {

@@ -8,7 +8,7 @@ from dataclasses import replace
 from ...game_calculation.shanghai import qinghunpeng as calculation
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan import action_check as turn_actions
-from ..game_taiwan.boardcast import (
+from ..game_taiwan.broadcast import (
     broadcast_game_start, broadcast_do_action, broadcast_result,
     broadcast_game_end, broadcast_refresh_player_tag_list,
 )
@@ -28,14 +28,16 @@ from ...database.fulu_utils import record_fulu_rounds_for_players
 class QinghunpengGameState(TaiwanGameState):
     flower_tiles = calculation.FLOWERS
     structure_tiles = calculation.TILES
+    sub_rule_id = calculation.SUB_RULE
+    draw_debt_enabled = True
 
     def __init__(self, game_server, room_data, calculation_service, db_manager, gamestate_id):
-        if room_data.get("sub_rule", calculation.SUB_RULE) != calculation.SUB_RULE:
-            raise ValueError("清混碰状态机只接受 shanghai/qinghunpeng")
+        if room_data.get("sub_rule", self.sub_rule_id) != self.sub_rule_id:
+            raise ValueError(f"状态机只接受 {self.sub_rule_id}")
         super().__init__(game_server, {**room_data, "detailed_config": None},
                          calculation_service, db_manager, gamestate_id)
         self.room_rule = "shanghai"
-        self.sub_rule = calculation.SUB_RULE
+        self.sub_rule = self.sub_rule_id
         self.open_cuohe = False
         self.rules = replace(
             self.rules, dead_wall_count=0, multi_win_mode="multiple_winners",
@@ -76,9 +78,11 @@ class QinghunpengGameState(TaiwanGameState):
 
     def score_candidate(self, player_index, source, tile=None, **_):
         player = self.player_list[player_index]
+        if player.passed_win_tiles:
+            return None
         hand = list(player.hand_tiles)
         if source != "self_draw":
-            if tile is None or tile in player.passed_win_tiles:
+            if tile is None:
                 return None
             hand.append(tile)
         return calculation.score(
@@ -106,7 +110,7 @@ class QinghunpengGameState(TaiwanGameState):
         return None
 
     def enter_water(self, player_index):
-        # 仅限制本次放过的同张牌，不产生台湾规则的全听口过水。
+        # 记录拒和；下次实际摸牌前，所有听口均由 score_candidate 拒绝。
         if self.game_status not in ("waiting_action_after_cut", "waiting_action_qianggang"):
             return False  # 拒绝自摸的实际弃牌由 execute_cut 处理。
         tile = self.jiagang_tile if self.game_status == "waiting_action_qianggang" else None
@@ -133,7 +137,8 @@ class QinghunpengGameState(TaiwanGameState):
 
     @staticmethod
     def _fourth_exposed(player):
-        return len(player.combination_tiles) == 4 and all(code[0] != "G" for code in player.combination_tiles)
+        # 第四个面子由吃或碰完成，前三个面子可以包含暗杠。
+        return len(player.combination_tiles) == 4 and player.combination_tiles[-1][0] in "sk"
 
     def _kong_allowed(self, index, tile, kind):
         player = self.player_list[index]
@@ -166,11 +171,24 @@ class QinghunpengGameState(TaiwanGameState):
                 result[player_index].remove(action)
         return result
 
+    def should_defer_opening_discard_response(self, index):
+        """起手有花的下家先等其他家响应，补完花后再响应上家舍牌。"""
+        player = self.player_list[index]
+        return (
+            index == (self.current_player_index + 1) % 4
+            and self.opening_claim_window != index
+            and not player.opening_flowers_done
+            and player.normal_draw_count == 0
+            and any(tile in self.flower_tiles for tile in player.hand_tiles)
+        )
+
     def check_discard_actions(self, tile):
         actions = {index: [] for index in range(4)}
         for distance in (1, 2, 3):
             index = (self.current_player_index + distance) % 4
             if self.opening_claim_window is not None and index != self.opening_claim_window:
+                continue
+            if self.should_defer_opening_discard_response(index):
                 continue
             player = self.player_list[index]
             detail = self.score_candidate(index, "discard", tile)
@@ -192,7 +210,7 @@ class QinghunpengGameState(TaiwanGameState):
                     remaining = list(player.hand_tiles)
                     for t in required:
                         remaining.remove(t)
-                    fourth = len(player.combination_tiles) == 3 and all(c[0] != "G" for c in player.combination_tiles)
+                    fourth = len(player.combination_tiles) == 3
                     if action != "gang" and not any(t != tile or fourth for t in remaining):
                         continue
                     actions[index].append(action)
@@ -334,7 +352,7 @@ class QinghunpengGameState(TaiwanGameState):
     async def _settle_hand(self, scores_before):
         won = bool(self.pending_winners)
         doubled = self.huangfan_count > 0
-        remaining_debt = max(0, self.huangfan_count - 1) if won else self.huangfan_count + 1
+        remaining_debt = (max(0, self.huangfan_count - 1) if won else self.huangfan_count + 1) if self.draw_debt_enabled else 0
         match_end = self.current_round >= self.max_round * 4 and remaining_debt == 0
         next_status = "match_end" if match_end else "round_end_by_ready"
         for number, item in enumerate(self.pending_winners):

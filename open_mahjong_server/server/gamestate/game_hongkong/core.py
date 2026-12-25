@@ -109,11 +109,8 @@ class HongKongCore:
                 p.hand_tiles.append(self.tiles_list.pop(0))
             self.player_list[0].hand_tiles.append(self.tiles_list.pop(0))
             self.player_list[0].has_draw_slot = True
-        for p in self.player_list:
-            if p.has_draw_slot:
-                p.hand_tiles[:] = sorted(p.hand_tiles[:-1])+p.hand_tiles[-1:]
-            else:
-                p.hand_tiles.sort()
+        # Keep the dealt order for the shared client opening animation. The
+        # dealer's draw slot remains the last tile; flower/draw rules are unchanged.
         # Ordinary initial cards, including flowers, are recorded before the
         # observable replacement sequence. No silent pre-resolution of a flower win.
 
@@ -147,7 +144,8 @@ class HongKongCore:
             heavenly=self_draw and index==0 and not self.discard_log and opening,
             earthly=earthly,humanly=human,ready=p.ready_kind if p.declared_ready else "",
             immediate=p.declared_ready and p.immediate_ready,river_count=river_count,
-            multi_ron=multi,dealer=dealer_involved,dealer_streak=self.dealer_streak,flower_win=flower)
+            multi_ron=multi,dealer=dealer_involved,dealer_streak=self.dealer_streak,flower_win=flower,
+            called_chow_or_pung=p.called_chow_or_pung)
         return score_hand(context,self.rules)
 
     def can_win(self,index,source,tile,*,payer=None,flower=""):

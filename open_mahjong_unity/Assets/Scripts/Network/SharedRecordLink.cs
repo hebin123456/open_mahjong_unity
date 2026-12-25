@@ -21,8 +21,12 @@ public sealed class SharedRecordLink : MonoBehaviour {
         new Regex(@"(?:(?:^|/)2d/record/|[?&]recordId=|salasasa://record/)([0-9A-Za-z]{1,16})(?=[/?#&]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static SharedRecordLink _instance;
+    private static bool canonicalCursor;
+    public static string PendingTable { get; private set; }
     private static int? _pendingRound;
     private static int? _pendingNode;
+    private static int? _pendingPlayer;
+    private static int? _pendingPlayerIndex;
     private bool _isLoading;
     private string _queuedGameId;
     private bool _localConvertedReady;
@@ -49,7 +53,13 @@ public sealed class SharedRecordLink : MonoBehaviour {
 
     /// <summary>round 为从 1 开始的小局索引，node 为当前已执行的动作数。</summary>
     public static string BuildShareUrl(string gameId, int round, int node) {
-        return $"{BuildShareUrl(gameId)}&round={Math.Max(1, round)}&node={Math.Max(0, node)}";
+        return $"{BuildShareUrl(gameId)}&round={Math.Max(1, round)}&node={node}";
+    }
+
+    public static string WithPlayer(string url, int userId, int originalPlayerIndex) {
+        if (userId >= 0) url += $"&player={userId}";
+        if (originalPlayerIndex >= 0 && originalPlayerIndex < 4) url += $"&playerIndex={originalPlayerIndex}";
+        return url;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -72,6 +82,7 @@ public sealed class SharedRecordLink : MonoBehaviour {
     private IEnumerator Start() {
         yield return null;
 
+        if (RoomInvitation.HasInviteParameters(Application.absoluteURL)) yield break;
         if (TryExtractGameId(Application.absoluteURL, out _)) {
             Open(Application.absoluteURL);
             yield break;
@@ -126,25 +137,56 @@ public sealed class SharedRecordLink : MonoBehaviour {
     }
 
     public static void CapturePosition(string value) {
-        ParsePositionQuery(value ?? "", out _pendingRound, out _pendingNode);
+        ParsePositionQuery(value ?? "", out _pendingRound, out _pendingNode, out _pendingPlayer, out _pendingPlayerIndex);
     }
 
     public static void ClearPendingJump() {
+        canonicalCursor = false;
+        PendingTable = null;
         _pendingRound = null;
         _pendingNode = null;
+        _pendingPlayer = null;
+        _pendingPlayerIndex = null;
+    }
+
+    internal sealed class Position {
+        internal readonly string Table = PendingTable;
+        internal readonly int Round = _pendingRound ?? 1;
+        internal readonly int Node = _pendingNode ?? 0;
+        internal readonly int? UserId = _pendingPlayer;
+        internal readonly int? Seat = _pendingPlayerIndex;
+        internal readonly bool Legacy = !canonicalCursor && PendingTable == null;
+    }
+
+    internal static Position TakePendingPosition() {
+        if (PendingTable == null && !_pendingRound.HasValue && !_pendingNode.HasValue &&
+            !_pendingPlayer.HasValue && !_pendingPlayerIndex.HasValue) return null;
+        var position = new Position();
+        ClearPendingJump();
+        return position;
     }
 
     public static void ApplyPendingJumpIfAny() {
-        if (!_pendingRound.HasValue && !_pendingNode.HasValue) return;
+        if (PendingTable == null && !_pendingRound.HasValue && !_pendingNode.HasValue && !_pendingPlayer.HasValue && !_pendingPlayerIndex.HasValue) return;
+        var manager = GameRecordManager.Instance;
+        if (manager == null) return;
         int round = _pendingRound ?? 1;
         int node = _pendingNode ?? 0;
+        int? player = _pendingPlayer;
+        int? playerIndex = _pendingPlayerIndex;
+        int target = node >= 0 && !canonicalCursor && PendingTable == null ? manager.MapLegacyMatchNode(round, node) : node;
         ClearPendingJump();
-        GameRecordManager.Instance?.JumpToSharePosition(round, node);
+        manager.JumpToSharePosition(round, target);
+        manager.SwitchRecordPerspectiveFromShare(player, playerIndex);
     }
 
-    private static void ParsePositionQuery(string text, out int? round, out int? node) {
+    private static void ParsePositionQuery(string text, out int? round, out int? node, out int? player, out int? playerIndex) {
+        canonicalCursor = false;
+        PendingTable = null;
         round = null;
         node = null;
+        player = null;
+        playerIndex = null;
         int queryAt = text.IndexOf('?');
         if (queryAt < 0) return;
         string query = text.Substring(queryAt + 1);
@@ -156,13 +198,18 @@ public sealed class SharedRecordLink : MonoBehaviour {
             string raw = separator >= 0 ? pair.Substring(separator + 1) : "";
             name = Uri.UnescapeDataString(name);
             raw = Uri.UnescapeDataString(raw.Replace("+", " "));
+            if (name == "cursor" && raw == "v2") canonicalCursor = true;
+            if (name == "table" && (raw == "main" || raw == "open" || raw == "closed")) PendingTable = raw;
             if (!int.TryParse(raw, out int parsed)) continue;
             if (name.Equals("round", StringComparison.OrdinalIgnoreCase) && parsed >= 1) round = parsed;
-            else if (name.Equals("node", StringComparison.OrdinalIgnoreCase) && parsed >= 0) node = parsed;
+            else if (name.Equals("node", StringComparison.OrdinalIgnoreCase)) node = parsed;
+            else if (name.Equals("player", StringComparison.OrdinalIgnoreCase) && parsed >= 0) player = parsed;
+            else if (name.Equals("playerIndex", StringComparison.OrdinalIgnoreCase) && parsed >= 0 && parsed < 4) playerIndex = parsed;
         }
     }
 
     public static bool Open(string value) {
+        if (RoomInvitation.HasInviteParameters(value)) return false;
         if (!TryExtractGameId(value, out string gameId)) return false;
         CapturePosition(value);
         if (_instance == null) Bootstrap();
@@ -192,39 +239,21 @@ public sealed class SharedRecordLink : MonoBehaviour {
             yield break;
         }
 
-        string apiRoot = string.IsNullOrEmpty(ConfigManager.webApiUrl)
-            ? ""
-            : ConfigManager.webApiUrl.TrimEnd('/');
-        string endpoint = $"{apiRoot}/api/platform/unity-record/{UnityWebRequest.EscapeURL(gameId)}";
+        string endpoint = RecordApiUrl(gameId);
 
         using (UnityWebRequest request = UnityWebRequest.Get(endpoint)) {
             request.timeout = 20;
             request.SetRequestHeader("Accept", "application/json");
             yield return request.SendWebRequest();
 
+            if (_queuedGameId != null) yield break;
             if (request.result != UnityWebRequest.Result.Success) {
                 ClearPendingJump();
                 ShowTip("无法打开牌谱", false, ReadServerError(request));
                 yield break;
             }
 
-            RecordDetail detail;
-            try {
-                JObject envelope = JObject.Parse(request.downloadHandler.text);
-                if (envelope.Value<bool?>("success") != true || envelope["data"] == null) {
-                    throw new InvalidOperationException(
-                        envelope.Value<string>("message") ?? "牌谱接口返回了无效数据"
-                    );
-                }
-                detail = envelope["data"].ToObject<RecordDetail>();
-            } catch (Exception e) {
-                ClearPendingJump();
-                Debug.LogError($"解析分享牌谱响应失败: {e}");
-                ShowTip("无法打开牌谱", false, $"牌谱数据解析失败：{e.Message}");
-                yield break;
-            }
-
-            yield return PlayPublicRecord(detail);
+            yield return ReadAndPlayArchive(request.downloadHandler.text, false);
         }
     }
 
@@ -270,21 +299,7 @@ public sealed class SharedRecordLink : MonoBehaviour {
             yield break;
         }
 
-        RecordDetail detail;
-        try {
-            string json = Encoding.UTF8.GetString(_localConvertedBytes);
-            detail = JObject.Parse(json).ToObject<RecordDetail>();
-            if (detail == null || detail.record == null) {
-                throw new InvalidOperationException("本地牌谱数据无效");
-            }
-        } catch (Exception e) {
-            ClearPendingJump();
-            Debug.LogError($"解析本地转换牌谱失败: {e}");
-            ShowTip("无法打开牌谱", false, $"牌谱数据解析失败：{e.Message}");
-            yield break;
-        }
-
-        yield return PlayPublicRecord(detail, localPlayback: true);
+        if (_queuedGameId == null) yield return ReadAndPlayArchive(Encoding.UTF8.GetString(_localConvertedBytes), true);
 #else
         ClearPendingJump();
         ShowTip("无法打开牌谱", false, "请在网页 3D 中打开转换牌谱");
@@ -320,6 +335,48 @@ public sealed class SharedRecordLink : MonoBehaviour {
         }
     }
 
+    private IEnumerator ReadAndPlayArchive(string json, bool local) {
+        RecordDetail detail = null;
+        ReplayFrameLoader.Begin(GameRecordJsonDecoder.ReadArchiveJson(json, envelope => {
+            if (local) detail = ReadLocalConverted(envelope);
+            else {
+                if (envelope.Value<bool?>("success") != true || !(envelope["data"] is JObject data))
+                    throw new InvalidOperationException(envelope.Value<string>("message") ?? "牌谱接口返回了无效数据");
+                detail = TakeDetail(data);
+            }
+        }), error => {
+            ClearPendingJump();
+            ShowTip("无法打开牌谱", false, error.Message);
+        }, () => {
+            if (_queuedGameId == null) StartCoroutine(PlayPublicRecord(detail, local));
+        });
+        while (ReplayFrameLoader.Busy) yield return null;
+    }
+
+    private static RecordDetail TakeDetail(JObject data) {
+        var record = data["record"] as JObject ?? throw new InvalidOperationException("牌谱数据无效");
+        data.Remove("record");
+        var detail = data.ToObject<RecordDetail>();
+        detail.record = record;
+        return detail;
+    }
+
+    internal static RecordDetail ReadLocalConverted(string json) => ReadLocalConverted(MatchRecordCodec.Parse(json));
+
+    private static RecordDetail ReadLocalConverted(JObject root) {
+        var detail = TakeDetail(root);
+        if (detail?.record == null) throw new InvalidOperationException("本地牌谱数据无效");
+        detail.game_id = LocalConvertedGameId;
+        detail.cloud_saved = false;
+        if (!MatchRecordCodec.IsUnified(detail.record)) {
+            var players = detail.players == null ? new JArray() : JArray.FromObject(detail.players);
+            detail.record = DeviceRecordMigration.ConvertSingle(LocalConvertedGameId, detail.record, players);
+            detail.legacy_cursor_map = DeviceRecordMigration.Alias(LocalConvertedGameId, "main", (JObject)detail.record["tables"]["main"]);
+            detail.selected_table_id = "main";
+        }
+        return detail;
+    }
+
     private IEnumerator PlayPublicRecord(RecordDetail detail, bool localPlayback = false) {
         float deadline = Time.realtimeSinceStartup + SceneReadyTimeoutSeconds;
         while (WindowsManager.Instance == null && Time.realtimeSinceStartup < deadline) {
@@ -338,9 +395,20 @@ public sealed class SharedRecordLink : MonoBehaviour {
         }
         IsPublicSharePlayback = true;
         // 与列表/本地牌谱共用显式场景初始化和失败返回，避免等待未激活组件的单例。
-        if (!RecordPanel.OpenRecord(detail, localPlayback)) {
+        if (!RecordPanel.RequestOpenRecord(detail, localPlayback)) {
             IsPublicSharePlayback = false;
         }
+    }
+
+    internal static string RecordApiUrl(string gameId) {
+        string apiRoot = ConfigManager.webApiUrl?.TrimEnd('/') ?? "";
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Host the replay and its analysis on the same origin, including the local Vite proxy.
+        if (Uri.TryCreate(Application.absoluteURL, UriKind.Absolute, out var page) &&
+            (page.Scheme == Uri.UriSchemeHttp || page.Scheme == Uri.UriSchemeHttps))
+            apiRoot = page.GetLeftPart(UriPartial.Authority);
+#endif
+        return $"{apiRoot}{ConfigManager.PlatformRecordPath}{UnityWebRequest.EscapeURL(gameId)}";
     }
 
     static byte[] CopyLocalConvertedBytes(int length) {

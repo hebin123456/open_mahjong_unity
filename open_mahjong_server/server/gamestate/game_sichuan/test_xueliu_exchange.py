@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from .action_check import refresh_waiting_tiles, _xueliu_angang_preserves_waiting
+from .action_check import refresh_waiting_tiles, _xueliu_post_hu_kong_allowed
 from .test_xueliu_integration import full_state, settle_win
 from ...game_calculation.sichuan.xueliu_rules import validate_sichuan_sub_rule
 
@@ -57,7 +57,7 @@ def test_exchange_asks_distinct_action_and_records_post_exchange_hands():
             await current.action_queues[i].put({"action_type": "xueliu_exchange_three", "selected_tiles": [11, 12, 13], "_action_tick": current.server_action_tick})
             current.action_events[i].set()
 
-    with patch(__package__ + ".boardcast.broadcast_xueliu_throw_three_ask", respond):
+    with patch(__package__ + ".broadcast.broadcast_xueliu_throw_three_ask", respond):
         asyncio.run(state._opening_phase())
     assert [len(p.hand_tiles) for p in state.player_list] == [14, 13, 13, 13]
     assert state.xueliu_rule_profile["exchange_three"] is True
@@ -65,6 +65,7 @@ def test_exchange_asks_distinct_action_and_records_post_exchange_hands():
     record = state.game_record["game_round"][f"round_index_{state.round_index}"]
     assert record["xueliu_exchange_direction"] in (1, 2, 3)
     assert len(record["p0_tiles"]) == 14
+    assert record["exchange_start_hands"] == [EXCHANGE_WIN] + [EXCHANGE_WIN[:-1]] * 3
 
 
 def test_exchange_uses_four_groups_and_preserves_thirteen_tile_wait_after_repeated_wins():
@@ -88,11 +89,12 @@ def test_exchange_uses_four_groups_and_preserves_thirteen_tile_wait_after_repeat
     assert [p.score for p in state.player_list] == [18, -6, -6, -6]
 
 
-def test_exchange_post_win_kong_keeps_all_waits():
+def test_exchange_post_win_kong_keeps_won_tiles():
     state, _ = exchange_state()
     player = state.player_list[0]
     player.hand_tiles = [11, 11, 11, 12, 13, 14, 21, 22, 23, 24, 25, 26, 28]
     refresh_waiting_tiles(state, 0)
-    player.locked_waiting_tiles = set(player.waiting_tiles)
+    player.huapai_list = [28]
     player.hand_tiles.append(11)
-    assert _xueliu_angang_preserves_waiting(state, player, 11)
+    player.has_draw_slot = player.post_hu_lock = player.has_won = True
+    assert _xueliu_post_hu_kong_allowed(state, player, "angang", 11)

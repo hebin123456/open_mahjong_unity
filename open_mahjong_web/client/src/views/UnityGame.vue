@@ -1,14 +1,25 @@
 <template>
   <div class="unity-game-container">
-    <div v-if="hintVisible" class="unity-page-hint">{{ hintText }}</div>
     <div id="unity-container" class="unity-container">
-      <canvas id="unity-canvas" ref="unityCanvas"></canvas>
-      <div id="unity-loading-bar" class="unity-loading-bar">
-        <div id="unity-logo" class="unity-logo"></div>
-        <div id="unity-progress-bar-empty" class="unity-progress-bar-empty">
-          <div id="unity-progress-bar-full" class="unity-progress-bar-full"></div>
+      <canvas id="unity-canvas" ref="unityCanvas" :class="{ 'waiting-for-content': loadingVisible }" :inert="loadingVisible"></canvas>
+      <div v-if="loadingVisible" id="unity-loading-bar" class="unity-loading-bar" data-no-translate>
+        <div class="unity-loading-title">open_mahjong_unity</div>
+        <div id="unity-progress-bar-empty" class="unity-progress-bar-empty"
+          role="progressbar" :aria-label="loadingText.progress" aria-valuemin="0" aria-valuemax="100"
+          :aria-valuenow="loadingPercent" :aria-valuetext="loadingPercent + '% · ' + loadingCaption"
+          :class="{ 'is-error': loadingPhase === 'error' }">
+          <div :key="loadingStage" id="unity-progress-bar-full" class="unity-progress-bar-full" :style="{ width: loadingPercent + '%' }"></div>
         </div>
+        <div class="unity-loading-caption">
+          <span><span role="status">{{ loadingStep }}{{ loadingText[loadingPhase] }}</span><span v-if="downloadSizeText" class="unity-download-size">{{ downloadSizeText }}</span></span>
+          <span class="unity-loading-percent" aria-hidden="true">{{ loadingPercent }}%</span>
+        </div>
+        <button v-if="loadingPhase === 'error'" class="unity-loading-retry" @click="reloadGame">{{ loadingText.retry }}</button>
       </div>
+      <button v-if="noticeUrl" v-show="noticeVisible" type="button" class="unity-notice"
+        :aria-label="loadingText.dismissNotice" @click="dismissNotice">
+        <img :src="noticeUrl" :alt="loadingText.notice" @load="noticeLoaded = true" @error="dismissNotice">
+      </button>
       <div id="unity-warning" class="unity-warning"></div>
       <div id="unity-footer" class="unity-footer">
         <div id="unity-webgl-logo" class="unity-webgl-logo"></div>
@@ -20,13 +31,90 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
+import { locale } from '@/i18n'
+import { prepareUnityContent } from '@/utils/unityContent.js'
+import { unityDownloadPercent, unityEnginePercent, unityLoadingText, formatLoadingBytes, unityBundleProgress } from '@/utils/unityLoading.js'
 
 const unityCanvas = ref(null)
-const hintVisible = ref(true)
-const hintText = ref('正在准备 WebGL，界面可能短暂无响应属正常现象…')
+const loadingVisible = ref(true)
+const loadingStage = ref(0)
+const loadingPhase = ref('checking')
+const loadingPercent = ref(0)
+const loadingText = computed(() => unityLoadingText(locale.value))
+const loadingStep = computed(() => loadingStage.value ? loadingStage.value + '/2 · ' : '')
+const artDownload = ref(null)
+const downloadSizeText = computed(() => loadingPhase.value === 'artDownload' && artDownload.value
+  ? formatLoadingBytes(artDownload.value) : '')
+const loadingCaption = computed(() => loadingStep.value + [loadingText.value[loadingPhase.value], downloadSizeText.value].filter(Boolean).join(' '))
+let mountingArt = false
+let sceneReady = false
+let readyTimer = null
+let contentAbort = null
+let preparedContent = null
+const noticeUrl = ref('')
+const noticeVisible = ref(false)
+let noticeLoaded = false
+let noticeTimer = null
+
+function dismissNotice() {
+  clearTimeout(noticeTimer)
+  noticeVisible.value = false
+}
+function stopLoadingMonitor() {
+  clearTimeout(readyTimer)
+  readyTimer = null
+  contentAbort?.abort()
+  contentAbort = null
+  preparedContent?.dispose()
+  preparedContent = null
+}
+
+function revealWhenLoaded() {
+  if (!loadingVisible.value || !unityInstance || (loadingStage.value === 2 && !sceneReady) ||
+      loadingPhase.value === 'error' || loadingPhase.value === 'ready') return
+  loadingPercent.value = 100
+  loadingPhase.value = 'ready'
+  stopLoadingMonitor()
+  readyTimer = setTimeout(() => {
+    readyTimer = null
+    loadingVisible.value = false
+    if (noticeLoaded) {
+      noticeVisible.value = true
+      noticeTimer = setTimeout(dismissNotice, 2000)
+    }
+  }, 400)
+}
+
+function onBundleProgress({ detail }) {
+  if (loadingStage.value !== 2 || !loadingVisible.value || leavingByHardNav || !detail ||
+      loadingPhase.value === 'error' || loadingPhase.value === 'ready') return
+  if (detail.phase === 4) return failLoading('WebGL resource bundle failed')
+  mountingArt = true
+  if (detail.phase === 0) {
+    loadingPercent.value = Math.max(loadingPercent.value, unityBundleProgress(detail))
+  } else if (detail.phase === 1) {
+    loadingPercent.value = Math.max(loadingPercent.value, 95)
+  } else if (detail.phase === 2) {
+    loadingPercent.value = Math.max(loadingPercent.value, 98)
+  } else if (detail.phase === 3) {
+    sceneReady = true
+    revealWhenLoaded()
+  }
+}
+
+function failLoading(error) {
+  console.error('Unity 加载失败:', error)
+  loadingPhase.value = 'error'
+  loadingVisible.value = true
+  stopLoadingMonitor()
+}
+
+function reloadGame() {
+  window.location.reload()
+}
 
 let unityInstance = null
 let unityMountGeneration = 0
@@ -76,6 +164,7 @@ async function askLeaveOrStay() {
 function hardNavigateAway(targetPath) {
   if (leavingByHardNav) return
   leavingByHardNav = true
+  stopLoadingMonitor()
   unityMountGeneration++
   unityInstance = null
 
@@ -136,22 +225,34 @@ function removeUnityLoaderScript() {
   if (el) el.remove()
 }
 
-async function parseUnityConfig() {
+async function parseUnityConfig(signal) {
   try {
-    const response = await fetch('/unity-game/index.html', { cache: 'no-store' })
+    const response = await fetch('/unity-game/index.html', { cache: 'no-store', signal })
+    if (!response.ok) throw new Error(`Unity configuration: HTTP ${response.status}`)
     const html = await response.text()
 
     const loaderMatch = html.match(/var\s+loaderUrl\s*=\s*buildUrl\s*\+\s*["']\/([^"']+)["']/)
     const dataMatch = html.match(/dataUrl:\s*buildUrl\s*\+\s*["']\/([^"']+)["']/)
     const frameworkMatch = html.match(/frameworkUrl:\s*buildUrl\s*\+\s*["']\/([^"']+)["']/)
     const codeMatch = html.match(/codeUrl:\s*buildUrl\s*\+\s*["']\/([^"']+)["']/)
+    const versionMatch = html.match(/\bproductVersion\s*:\s*(["'])([^"'\r\n]+)\1/)
 
+    const entry = new DOMParser().parseFromString(html, 'text/html')
+    const manifest = entry.getElementById('om-web-content')
+    const notice = html.match(/canvas\.style\.background\s*=\s*[^\r\n]*?buildUrl\s*\+\s*"\/([\w.-]+\.(?:jpg|png))'/)
+    if (!manifest && entry.querySelector('meta[name="om-web-texture-progress"]')) {
+      throw new Error('此 WebGL 构建缺少启动前资源清单')
+    }
     const buildUrl = '/unity-game/Build'
     return {
+      content: manifest ? JSON.parse(manifest.textContent) : null,
+      noticeUrl: notice ? buildUrl + '/' + notice[1] : '',
       loaderUrl: loaderMatch ? buildUrl + '/' + loaderMatch[1] : null,
       dataUrl: dataMatch ? buildUrl + '/' + dataMatch[1] : null,
       frameworkUrl: frameworkMatch ? buildUrl + '/' + frameworkMatch[1] : null,
-      codeUrl: codeMatch ? buildUrl + '/' + codeMatch[1] : null
+      codeUrl: codeMatch ? buildUrl + '/' + codeMatch[1] : null,
+      // 旧模板省略版本时，用带哈希的数据文件名区分构建。
+      productVersion: versionMatch?.[2] ?? dataMatch?.[1]
     }
   } catch (error) {
     console.error('解析Unity配置失败:', error)
@@ -172,6 +273,7 @@ function unityShowBanner(msg, type) {
   warningBanner.appendChild(div)
 
   if (type === 'error') {
+    failLoading(msg)
     div.style = 'background: red; padding: 10px;'
   } else if (type === 'warning') {
     div.style = 'background: yellow; padding: 10px;'
@@ -215,24 +317,21 @@ async function loadUnityGame(gen) {
   const canvas = unityCanvas.value
   if (!canvas) return
 
-  const loadingBar = document.querySelector('#unity-loading-bar')
-  const progressBarFull = document.querySelector('#unity-progress-bar-full')
   const fullscreenButton = document.querySelector('#unity-fullscreen-button')
 
-  if (loadingBar) {
-    loadingBar.style.display = 'block'
-  }
+  loadingVisible.value = true
+  loadingStage.value = 0
+  loadingPhase.value = 'checking'
+  loadingPercent.value = 0
+  artDownload.value = null
 
-  const fileConfig = await parseUnityConfig()
+  contentAbort = new AbortController()
+  const signal = contentAbort.signal
+  const fileConfig = await parseUnityConfig(signal)
   if (gen !== unityMountGeneration) return
 
-  if (!fileConfig || !fileConfig.loaderUrl) {
-    console.error('无法解析Unity配置文件')
-    alert('无法加载Unity游戏配置，请检查Unity构建文件是否存在')
-    if (loadingBar) {
-      loadingBar.style.display = 'none'
-    }
-    hintVisible.value = false
+  if (!fileConfig || !fileConfig.loaderUrl || !fileConfig.dataUrl || !fileConfig.frameworkUrl || !fileConfig.codeUrl) {
+    failLoading('无法解析Unity配置文件')
     return
   }
 
@@ -243,31 +342,58 @@ async function loadUnityGame(gen) {
     streamingAssetsUrl: '/unity-game/StreamingAssets',
     companyName: 'DefaultCompany',
     productName: 'open_mahjong_unity',
-    productVersion: '0.0.31.0',
+    productVersion: fileConfig.productVersion,
     autoSyncPersistentDataPath: true,
     showBanner: unityShowBanner
+  }
+
+  const splitContent = !!fileConfig.content
+  if (splitContent) noticeUrl.value = fileConfig.noticeUrl
+  if (splitContent) {
+    loadingStage.value = 1
+    try {
+      const content = await prepareUnityContent(fileConfig.content, { signal,
+        onDownloadProgress({ loaded, total }) {
+          if (gen !== unityMountGeneration || signal.aborted) return
+          loadingPhase.value = total > 0 ? 'artDownload' : 'checking'
+          artDownload.value = total > 0 ? { loaded, total } : null
+          loadingPercent.value = unityDownloadPercent(loadingPercent.value, { loaded, total })
+        }
+      })
+      if (gen !== unityMountGeneration || signal.aborted) { content.dispose(); return }
+      config.omWebContent = preparedContent = content
+      loadingPercent.value = 100
+      loadingPhase.value = 'artReady'
+      artDownload.value = null
+      // Paint the finished download before resetting the fill for startup on the same track.
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      if (gen !== unityMountGeneration || signal.aborted) return
+      loadingStage.value = 2
+      loadingPercent.value = 0
+    } catch (error) {
+      if (gen === unityMountGeneration && !signal.aborted) failLoading(error)
+      return
+    }
   }
 
   removeUnityLoaderScript()
   const script = document.createElement('script')
   script.id = UNITY_LOADER_SCRIPT_ID
   script.src = fileConfig.loaderUrl
+  loadingPhase.value = 'starting'
   script.onload = () => {
     if (gen !== unityMountGeneration) return
-    hintText.value = '正在下载与编译资源，请稍候…'
     requestAnimationFrame(() => {
       if (gen !== unityMountGeneration) return
       if (typeof createUnityInstance !== 'function') {
-        console.error('createUnityInstance 未定义')
-        alert('Unity 加载器异常')
-        if (loadingBar) loadingBar.style.display = 'none'
-        hintVisible.value = false
+        failLoading('createUnityInstance 未定义')
         return
       }
       createUnityInstance(canvas, config, (progress) => {
-        if (progressBarFull) {
-          progressBarFull.style.width = 100 * progress + '%'
-        }
+        if (gen !== unityMountGeneration || leavingByHardNav || mountingArt || !loadingVisible.value ||
+            loadingPhase.value === 'error' || loadingPhase.value === 'ready') return
+        loadingPercent.value = unityEnginePercent(loadingPercent.value, progress, splitContent)
       })
         .then((instance) => {
           if (gen !== unityMountGeneration || leavingByHardNav) {
@@ -275,10 +401,7 @@ async function loadUnityGame(gen) {
             return
           }
           unityInstance = instance
-          if (loadingBar) {
-            loadingBar.style.display = 'none'
-          }
-          hintVisible.value = false
+          revealWhenLoaded()
           if (fullscreenButton) {
             fullscreenButton.onclick = () => {
               if (unityInstance) {
@@ -288,19 +411,12 @@ async function loadUnityGame(gen) {
           }
         })
         .catch((message) => {
-          console.error('Unity 加载失败:', message)
-          alert('Unity 游戏加载失败: ' + message)
-          hintVisible.value = false
+          if (gen === unityMountGeneration && !leavingByHardNav) failLoading(message)
         })
     })
   }
   script.onerror = () => {
-    console.error('无法加载 Unity loader')
-    alert('无法加载 Unity 游戏文件')
-    if (loadingBar) {
-      loadingBar.style.display = 'none'
-    }
-    hintVisible.value = false
+    if (gen === unityMountGeneration && !leavingByHardNav) failLoading('无法加载 Unity loader')
   }
   document.body.appendChild(script)
 }
@@ -317,6 +433,7 @@ onMounted(() => {
   adjustUnityContainer()
   window.addEventListener('resize', adjustUnityContainer)
   window.addEventListener('orientationchange', onOrientationChange)
+  window.addEventListener('unity-web-texture-progress', onBundleProgress)
   installLeaveGuard()
 
   nextTick(() => {
@@ -334,7 +451,10 @@ onUnmounted(() => {
   unityMountGeneration++
   window.removeEventListener('resize', adjustUnityContainer)
   window.removeEventListener('orientationchange', onOrientationChange)
+  window.removeEventListener('unity-web-texture-progress', onBundleProgress)
   removeLeaveGuard()
+  stopLoadingMonitor()
+  dismissNotice()
 
   // 故意不调用 Quit：SPA 卸载时 Quit 会冻死主线程；硬跳转路径由浏览器整页回收
   unityInstance = null
@@ -353,27 +473,10 @@ onUnmounted(() => {
   position: relative;
 }
 
-.unity-page-hint {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 30;
-  max-width: min(520px, 92vw);
-  padding: 8px 14px;
-  font-size: 13px;
-  line-height: 1.45;
-  color: #334155;
-  background: rgba(255, 255, 255, 0.92);
-  border-radius: 999px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
-  pointer-events: none;
-  text-align: center;
-}
-
 .unity-container {
   position: relative;
   background: #000000;
+  container-type: inline-size;
 }
 
 #unity-canvas {
@@ -383,38 +486,121 @@ onUnmounted(() => {
   background: #000000;
 }
 
-.unity-loading-bar {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  display: none;
-  z-index: 10;
+#unity-canvas.waiting-for-content {
+  opacity: 0;
+  pointer-events: none;
 }
 
-.unity-logo {
-  width: 154px;
-  height: 130px;
-  background: url('/unity-game/TemplateData/unity-logo-dark.png') no-repeat center;
-  background-size: contain;
-  margin: 0 auto;
+.unity-notice {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: #000;
+  cursor: pointer;
+}
+
+.unity-notice img { width: 100%; height: 100%; object-fit: contain; }
+
+.unity-loading-bar {
+  --reference-px: 0.8px;
+  --caption-gap: clamp(8px, 2vw, calc(22 * var(--reference-px)));
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 10 * var(--reference-px));
+  transform: translateX(-50%);
+  width: min(calc(520 * var(--reference-px)), 76%);
+  box-sizing: border-box;
+  z-index: 10;
+  color: #fff;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-weight: 400;
+  text-align: left;
+}
+
+/* Limit growth on wide screens so the loading UI stays compact. */
+@container (min-width: 1280px) {
+  .unity-loading-bar { --reference-px: min(1px, calc(100cqw / 1600)); }
+}
+
+.unity-loading-title {
+  position: absolute;
+  /* Align the first letter's visible edge with the track, as in the Windows player. */
+  left: -0.05em;
+  right: 0;
+  bottom: 100%;
+  /* Account for the different line metrics so the visible gaps above and below the track match. */
+  margin-bottom: calc(var(--caption-gap) + max(3px, 0.125em));
+  font-size: clamp(21px, 4.8vw, calc(40 * var(--reference-px)));
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .unity-progress-bar-empty {
-  width: 141px;
-  height: 18px;
-  margin-top: 10px;
-  margin-left: 6.5px;
-  background: url('/unity-game/TemplateData/progress-bar-empty-dark.png') no-repeat center;
-  background-size: contain;
+  width: 100%;
+  height: calc(12 * var(--reference-px));
+  background: #262626;
+  overflow: hidden;
 }
 
 .unity-progress-bar-full {
   width: 0%;
-  height: 18px;
-  margin-top: 10px;
-  background: url('/unity-game/TemplateData/progress-bar-full-dark.png') no-repeat center;
-  background-size: contain;
+  height: 100%;
+  background: #f0b454;
+  transition: width 160ms linear;
+}
+
+.unity-loading-caption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: var(--caption-gap);
+  font-size: clamp(13px, 2.8vw, calc(18 * var(--reference-px)));
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.unity-loading-percent {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.unity-download-size {
+  margin-inline-start: 0.5em;
+  white-space: nowrap;
+}
+
+.unity-progress-bar-empty.is-error {
+  outline: 1px solid #b99292;
+  outline-offset: -1px;
+}
+
+.unity-loading-retry {
+  display: block;
+  margin-top: 14px;
+  padding: 6px 18px;
+  border: 1px solid #767676;
+  color: inherit;
+  background: #191919;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.unity-loading-retry:hover,
+.unity-loading-retry:focus-visible {
+  background: #333333;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unity-progress-bar-full {
+    transition: none;
+    animation: none;
+  }
 }
 
 .unity-warning {

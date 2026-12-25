@@ -3,7 +3,9 @@ Shader "Custom/ThreeDTiles"
     Properties
     {
         _FrontTex ("Front Texture (牌面)", 2D) = "white" {}
+        _MipMapBias ("Front Artwork Mip Bias", Float) = -1
         _FrontColor ("Front Tint", Color) = (1,1,1,1)
+        _FrontAtlasBounds ("Atlas UV bounds", Vector) = (0,0,1,1)
         _FrontTilingOffset ("Front Tiling & Offset", Vector) = (1,1,0,0)
 
         // 3D 牌面背景：可由「牌面背景」页上传；前景花纹（_FrontTex）按 alpha 叠加在上面。
@@ -42,8 +44,9 @@ Shader "Custom/ThreeDTiles"
         _FrontTexExtendEdge ("Front Tex Extend Edge", Range(0, 1)) = 0
 
         _GrayScale ("Gray Scale", Range(0, 1)) = 0.0
-        _FrontRotation ("Front Rotation (度)", Range(0, 360)) = 0.0
         [HideInInspector] _TileInstanceParams ("Tile Instance Params", Vector) = (0,0,0,0)
+        [HideInInspector] _ArtworkLayout ("Artwork position and scale", Vector) = (0,0,1,0)
+        [HideInInspector] _ArtworkBaseline ("Artwork baseline", Vector) = (0,0,1,1)
 
         // Matte cel shading: two albedo-multiplied tones, without additive
         // highlights, reflections, or a separately brightened bevel/face mask.
@@ -93,7 +96,10 @@ Shader "Custom/ThreeDTiles"
             TEXTURE2D(_SideTex);  SAMPLER(sampler_SideTex);
 
             UNITY_INSTANCING_BUFFER_START(TilePerInstance)
-                UNITY_DEFINE_INSTANCED_PROP(float4, _FrontTilingOffset)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _FrontAtlasBounds)
+            UNITY_DEFINE_INSTANCED_PROP(float4, _FrontTilingOffset)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _ArtworkLayout)
+                UNITY_DEFINE_INSTANCED_PROP(float4, _ArtworkBaseline)
                 // 牌背贴图逐牌旋转角（度）：按牌当前世界朝向与相机统一校正，保证背图朝镜头正向；0 = 默认
                 UNITY_DEFINE_INSTANCED_PROP(float, _BackRotation)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _FrontColor)
@@ -101,7 +107,7 @@ Shader "Custom/ThreeDTiles"
                 UNITY_DEFINE_INSTANCED_PROP(float4, _SideColor)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _BackEdgeColor)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _FrontEdgeColor)
-                // x = gray scale; y = image area scale override (0 = material); zw reserved
+                // x = gray scale; y = image area scale override; z = glass face half-turn; w = rule back override
                 UNITY_DEFINE_INSTANCED_PROP(float4, _TileInstanceParams)
             UNITY_INSTANCING_BUFFER_END(TilePerInstance)
 
@@ -173,19 +179,18 @@ Shader "Custom/ThreeDTiles"
                     UNITY_ACCESS_INSTANCED_PROP(TilePerInstance, _FrontEdgeColor);
                 float4 instanceParams =
                     UNITY_ACCESS_INSTANCED_PROP(TilePerInstance, _TileInstanceParams);
+                float4 artworkLayout = UNITY_ACCESS_INSTANCED_PROP(TilePerInstance, _ArtworkLayout);
+                float4 artworkBaseline = UNITY_ACCESS_INSTANCED_PROP(TilePerInstance, _ArtworkBaseline);
 
                 // 图集和独立图片都采样完整画布；雪枫图案已按倒角范围留白，
                 // 普通上传图使用较小的区域。下方掩码避免采到相邻图集格。
                 float imageScale = instanceParams.y > 0.0 ? instanceParams.y : _TableFaceImageScale;
-                float2 imageUV = (input.uvFront - 0.5) / max(imageScale, 0.1) + 0.5;
+                float2 adjustedUV = (input.uvFront - 0.5 - artworkLayout.xy) / max(artworkLayout.z, 0.01);
+                float2 imageUV = (adjustedUV - artworkBaseline.xy) / max(imageScale * artworkBaseline.zw, 0.025) + 0.5;
                 half imageInside = step(0.0, imageUV.x) * step(imageUV.x, 1.0)
                     * step(0.0, imageUV.y) * step(imageUV.y, 1.0);
                 float2 frontUV =
                     imageUV * frontTilingOffset.xy + frontTilingOffset.zw;
-                if (_FrontRotation != 0.0h)
-                {
-                    frontUV = RotateUV(frontUV, _FrontRotation);
-                }
 
                 // _FrontBgTex：当 _FrontBgBlend=1 时，_FrontBgTex 作为底图铺满牌面，
                 // _FrontTex（前景花纹）按其 RGB 与 alpha 覆盖在底图上方（无花纹处仍透底图色），
@@ -194,23 +199,21 @@ Shader "Custom/ThreeDTiles"
                 // （fluffy/hkmahjong 已透明化的米色背景）使用 _TableFaceFallbackColor 兜底，
                 // 启用 3D 牌面背景时该色被底图取代。
                 // 底图 / 纯色 / fallback 都乘 _FrontColor，悬停蓝、摸切灰、铳牌红才会盖住整面。
-                half4 front = SAMPLE_TEXTURE2D(_FrontTex, sampler_FrontTex, frontUV) * frontColor;
+                half4 front = SAMPLE_TEXTURE2D_BIAS(_FrontTex, sampler_FrontTex, frontUV, _MipMapBias) * frontColor;
                 // Contain 会产生越界 UV。以透明处理留白，不能复制 Clamp 边缘像素。
                 half frontInside = step(0.0, frontUV.x) * step(frontUV.x, 1.0)
                     * step(0.0, frontUV.y) * step(frontUV.y, 1.0);
+                float4 bounds = UNITY_ACCESS_INSTANCED_PROP(TilePerInstance, _FrontAtlasBounds);
+                front.a *= all(frontUV >= bounds.xy) && all(frontUV <= bounds.zw);
                 front.a *= imageInside * lerp(1.0h, frontInside, saturate(_FrontTexContain));
                 half frontAlpha = saturate(front.a);
                 if (saturate(_FrontBgBlend) > 0.0h)
                 {
                     float2 frontBgUV = input.uvFront;
-                    if (_FrontRotation != 0.0h)
-                    {
-                        frontBgUV = RotateUV(frontBgUV, _FrontRotation);
-                    }
                     half bgInside = 1.0h;
                     if (saturate(_TableBgCoverFace) < 0.5h)
                     {
-                        // 在旋转后的纹理宽/高轴上与前景采用相同的完整等比居中。
+                        // 标准牌面宽/高轴上与前景采用相同的完整等比居中。
                         float faceAspect = max(_TableFaceAspect, 0.001);
                         float texAspect = _FrontBgTexAspect;
                         if (texAspect > 0.0)
@@ -256,7 +259,8 @@ Shader "Custom/ThreeDTiles"
                 // 牌背大面：颜色打底，图片按自身 alpha 叠加在上方（不乘算颜色）。
                 // 无图片时 _BackTexBlend=0，整面为纯 _BackColor。
                 half4 backSample = SAMPLE_TEXTURE2D(_BackTex, sampler_BackTex, backUV);
-                half3 backRgb = lerp(backColor.rgb, backSample.rgb, saturate(_BackTexBlend) * backSample.a);
+                half backTextureBlend = saturate(_BackTexBlend) * (1 - saturate(instanceParams.w));
+                half3 backRgb = lerp(backColor.rgb, backSample.rgb, backTextureBlend * backSample.a);
                 half4 back = half4(backRgb, 1.0h);
                 float2 sideUV = input.uvSide * _SideTilingOffset.xy + _SideTilingOffset.zw;
                 half4 side = SAMPLE_TEXTURE2D(_SideTex, sampler_SideTex, sideUV)
@@ -269,7 +273,7 @@ Shader "Custom/ThreeDTiles"
                 // 该写法兼容当前模型(首颜色层 alpha=1)与清理后的 alpha 方案(背侧边仍为黑色)。
                 half backEdgeMask = saturate(1.0h - (input.color.r + input.color.g + input.color.b));
                 // 默认背面边缘用纯色；开启延伸后把牌背图铺到背部边缘，方便整张渐变图。
-                half extendEdge = saturate(_BackTexExtendEdge) * saturate(_BackTexBlend) * backSample.a;
+                half extendEdge = saturate(_BackTexExtendEdge) * backTextureBlend * backSample.a;
                 half3 edgeRgb = lerp(backEdgeColor.rgb, backSample.rgb, extendEdge);
                 half4 col = front * input.color.r + back * input.color.g
                           + side * input.color.b

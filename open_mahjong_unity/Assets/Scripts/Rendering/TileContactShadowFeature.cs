@@ -22,14 +22,15 @@ public sealed class TileContactShadowFeature : ScriptableRendererFeature {
     }
 
     public Settings settings = new Settings();
-    public Shader shader;
+    [SerializeField] private Material shadowMaterial;
     public int LastSubmittedTileCount => _pass != null ? _pass.tileCount : 0;
     public int LastSubmittedBatchCount => _pass != null ? _pass.batchCount : 0;
     private ContactPass _pass;
 
     public override void Create() {
         _pass?.Dispose();
-        _pass = new ContactPass(shader != null ? shader : Resources.Load<Shader>("Materials/Tiles/TileContactShadow"));
+        _pass = new ContactPass(shadowMaterial != null ? shadowMaterial
+            : Resources.Load<Material>("Materials/Tiles/TileContactShadow"));
     }
 
     public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData) {
@@ -74,17 +75,14 @@ public sealed class TileContactShadowFeature : ScriptableRendererFeature {
             public float opacity, flatOpacityRatio, feather, fadeHeight, liftSpread;
         }
 
-        public ContactPass(Shader shader) {
+        public ContactPass(Material template) {
             renderPassEvent = RenderPassEvent.AfterRenderingOpaques;
             requiresIntermediateTexture = false;
             ConfigureInput(ScriptableRenderPassInput.None);
-            if (shader == null) return;
-            // Keep the instanced shader variant in Player builds through the
-            // serialized template; runtime-only materials can be stripped.
-            Material template = Resources.Load<Material>("Materials/Tiles/TileContactShadow");
-            _material = template != null && template.shader == shader
-                ? new Material(template) { hideFlags = HideFlags.HideAndDontSave }
-                : CoreUtils.CreateEngineMaterial(shader);
+            if (template == null) return;
+            // The renderer is created before the WebGL content bundles are mounted.
+            // Its own material dependency keeps the instanced variant in the Player.
+            _material = new Material(template) { hideFlags = HideFlags.HideAndDontSave };
             _material.enableInstancing = true;
             _quad = new Mesh { name = "Tile Contact Shadow Quad", hideFlags = HideFlags.HideAndDontSave };
             _quad.vertices = new[] { new Vector3(-1, 0, -1), new Vector3(-1, 0, 1), new Vector3(1, 0, 1), new Vector3(1, 0, -1) };
@@ -122,7 +120,7 @@ public sealed class TileContactShadowFeature : ScriptableRendererFeature {
             GeometryUtility.CalculateFrustumPlanes(data.camera, _planes);
             int count = 0;
             foreach (TileContactShadow tile in TileContactShadow.ActiveTiles) {
-                if (tile == null || !tile.isActiveAndEnabled || tile.Body == null || tile.Body.sharedMesh == null) continue;
+                if (tile == null || !tile.isActiveAndEnabled || tile.OpacityMultiplier <= 0f || tile.Body == null || tile.Body.sharedMesh == null) continue;
                 Renderer body = tile.BodyRenderer;
                 if (body == null || !body.enabled || body.forceRenderingOff || (data.camera.cullingMask & (1 << body.gameObject.layer)) == 0) continue;
                 var scene = tile.gameObject.scene;
@@ -158,7 +156,7 @@ public sealed class TileContactShadowFeature : ScriptableRendererFeature {
                 // Flat tiles need a lighter base than standing tiles. Use the face
                 // normal so discards, reveals and face-down tiles share one rule.
                 float poseOpacity = Mathf.Lerp(1f, data.flatOpacityRatio, Mathf.SmoothStep(0f, 1f, projection.FlatAlignment));
-                _opacities[count] = new Vector4(data.opacity * poseOpacity * contact * (1f - Mathf.SmoothStep(0f, 1f, lift)), 0f, 0f, 0f);
+                _opacities[count] = new Vector4(data.opacity * tile.OpacityMultiplier * poseOpacity * contact * (1f - Mathf.SmoothStep(0f, 1f, lift)), 0f, 0f, 0f);
                 count++;
                 tileCount++;
                 if (count == Capacity) { Submit(context, count); count = 0; }

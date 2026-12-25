@@ -169,13 +169,15 @@ public static class GameRecordMeldCodec {
     }
 
     /// <summary>用实际移除的 4 张牌构建暗杠掩码（含赤宝真实 ID）。</summary>
-    public static int[] BuildAngangMaskFromRemoved(IReadOnlyList<int> removedTiles, string rule) {
+    public static int[] BuildAngangMaskFromRemoved(IReadOnlyList<int> removedTiles, string rule, IReadOnlyList<string> tick = null) {
         var custom=RuleRegistry.Resolve(rule,rule)?.ReplayConcealedKongMask;
         if (custom!=null && removedTiles!=null && removedTiles.Count==4) return custom(rule,removedTiles);
         int r0 = removedTiles != null && removedTiles.Count > 0 ? removedTiles[0] : 0;
         int r1 = removedTiles != null && removedTiles.Count > 1 ? removedTiles[1] : r0;
         int r2 = removedTiles != null && removedTiles.Count > 2 ? removedTiles[2] : r0;
         int r3 = removedTiles != null && removedTiles.Count > 3 ? removedTiles[3] : r0;
+        if (tick?.Count > 7 && tick[7] == "visible" && RuleRegistry.Resolve(rule, rule)?.RuleId == "xiangshan")
+            return new[] { 2, r0, 0, r1, 0, r2, 2, r3 };
         if (!string.IsNullOrEmpty(rule) && RuleRegistry.Resolve(rule, rule)?.FaceDownAnkan == true) {
             return new[] { 0, r0, 0, r1, 0, r2, 0, r3 };
         }
@@ -190,6 +192,19 @@ public static class GameRecordMeldCodec {
     /// 格式：吃/碰 [code, mingpai, player, h1, h2]；杠 [code, mingpai, player, h1, h2, h3]
     /// </summary>
     public static List<int> ResolveHandTiles(IReadOnlyList<string> tick, string recordAction, int mingpaiTileId) {
+        if (!DuocaiTileVisual.IsCurrent(mingpaiTileId) && HongqueTileVisual.IsHongqueId(mingpaiTileId)) {
+            // 虹雀允许任意长度的合法组；当前 tick 的余下字段都是实际手牌 ID。
+            var stored = new List<int>();
+            if (tick == null || tick.Count < 5)
+                throw new System.InvalidOperationException("虹雀鸣牌记录缺少完整手牌。");
+            for (int i = 3; i < tick.Count; i++) {
+                int tile = ParseTickInt(tick, i);
+                if (!HongqueTileVisual.IsHongqueId(tile))
+                    throw new System.InvalidOperationException("虹雀鸣牌记录包含无效牌 ID。");
+                stored.Add(tile);
+            }
+            return stored;
+        }
         int expected = HandTileCount(recordAction);
         if (tick != null && tick.Count >= 3 + expected) {
             var stored = new List<int>(expected);
@@ -217,13 +232,14 @@ public static class GameRecordMeldCodec {
 
     public static int[] BuildMingpaiMask(string recordAction, int mingpaiTileId,
         IReadOnlyList<int> handTiles, string relativeToDiscardPlayer) {
-        if (recordAction == "cl" || recordAction == "cm" || recordAction == "cr") {
-            return new[] { 1, mingpaiTileId, 0, handTiles[0], 0, handTiles[1] };
+        if (!DuocaiTileVisual.IsCurrent(mingpaiTileId) && HongqueTileVisual.IsHongqueId(mingpaiTileId)) {
+            var mask = new List<int> { 1, mingpaiTileId };
+            foreach (int tile in handTiles) { mask.Add(0); mask.Add(tile); }
+            return mask.ToArray();
         }
-
         int r1 = handTiles[0];
         int r2 = handTiles[1];
-        if (recordAction == "p") {
+        if (recordAction == "p" || recordAction == "cl" || recordAction == "cm" || recordAction == "cr") {
             if (relativeToDiscardPlayer == "left") return new[] { 1, mingpaiTileId, 0, r1, 0, r2 };
             if (relativeToDiscardPlayer == "right") return new[] { 0, r1, 0, r2, 1, mingpaiTileId };
             return new[] { 0, r1, 1, mingpaiTileId, 0, r2 };
@@ -237,6 +253,38 @@ public static class GameRecordMeldCodec {
             return new[] { 0, r1, 0, r2, 0, r3, 1, mingpaiTileId };
         }
         return new[] { 0, r1, 1, mingpaiTileId, 0, r2, 0, r3 };
+    }
+
+    /// <summary>
+    /// 三人桌左右两家在几何上正对。协议/牌谱仍按行牌顺序保存来源，只有桌面摆牌时
+    /// 将两家互鸣的来源牌移到中间；不改权威 mask，也不改和牌面板中的本家视角副露。
+    /// </summary>
+    public static int[] ForTableDisplay(int[] mask, string callerPosition, int playerCount) {
+        if (playerCount != 3 || mask == null || mask.Length % 2 != 0
+                || (callerPosition != "left" && callerPosition != "right")) return mask;
+        var hand = new List<int>();
+        var claimed = new List<int>();
+        var added = new List<int>();
+        int sourceSlot = -1;
+        for (int i = 0; i < mask.Length; i += 2) {
+            switch (mask[i]) {
+                case 0: hand.Add(0); hand.Add(mask[i + 1]); break;
+                case 1:
+                    if (sourceSlot >= 0) return mask;
+                    sourceSlot = hand.Count / 2;
+                    claimed.Add(1); claimed.Add(mask[i + 1]);
+                    break;
+                case 3: added.Add(3); added.Add(mask[i + 1]); break;
+                default: return mask; // 暗杠和特殊规则的显示 sign 保持原样。
+            }
+        }
+        if (claimed.Count != 2 || (hand.Count != 4 && hand.Count != 6)
+                || added.Count > 2 || (added.Count > 0 && hand.Count != 4)) return mask;
+        bool acrossEmptySeat = callerPosition == "right" ? sourceSlot == hand.Count / 2 : sourceSlot == 0;
+        if (!acrossEmptySeat) return mask;
+        added.AddRange(claimed); // 加杠牌始终跟随原碰的来源牌。
+        hand.InsertRange(2, added);
+        return hand.ToArray();
     }
 
     private static int FindRemoveIndex(List<int> tileList, int norm, bool preferExact) {

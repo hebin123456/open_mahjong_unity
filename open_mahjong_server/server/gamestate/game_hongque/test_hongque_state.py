@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -46,6 +47,10 @@ def test_room_creation_exposes_actual_hongque_hand_count() -> None:
         )
         manager = RoomManager(game_server)
         for configured_rounds, actual_hands in ((1, 4), (2, 8), (3, 12), (4, 16)):
+            # Each case starts outside a room; room-entry protection forbids
+            # creating a second room without leaving the first one.
+            connection.current_room_id = None
+            manager = RoomManager(game_server)
             response = await manager.create_Hongque_room(
                 "connection-1", "round-normalization", configured_rounds,
                 "", 20, 5, True,
@@ -103,6 +108,10 @@ def test_chi_claim_winner_discards_then_next_seat_draws() -> None:
 
 def test_chi_priority_by_discarder_relative_seat_flows_to_next_seat() -> None:
     asyncio.run(_exercise_chi_priority_by_discarder_relative_seat())
+
+
+def test_competing_chi_broadcasts_are_half_a_second_apart() -> None:
+    asyncio.run(_exercise_closer_chi_interrupts_farther())
 
 
 def test_two_smart_bots_competing_for_chi_draw_after_actual_winner() -> None:
@@ -199,8 +208,8 @@ def test_server_snapshot_leaves_tenpai_hint_scoring_to_client() -> None:
     state.phase = "turn"
 
     snapshot = state.build_state(1)
-    assert snapshot["waiting_tiles"] == []
-    assert snapshot["waiting_hints"] == []
+    assert "waiting_tiles" not in snapshot
+    assert "waiting_hints" not in snapshot
 
 
 def test_event_updates_omit_table_snapshot() -> None:
@@ -448,7 +457,8 @@ async def _exercise_onlycut_allows_kong_on_last_tile() -> None:
     )
     assert player.hand == []
     assert player.melds[0]["tiles"] == ["AX1", "AX2", "AX3", "AX4"]
-    assert state.game_status == "onlycut_after_action"
+    assert state.game_status == "waiting_hand_action"
+    assert state.build_state(1)["legal_actions"] == ["win", "supplement"]
 
     await state.submit_action(player.user_id, "supplement", action_tick=state.action_tick)
     assert state.game_status == "waiting_hand_action"
@@ -630,6 +640,16 @@ async def _exercise_closer_chi_interrupts_farther() -> None:
     """
     room = {"room_id": "995", "game_round": 1, "player_list": [101, 102, 103, 104]}
     state = HongqueGameState(None, room, gamestate_id="closer-chi-test")
+    broadcasts = []
+    broadcast_state = state.broadcast_state
+
+    async def observe_broadcast(**kwargs):
+        for event in state.events:
+            if event["type"] == "claim_apply":
+                broadcasts.append((event["player"], time.monotonic()))
+        await broadcast_state(**kwargs)
+
+    state.broadcast_state = observe_broadcast
     state.tactical_grace_seconds = 0.05
     state.players[0].discards = ["AX1"]
     state.players[1].hand = ["AX2", "AX3", "BX9"]  # 距离 1，更近
@@ -662,6 +682,8 @@ async def _exercise_closer_chi_interrupts_farther() -> None:
     # 下家改选吃，替换上家申请并执行
     await state._handle_claim_action(state.players[1], "claim", "call-1")
 
+    assert [seat for seat, _ in broadcasts] == [3, 1]
+    assert broadcasts[1][1] - broadcasts[0][1] >= 0.5
     assert state.phase == "turn"
     assert state.players[1].melds[0]["tiles"] == ["AX1", "AX2", "AX3"]
     assert state.players[1].hand == ["BX9"]
@@ -946,7 +968,7 @@ async def _exercise_debug_double_ron() -> None:
     assert state.dealer_index == 3
     assert state.current_player_index == 3
     assert "AX1" in p[3].hand
-    # 上家不可天和（含重复牌，无法成和）。
+    # 上家不可天和（AX1 为孤张，无法成和）。
     actions, _ = state._legal_turn_actions(p[3])
     assert "win" not in actions
     # 开局摸牌事件与覆盖后的手牌一致，避免客户端白牌/多一张。
@@ -1217,6 +1239,7 @@ async def _exercise_group_wait_self_win() -> None:
     state = HongqueGameState(None, room, gamestate_id="group-wait-win-test")
     player = state.players[0]
     player.hand = ["AX1", "AX2", "AX3"]
+    player.drawn_tile = "AX3"
     player.melds = [{
         "kind": "sequence",
         "tiles": ["BX4", "BX5", "BX6"],
@@ -1229,8 +1252,9 @@ async def _exercise_group_wait_self_win() -> None:
 
     snapshot = state.build_state(0)
     assert "win" in snapshot["legal_actions"]
-    assert snapshot["win_hint"]["points"] > 0
-    assert snapshot["win_hint"]["base"] > 0
+    assert "win_hint" not in snapshot
+    assert snapshot["local_win_context"]["self_draw"] is True
+    assert snapshot["local_win_context"]["tile"] == "AX3"
 
     await state.submit_action(player.user_id, "win", action_tick=state.action_tick)
 
@@ -1267,7 +1291,9 @@ async def _exercise_group_wait_ron() -> None:
     assert state.phase == "claim"
     ron = next(option for option in state.claim_options[1] if option["kind"] == "win")
     snapshot = state.build_state(1)
-    assert snapshot["win_hint"]["points"] > 0
+    assert "win_hint" not in snapshot
+    assert snapshot["local_win_context"]["self_draw"] is False
+    assert snapshot["local_win_context"]["tile"] == "AX3"
     await state.submit_action(
         winner.user_id,
         "claim",
@@ -1302,7 +1328,7 @@ def test_supplement_reverts_to_plain_kong_only() -> None:
     asyncio.run(_exercise_supplement_reverts_to_plain_kong_only())
 
 
-def test_win_via_kong_finishes_round_without_moving_hand() -> None:
+def test_win_via_kong_moves_hand_into_meld_before_settlement() -> None:
     asyncio.run(_exercise_win_via_kong_finishes_round())
 
 
@@ -1330,7 +1356,7 @@ async def _exercise_win_only_when_hand_is_last_tile() -> None:
     # 手牌只剩最后一张（自摸/补牌张）时只下发“和”，普通杠无独立意义。
     assert "win" in actions
     assert "kong" not in actions
-    assert candidates == []
+    assert len(candidates) == 1 and candidates[0]["kind"] == "win"
 
 
 async def _exercise_win_and_plain_kong_are_offered_separately() -> None:
@@ -1411,9 +1437,9 @@ async def _exercise_win_via_kong_finishes_round() -> None:
     assert state.phase == "round_end"
     assert state.round_result["reason"] == "self_draw"
     winner = state.round_result["winners"][0]
-    # 杠和并入普通和：手牌保持完整展示，明牌不实际移动，和牌拆解按扩展后的明牌计。
-    assert winner["hand"] == ["AX4"]
-    assert winner["melds"][0]["tiles"] == ["AX1", "AX2", "AX3"]
+    # 杠和先实际移动手牌，再以落地后的明牌结算。
+    assert winner["hand"] == []
+    assert winner["melds"][0]["tiles"] == ["AX1", "AX2", "AX3", "AX4"]
     assert winner["partition"] == []
     assert winner["groups"] == [["AX1", "AX2", "AX3", "AX4"]]
     # 摸最后一张墙牌自摸：海底只按自摸计算。

@@ -9,6 +9,10 @@ using System.Collections.Generic;
 /// 清单里的字段只从现有规则的实际差异中提炼，不为想象中的规则预留。
 /// </summary>
 public sealed class RuleManifest {
+    /// <summary>普通和牌沿用原动作。特殊和牌可用指示牌验和，或完全没有独立和牌张。</summary>
+    public enum WinTileSource { Ordinary, Indicator, NoTile }
+    public Func<IList<string>, WinTileSource> SpecialWinTileSource;
+
     /// <summary>服务端 room_rule，例如 "hongque"。</summary>
     public string RuleId;
 
@@ -27,14 +31,32 @@ public sealed class RuleManifest {
     /// <summary>同一大厅规则下具有独立状态机的子规则工厂；优先于族工厂。</summary>
     public Func<string, IGameState> SubRuleGameStateFactory;
 
+    /// <summary>规则专属牌桌 HUD 扩展工厂（替代 partial class GameCanvas）。</summary>
+    public Func<ITableHudHost, IRuleCanvasExtension> CreateCanvasExtension;
+
+    /// <summary>规则专属 3D 牌桌扩展工厂（替代 partial class Game3DManager）。</summary>
+    public Func<ITable3DHost, IRule3DExtension> Create3DExtension;
+
+    /// <summary>独立规则回放处理器工厂（替代 partial class GameRecordManager）。</summary>
+    public Func<IRecordReplayContext, IRuleReplayHandler> CreateReplayHandler;
+
+    /// <summary>建房面板规则专属选项声明式 Schema（替代 CreatePanel.* 规则分部类）。</summary>
+    public IReadOnlyList<RoomOptionField> RoomOptionSchema;
+
     /// <summary>
     /// 回合制出站通道段：<c>gamestate/{OutboundChannel}/cut_tile</c>、<c>send_action</c>。
-    /// 大多数回合制族共用服务端的 "GB" 通道；南雀旧兼容族保留 "jiandan"。虹雀等自带协议的族不使用。
+    /// 大多数回合制族共用服务端的 "GB" 通道；南雀旧兼容族保留 "nanque"。虹雀等自带协议的族不使用。
     /// </summary>
     public string OutboundChannel = "GB";
 
     /// <summary>副露统一竖排（认走张不横置）。</summary>
     public bool VerticalMelds;
+
+    /// <summary>副露组间保留额外间距；仅由规则内部启用，不提供玩家设置。</summary>
+    public bool MeldSpacingEnabled;
+
+    /// <summary>按子规则指定牌河从第几排起每排十张（首排为 1）。未指定或返回 0 时每排六张。</summary>
+    public Func<string, int> FirstTenTileDiscardRow;
 
     // ---- 提示（TipsBlock / TileCard / TipsContainer / 牌谱危险张）----
 
@@ -44,6 +66,49 @@ public sealed class RuleManifest {
     /// <summary>单张和牌张的提示行（番/台/分/仅自摸/未起和……）。</summary>
     public Func<WaitHintQuery, WaitTileHint> DescribeWaitingTile;
 
+    /// <summary>牌谱听牌所用的未摸牌手牌；变长组合规则不能按张数取模推断摸牌。</summary>
+    public Func<GameRecordManager.RecordPlayer, List<int>> RecordTipsHand;
+    /// <summary>从完整副露掩码枚举可见牌，供变长或非标准组合计数。</summary>
+    public Func<List<int[]>, IEnumerable<int>> RecordVisibleMeldTiles;
+    /// <summary>一种牌的实体总数；未声明时沿用普通麻将的四张规则。</summary>
+    public Func<int, int> TileCopies;
+
+    /// <summary>按子规则返回一种牌的实体总数；优先于 TileCopies。</summary>
+    public Func<string, int, int> TileCopiesForSubRule;
+
+    /// <summary>单张提示格宽度（像素）；为 null 或返回 <= 0 时沿用默认 84f。</summary>
+    public Func<string, float> HintCellWidth;
+
+    /// <summary>完整起手/摸牌张数（含副露按每组3张折算）；为 null 时默认 14。</summary>
+    public Func<string, int> FullHandTileCount;
+
+    /// <summary>是否在切牌/听牌提示面板里按帧延迟计番（大计算量规则置 true）。</summary>
+    public bool DeferWaitingTileHints = true;
+
+    /// <summary>延迟计番时是否只解析当前可见页的提示格（多页百搭规则置 true）。</summary>
+    public Func<string, bool> DeferInvisibleHintCells;
+
+    /// <summary>同步命中缓存直接返回；未命中返回 null。</summary>
+    public Func<WaitHintQuery, WaitTileHint> TryDescribeWaitingTileCached;
+
+    /// <summary>异步/协程解析单张听牌提示（返回 null 时回退同步 DescribeWaitingTile）。</summary>
+    public Func<WaitHintQuery, Action<WaitTileHint>, System.Collections.IEnumerator> DescribeWaitingTileAsync;
+
+    /// <summary>延迟解析返回 null 时是否重新入队等待下一帧重试（如服务端异步推送提示快照的规则）。</summary>
+    public bool RetryNullDeferredHint;
+
+    /// <summary>将物理听牌张集合按当前摸牌张归并为提示面板展示张；null 时默认按牌面匹配并升序展示。</summary>
+    public Func<IReadOnlyList<int>, int, int[]> SelectDisplayWaitingTiles;
+
+    /// <summary>单个展示张对应的物理听牌变体数组（用于汇总余张）；null 表示仅自身。</summary>
+    public Func<IReadOnlyList<int>, int, int[]> ResolveWaitingVariants;
+
+    /// <summary>
+    /// 实时对局统计单家额外可见牌（如三麻拔北、透明副露掩码、自定义副露掩码）。
+    /// 返回 true 表示已接管该家副露可见牌统计，跳过默认的 combination_tiles 解析。
+    /// </summary>
+    public Func<PlayerInfoClass, bool, Action<int>, bool> CollectLivePlayerVisibleTiles;
+
     /// <summary>
     /// 计数/排序前把牌 id 归一：同一张牌有多个 id 的规则（日麻赤宝牌 15/25/35）在此声明；null 表示 id 即牌。
     /// </summary>
@@ -51,6 +116,12 @@ public sealed class RuleManifest {
 
     /// <summary>规则提供的实体牌角标；不改变牌面或牌值。</summary>
     public Func<int, string> TileBadgeText;
+    /// <summary>手牌中优先排到最左侧的实体癞子；参数为子规则，不影响副露与牌河排序。</summary>
+    public Func<string, IEnumerable<int>> HandJokerTiles;
+    /// <summary>历史结算使用该局保存的癞子，不能读取当前对局的翻牌。</summary>
+    public Func<Round, IEnumerable<int>> RecordHandJokerTiles;
+    /// <summary>在首次创建手牌前装载翻精/翻财快照，避免起手与重连按上一局的癞子排序。</summary>
+    public Action<GameInfo> PrepareHandDisplay;
     /// <summary>可见副露的实际牌；第二参数为是否本家。null 沿用普通副露编码，空数组表示牌值不可见。</summary>
     public Func<string, bool, int[]> VisibleMeldTiles;
 
@@ -76,8 +147,16 @@ public sealed class RuleManifest {
     /// <summary>有补花流程；false 时隐藏"自动补花"设置。</summary>
     public bool HasFlowerReplacement = true;
 
+    /// <summary>自动补花的响应延迟；null 沿用通用0.3秒，规则可按当前阶段覆盖。</summary>
+    public Func<float> AutoBuhuaDelay;
+
+    /// <summary>起手/重连快照的末张须保留在独立摸牌区。null 时全部属于主列。</summary>
+    public Func<GameInfo, bool> OpeningHandHasDrawSlot;
+
     /// <summary>荣和时和牌张从河里飘到手（国标演出）；错和不飘。</summary>
     public bool RonWinTileTravelsFromRiver;
+    /// <summary>同族仅指定子规则在普通点和时领取河牌。抢杠继续按该族的加杠牌源处理。</summary>
+    public string RonDiscardTravelSubRule;
 
     /// <summary>局中错和后本局继续（国标/台湾）：结算后恢复和牌者手牌区。</summary>
     public bool MidGameCuoheContinues;
@@ -113,7 +192,7 @@ public sealed class RuleManifest {
     public Func<string, string> FuValueText;
 
     /// <summary>(rule, 番名列表, 和牌分) → 是否播放 Gong_hu 大和音效。null 表示不播。</summary>
-    public Func<string, string[], int, bool> PlaysGongHuSound;
+    public Func<string, string[], double, bool> PlaysGongHuSound;
 
     /// <summary>结算面板"总计"栏文案（副/番/点/满贯）。null 表示 <see cref="SettlementTotalQuery.DefaultDisplay"/>。</summary>
     public Func<SettlementTotalQuery, SettlementTotalDisplay> SettlementTotal;
@@ -121,14 +200,14 @@ public sealed class RuleManifest {
     /// <summary>计分板每行摘要里的番一段（"3番" / "满贯" / "8台" / "12分"）。null 表示 "{HuScore}番"。</summary>
     public Func<SettlementTotalQuery, string> ScoreboardFanText;
 
+    /// <summary>计分板番种详情是否显示各番种的番值；联合计分规则可只展示番名。</summary>
+    public bool ScoreboardShowsFanValues = true;
+
+    /// <summary>仅供计分板选择主番的权重；null 按番值文本比较，不改变和牌番表及其顺序。</summary>
+    public Func<string, string, double> ScoreboardMainFanRank;
+
     /// <summary>计分板主番列不取最大番而由局标签决定（川麻血战：查叫 / 三家和 / 流局）。</summary>
     public bool ScoreboardMainFanFromRoundLabel;
-
-    /// <summary>
-    /// 结算 / 流局面板底部的族附注（国标局终亮杠清单……）。返回 null / 空串表示隐藏。
-    /// 只在对局路径调用；牌谱路径不调。
-    /// </summary>
-    public Func<SettlementTotalQuery, string> SettlementFootnote;
 
     /// <summary>计分板自摸放铳的失分用独立颜色标出；血战类多次结算的族关掉。</summary>
     public bool ScoreboardHighlightsTsumoLoss = true;
@@ -144,8 +223,14 @@ public sealed class RuleManifest {
     /// <summary>房间辅助规则状态；为空使用默认错和开关文案。</summary>
     public Func<GameInfo, string> RoundSupplementText;
 
+    /// <summary>从当前局况取得公开牌列和局况文字；没有翻牌机制的玩法可仅返回文字。</summary>
+    public Func<GameInfo, RoundIndicatorDisplay> RoundIndicators;
+
     /// <summary>房间 game_round → 总局数文案（"东风战" / "4局" / "八局"）。null 表示通用风圈文案。</summary>
     public Func<int, string> MaxRoundText;
+
+    /// <summary>需要按已保存规则版本显示局制时使用；为空沿用 MaxRoundText。</summary>
+    public Func<GameInfo, string> MaxRoundInfoText;
 
     /// <summary>服务端 max_round 已是实际局数而非风圈数（虹雀 4/8/16）。</summary>
     public bool MaxRoundIsHandCount;
@@ -155,6 +240,8 @@ public sealed class RuleManifest {
 
     /// <summary>按子规则和馆规选择站内规则书路径；null 时使用 /rulebook/{RulebookKey}。</summary>
     public Func<string, IDictionary<string, object>, string> RulebookPath;
+
+    public Func<string, IDictionary<string, object>, string> RulebookText;
 
     // ---------- 大厅 / 建房 ----------
 
@@ -174,6 +261,9 @@ public sealed class RuleManifest {
     /// 建房面板默认值：键见 <see cref="CreateRoomKeys"/>。出现即显示对应控件。
     /// </summary>
     public Dictionary<string, object> CreateRoomDefaults;
+
+    /// <summary>Build and validate this family's room request without accessing scene controls.</summary>
+    public Func<RoomCreationInput, RoomCreationRequest> BuildRoom;
 
     /// <summary>和牌方式下拉文案；null 表示默认三项（多家和 / 三家和了流局 / 头跳）。</summary>
     public string[] HepaiWayOptions;
@@ -199,6 +289,9 @@ public sealed class RuleManifest {
     /// </summary>
     public bool UsesDedicatedActionButtonContainer;
 
+    /// <summary>操作按钮点击后直接发送单一动作，不展开吃碰杠候选子按钮（自由模式喊话）。</summary>
+    public bool SkipActionCandidateExpansion;
+
     /// <summary>个人信息页番种统计用的 key→中文名表。null 表示该规则不展示番种达成。</summary>
     public IReadOnlyDictionary<string, string> StatsFanNames;
 
@@ -206,6 +299,12 @@ public sealed class RuleManifest {
     public bool ShowsHepaiLimitInRoomList;
 
     // ---------- 牌谱回放差异 ----------
+
+    /// <summary>Creates the rule's replay interpreter and presentation hooks for one record manager.</summary>
+    public Func<GameRecordManager, RuleReplayModule> ReplayFactory;
+
+    /// <summary>创建该规则的牌谱计分板结算提取编解码器；null 使用默认通用提取逻辑。</summary>
+    public Func<RuleRecordSettlementCodec> CreateSettlementCodec;
 
     /// <summary>牌谱杠动作的 gs 字段即时结算，和牌 tick 不重复包含该杠分。</summary>
     public bool RecordUsesInlineKongScores;
@@ -228,8 +327,8 @@ public sealed class RuleManifest {
     /// <summary>回放 state/ready 与承包标签，供公开报听规则使用。</summary>
     public bool PublicReadyStateReplay;
 
-    /// <summary>加杠把第四张追加到最后一组副露（虹雀），而不是改碰牌 mask。</summary>
-    public bool JiagangExtendsLastMeld;
+    /// <summary>牌谱加杠显式记录被扩展的副露索引（虹雀），扩展后重排整个牌组。</summary>
+    public bool RecordKongHasMeldIndex;
 
     /// <summary>牌谱追踪宝牌指示牌 / 立直棒 / 起手分（日麻）。</summary>
     public bool RecordTracksRiichiField;
@@ -263,14 +362,56 @@ public sealed class RuleManifest {
     /// <summary>手牌排序的三元牌顺序走"日麻三元牌"设置项（TileIdOrder.RiichiDragonOrderOptions）。</summary>
     public bool UsesRiichiDragonOrder;
 
-    /// <summary>局数/风圈面板用日麻布局（东1局 x本场）。</summary>
-    public bool RiichiRoundLayout;
-
     /// <summary>听牌提示由族自行计算并推送，通用 TingpaiCheck 链不得覆盖。</summary>
     public bool TipsProvidedByGameState;
 
     public bool MatchesSubRule(string subRule) {
         if (string.IsNullOrEmpty(subRule) || string.IsNullOrEmpty(RuleId)) return false;
         return subRule.StartsWith(RuleId + "/", StringComparison.Ordinal) || subRule == RuleId;
+    }
+}
+
+/// <summary>一张公开牌及其角标。编号 0 表示尚未翻开的牌背。</summary>
+public readonly struct RoundIndicatorTile {
+    public int TileId { get; }
+    public string Role { get; }
+
+    public RoundIndicatorTile(int? tileId, string role = null) {
+        TileId = Math.Max(0, tileId ?? 0);
+        Role = TileId > 0 ? role : null;
+    }
+}
+
+/// <summary>按公开顺序从左到右排列的牌槽，以及这一局的公开状态。</summary>
+public sealed class RoundIndicatorDisplay {
+    public static readonly RoundIndicatorDisplay Pending = new RoundIndicatorDisplay(new RoundIndicatorTile[1]);
+    public IReadOnlyList<RoundIndicatorTile> Tiles { get; }
+    public string Status { get; }
+    public int? Honba { get; }
+    public int? RiichiSticks { get; }
+    public (int First, int Second)? Dice { get; }
+
+    public RoundIndicatorDisplay(IReadOnlyList<RoundIndicatorTile> tiles, string status = null, int? honba = null,
+        int? riichiSticks = null, IReadOnlyList<int> dice = null) {
+        Tiles = tiles ?? Array.Empty<RoundIndicatorTile>();
+        Status = status;
+        Honba = honba;
+        RiichiSticks = riichiSticks;
+        if (dice?.Count == 2 && dice[0] >= 1 && dice[0] <= 6 && dice[1] >= 1 && dice[1] <= 6)
+            Dice = (dice[0], dice[1]);
+    }
+
+    public static RoundIndicatorDisplay Riichi(int honba, int riichiSticks, IReadOnlyList<int> dora, IReadOnlyList<int> kanDora = null, string status = null) {
+        var slots = new RoundIndicatorTile[5];
+        int count = 0;
+        Append(dora);
+        Append(kanDora);
+        return new RoundIndicatorDisplay(slots, status, honba, riichiSticks);
+
+        void Append(IReadOnlyList<int> indicators) {
+            if (indicators == null) return;
+            for (int i = 0; i < indicators.Count && count < slots.Length; i++)
+                slots[count++] = new RoundIndicatorTile(indicators[i]);
+        }
     }
 }

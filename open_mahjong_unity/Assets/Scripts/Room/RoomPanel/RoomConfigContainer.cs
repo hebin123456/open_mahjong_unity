@@ -13,35 +13,48 @@ public class RoomConfigContainer : MonoBehaviour {
 
     [SerializeField] private ConfigItem configItemPrefab;
 
-    // 每条规则需要显示的配置项及其顺序。未登记的规则回退到 default 列表
+    private static readonly List<string> DefaultDisplayFields = new List<string> {
+        "room_type", "game_round", "round_timer", "step_timer", "random_seed",
+        "tips", "has_password", "tourist_limit", "allow_spectator",
+    };
+
+    private static readonly List<string> DefaultWithTacticalFields = new List<string> {
+        "room_type", "game_round", "round_timer", "step_timer", "random_seed",
+        "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
+    };
+
+    private static readonly List<string> DefaultWithHepaiLimitFields = new List<string> {
+        "room_type", "game_round", "round_timer", "step_timer", "random_seed",
+        "tips", "hepai_limit", "has_password", "tourist_limit", "allow_spectator",
+    };
+
+    // 每条规则需要显示的配置项及其顺序。未登记的规则回退到 DefaultDisplayFields
     private static readonly Dictionary<string, List<string>> RuleDisplayFields = new Dictionary<string, List<string>> {
-        { "guangdong", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
-        } },
+        { "guangdong", DefaultWithTacticalFields },
+        { "qingque", DefaultWithTacticalFields },
+        { "classical", DefaultWithTacticalFields },
+        { "guizhou", DefaultWithTacticalFields },
+        { "hangzhou", DefaultWithTacticalFields },
+        { "changchun", DefaultWithTacticalFields },
+        { "nanchang", DefaultWithTacticalFields },
+        { "zhongyong", DefaultDisplayFields },
+        { "shanghai", DefaultWithHepaiLimitFields },
+        { "new_chinese", DefaultWithHepaiLimitFields },
         { "guobiao", new List<string> {
             "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "use_flowers", "tian_di_ren_he", "open_cuohe", "cuohe_type", "tactical_call", "has_password", "tourist_limit", "hepai_limit", "allow_spectator",
+            "tips", "use_flowers", "tian_di_ren_he", "jinluo_mode", "jinluo_weather", "joker_multi_wait", "no_joker_bonus", "black_flower_progressive", "open_cuohe", "cuohe_type", "tactical_call", "has_password", "tourist_limit", "hepai_limit", "allow_spectator",
         } },
         { "riichi", new List<string> {
             "room_type", "game_round", "round_timer", "step_timer", "random_seed",
             "tips", "open_cuohe", "has_password", "tourist_limit", "hepai_limit",
             "starting_score", "red_dora", "allow_kuikae", "open_xiru", "open_tobi", "hepai_way", "allow_spectator",
         } },
-        { "qingque", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
-        } },
-        { "classical", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
-        } },
         { "hongque", new List<string> {
             "room_type", "game_round", "round_timer", "step_timer", "random_seed",
             "tips", "tactical_call", "hepai_way", "has_password", "tourist_limit", "allow_spectator",
         } },
         { "sichuan", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
+            "room_type", "game_round", "round_timer", "step_timer", "real_time", "tactical_grace_seconds", "random_seed",
             "tips", "blood_battle", "hepai_limit", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
         } },
         { "changsha", new List<string> {
@@ -49,39 +62,14 @@ public class RoomConfigContainer : MonoBehaviour {
             "tips", "open_kong_replacement_count", "initial_hu_types", "bird_count",
             "dealer_bird", "base_score", "small_hu_self_draw_only", "score_cap", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
         } },
-        { "guizhou", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
-        } },
-        { "hangzhou", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
-        } },
-        { "jiandan", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "has_password", "tourist_limit", "allow_spectator",
-        } },
-        { "shanghai", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "hepai_limit", "has_password", "tourist_limit", "allow_spectator",
-        } },
         { "taiwan", new List<string> {
             "room_type", "game_round", "round_timer", "step_timer", "random_seed",
             "tips", "open_cuohe", "cuohe_type", "has_password", "tourist_limit", "allow_spectator",
-        } },
-        { "changchun", new List<string> {
-            "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-            "tips", "tactical_call", "has_password", "tourist_limit", "allow_spectator",
         } },
         { "free", new List<string> {
             "room_type", "random_seed", "has_password", "tourist_limit",
             "wall_wan", "wall_tong", "wall_suo", "wall_winds", "wall_dragons", "wall_flowers",
         } },
-    };
-
-    private static readonly List<string> DefaultDisplayFields = new List<string> {
-        "room_type", "game_round", "round_timer", "step_timer", "random_seed",
-        "tips", "has_password", "tourist_limit", "allow_spectator",
     };
 
     public static RoomConfigContainer Instance { get; private set; }
@@ -100,7 +88,7 @@ public class RoomConfigContainer : MonoBehaviour {
         ClearRoomConfig(container);
         foreach (var field in BuildDisplayFields(roomInfo)) {
             ConfigItem item = Instantiate(configItemPrefab, container);
-            item.SetConfig(field.Key, field.Value);
+            item.SetConfig(field.Key, field.Value, roomInfo.room_rule);
         }
     }
 
@@ -108,8 +96,10 @@ public class RoomConfigContainer : MonoBehaviour {
     public static List<KeyValuePair<string, string>> BuildDisplayFields(RoomInfo roomInfo) {
         var result = new List<KeyValuePair<string, string>>();
         if (roomInfo == null) return result;
+        if (SichuanLobby.IsDuplicate(roomInfo.sub_rule))
+            result.Add(new KeyValuePair<string, string>("复式模式", roomInfo.duplicate_sync_mode == false ? "非同步模式" : "同步模式"));
         if (roomInfo.is_duplicate) {
-            result.Add(new KeyValuePair<string, string>("复式", DuplicateWallDisplay.TypeName(roomInfo.duplicate_wall_type)));
+            result.Add(new KeyValuePair<string, string>(SichuanLobby.IsDuplicate(roomInfo.sub_rule) ? "牌山来源" : "复式", DuplicateWallDisplay.TypeName(roomInfo.duplicate_wall_type)));
         }
         var fields = RuleDisplayFields.TryGetValue(roomInfo.room_rule ?? "", out var ruleFields)
             ? ruleFields : DefaultDisplayFields;
@@ -120,8 +110,12 @@ public class RoomConfigContainer : MonoBehaviour {
             if (field == "tips") {
                 result.Add(new KeyValuePair<string, string>("枚数提示", FormatTips(roomInfo.count_tips)));
                 result.Add(new KeyValuePair<string, string>("指针提示", FormatTips(roomInfo.pointer_tips)));
-                if (roomInfo.room_rule != "free")
-                    result.Add(new KeyValuePair<string, string>("手摸切提示", roomInfo.show_moqie_hint ? "开" : "关"));
+                if (roomInfo.room_rule == "riichi" || roomInfo.sub_rule == "duocai/riichi")
+                    result.Add(new KeyValuePair<string, string>("宝牌提示", FormatTips(roomInfo.dora_tips)));
+                if (SichuanLobby.IsDoubles(roomInfo.sub_rule))
+                    result.Add(new KeyValuePair<string, string>("手摸切提示", FormatTips(roomInfo.show_moqie_hint)));
+                if (roomInfo.sub_rule == SichuanLobby.DoublesDuplicateSubRule)
+                    result.Add(new KeyValuePair<string, string>("不区分手摸切", FormatTips(roomInfo.hide_moqie)));
                 if (RoomPanel.SupportsClaimProtection(roomInfo.room_rule))
                     result.Add(new KeyValuePair<string, string>("鸣牌保护", roomInfo.claim_protection ? "开" : "关"));
                 AddDetailedConfig(roomInfo, result);
@@ -135,6 +129,40 @@ public class RoomConfigContainer : MonoBehaviour {
     }
 
     private static void AddDetailedConfig(RoomInfo roomInfo, List<KeyValuePair<string, string>> result) {
+        if(roomInfo.room_rule==FuzhouGameState.RuleId) {
+            object baseScore=10;
+            if(roomInfo.detailed_config!=null && roomInfo.detailed_config.TryGetValue("base_score",out object configured)) baseScore=configured;
+            result.Add(new KeyValuePair<string,string>("底分",$"{baseScore}分"));
+            result.Add(new KeyValuePair<string,string>("花牌","全部字牌及八花"));
+            result.Add(new KeyValuePair<string,string>("末四张","只摸不打，不补花"));
+            return;
+        }
+
+        if (roomInfo.room_rule == "shanghai" && (string.IsNullOrEmpty(roomInfo.sub_rule) || roomInfo.sub_rule == "shanghai/qiaoma")) {
+            result.Add(new KeyValuePair<string, string>("清三混二碰二",
+                ShanghaiHandCalculator.UsesQing3Hun2Peng2(roomInfo.detailed_config) ? "开" : "关"));
+            result.Add(new KeyValuePair<string, string>("开启天敲",
+                ShanghaiHandCalculator.UsesTianQiao(roomInfo.detailed_config) ? "开（2番）" : "关"));
+            if (roomInfo.hepai_limit == 1)
+                result.Add(new KeyValuePair<string, string>("禁止垃圾和/大吊",
+                    ShanghaiHandCalculator.ForbidsLajiheDadiao(roomInfo.detailed_config) ? "开" : "关"));
+            return;
+        }
+        if (roomInfo.room_rule == "shanghai" && roomInfo.sub_rule == LajiheHandCalculator.SubRule) {
+            result.Add(new KeyValuePair<string, string>("自摸再加一底",
+                LajiheHandCalculator.UsesSelfDrawExtraBase(roomInfo.detailed_config) ? "开" : "关"));
+            return;
+        }
+        if (roomInfo.room_rule == JiujiangGameState.RuleId) {
+            result.Add(new KeyValuePair<string,string>("起和条件","1分（含花分）"));
+            result.Add(new KeyValuePair<string,string>("补发财","自愿补牌；弃出不计分"));
+            return;
+        }
+        if (roomInfo.sub_rule == GuangdongMilRules.Doubles) {
+            result.Add(new KeyValuePair<string,string>("规则底本", "MIL 广东推广 2V2 双打"));
+            result.Add(new KeyValuePair<string,string>("鸡和", "仅限门清，每队每副一次"));
+            return;
+        }
         if (roomInfo.sub_rule == GuangdongMilRules.SubRule) {
             bool minimum = roomInfo.detailed_config == null || !roomInfo.detailed_config.TryGetValue("require_minimum_score", out object raw) || raw?.ToString().ToLowerInvariant() != "false";
             result.Add(new KeyValuePair<string,string>("规则底本", "MIL 2023 花鬼"));
@@ -147,8 +175,14 @@ public class RoomConfigContainer : MonoBehaviour {
         }
         if (!DetailedConfigRegistry.TryGet(roomInfo.room_rule, out DetailedConfigDefinition definition)) return;
         IDictionary<string, object> values = roomInfo.detailed_config;
+        if (WashizuDoubles.IsEnabled(roomInfo.sub_rule)) {
+            result.Add(new KeyValuePair<string, string>("双打胜负", "主将点数高者胜，同分和局"));
+            result.Add(new KeyValuePair<string, string>("终场供托", "退还原出资者"));
+        }
         if (roomInfo.room_rule == "hongkong") definition = HongKong_Create_RoomConfig.Definition(roomInfo.sub_rule,values);
         foreach (DetailedConfigOption option in definition.Options) {
+            if (option.Key == WashizuDoubles.VisibleTeammateHandKey && !WashizuDoubles.IsEnabled(roomInfo.sub_rule)) continue;
+            if (WashizuDoubles.IsEnabled(roomInfo.sub_rule) && option.Key == "end_deposits") continue;
             if (roomInfo.room_rule == "hongkong" && !HongKong_Create_RoomConfig.OptionVisible(option.Key,roomInfo.sub_rule,values)) continue;
             object raw = option.DefaultValue;
             if (values != null && values.TryGetValue(option.Key, out object stored)) raw = stored;
@@ -225,11 +259,21 @@ public class RoomConfigContainer : MonoBehaviour {
             case "room_type":
                 displayName = "规则";
                 displayValue = roomInfo.sub_rule == GuangdongMilRules.SubRule ? "广东花鬼" : RuleNameDictionary.GetWholeName(roomInfo.sub_rule);
+                if (WashizuDoubles.IsEnabled(roomInfo.sub_rule)) displayValue = "鹫巢麻将\n（双打）";
+                if (SichuanLobby.IsDuplicate(roomInfo.sub_rule)) displayValue = SichuanLobby.IsXueliu(roomInfo.sub_rule) ? "血流双打复式" : "血战双打复式";
                 return true;
             case "game_round":
                 displayName = "圈数";
                 displayValue = roomInfo.is_duplicate
-                    ? $"复式 {Mathf.Max(1, roomInfo.duplicate_round_count)} 局" : RoundTextDictionary.GetMaxRoundText(roomInfo.room_rule, roomInfo.game_round);
+                    ? $"复式 {Mathf.Max(1, roomInfo.duplicate_round_count)} 局"
+                    : roomInfo.sub_rule == SanhuaGameState.SubRule
+                        ? $"{roomInfo.game_round}副"
+                        : roomInfo.room_rule == ChangshaGameState.RuleId
+                            ? ChangshaFanText.MaxRoundText(roomInfo)
+                            : RoundTextDictionary.GetMaxRoundText(roomInfo.room_rule, roomInfo.game_round);
+                if (roomInfo.room_rule == ChangshaGameState.RuleId) displayName = "局数";
+                if (roomInfo.room_rule == "qingque" && roomInfo.unlimited_rounds) displayValue = "无固定时限";
+                if (SichuanLobby.IsDuplicate(roomInfo.sub_rule)) { displayName = "副数"; displayValue = $"{Mathf.Max(1, roomInfo.duplicate_round_count)} 副"; }
                 return true;
             case "round_timer":
                 displayName = "局时";
@@ -240,6 +284,7 @@ public class RoomConfigContainer : MonoBehaviour {
                 displayValue = FormatStepTimer(roomInfo.step_timer);
                 return true;
             case "random_seed":
+                if (SichuanLobby.IsDuplicate(roomInfo.sub_rule)) return false;
                 displayName = "场景复现";
                 displayValue = FormatRandomSeed(roomInfo);
                 return true;
@@ -255,6 +300,16 @@ public class RoomConfigContainer : MonoBehaviour {
                 displayName = "战术鸣牌";
                 displayValue = roomInfo.tactical_call ? "开" : "关";
                 return true;
+            case "real_time":
+                if (!SichuanLobby.IsDuplicate(roomInfo.sub_rule)) return false;
+                displayName = "真实时间";
+                displayValue = roomInfo.real_time ? "开" : "关";
+                return true;
+            case "tactical_grace_seconds":
+                if (!SichuanLobby.IsDuplicate(roomInfo.sub_rule) || (!roomInfo.real_time && !roomInfo.tactical_call)) return false;
+                displayName = "第二等待时间";
+                displayValue = roomInfo.tactical_grace_seconds + "秒";
+                return true;
             case "cuohe_type":
                 displayName = "错和形式";
                 displayValue = roomInfo.cuohe_type == 1 ? "-40/0" : roomInfo.sub_rule == GuobiaoGameState.SanmaSubRule ? "-20/+10" : "-30/+10";
@@ -264,10 +319,28 @@ public class RoomConfigContainer : MonoBehaviour {
                 displayValue = roomInfo.sub_rule != "guobiao/lanshi" && (roomInfo.use_flowers ?? true) ? "有花" : "无花";
                 if (roomInfo.is_duplicate) displayValue += "\n跟随复式设置";
                 return true;
+            case "no_joker_bonus":
+                displayName = "无癞子奖励";
+                displayValue = HuahunRules.BonusLabels[HuahunRules.BonusIndex(roomInfo.no_joker_bonus)];
+                return roomInfo.sub_rule == GuobiaoGameState.HuahunSubRule;
+            case "black_flower_progressive":
+                displayName = "黑花递增计分";
+                displayValue = roomInfo.black_flower_progressive ? "开" : "关";
+                return roomInfo.sub_rule == GuobiaoGameState.HuahunSubRule;
+            case "joker_multi_wait":
+                displayName = "癞子多面听";
+                displayValue = roomInfo.joker_multi_wait ? "开" : "关";
+                return GuobiaoGameState.IsJokerSubRule(roomInfo.sub_rule);
             case "tian_di_ren_he":
                 displayName = "天地人和";
                 displayValue = roomInfo.tian_di_ren_he ? "开（各8番）" : "关";
-                return roomInfo.sub_rule == "guobiao/standard" || roomInfo.sub_rule == GuobiaoGameState.SanmaSubRule || roomInfo.sub_rule == GuobiaoGameState.BloodBattleSubRule;
+                return roomInfo.sub_rule == "guobiao/standard" || roomInfo.sub_rule == GuobiaoGameState.SanmaSubRule || roomInfo.sub_rule == GuobiaoGameState.BloodBattleSubRule || GuobiaoGameState.IsTransparentSubRule(roomInfo.sub_rule);
+            case "jinluo_mode":
+                displayName = "金锣赛"; displayValue = roomInfo.jinluo_mode ? "开" : "关";
+                return roomInfo.sub_rule == "guobiao/standard";
+            case "jinluo_weather":
+                displayName = "七对天气"; displayValue = JinluoRules.WeatherLabel(roomInfo.jinluo_weather);
+                return roomInfo.sub_rule == "guobiao/standard" && roomInfo.jinluo_mode;
             case "blood_battle":
                 displayName = "血战到底";
                 displayValue = (roomInfo.blood_battle ?? true) ? "开" : "关";
@@ -314,13 +387,13 @@ public class RoomConfigContainer : MonoBehaviour {
                 return true;
             case "hepai_limit":
                 if (roomInfo.room_rule == "shanghai") {
-                    if (roomInfo.sub_rule == "shanghai/qinghunpeng") return false;
+                    if (roomInfo.sub_rule == "shanghai/qinghunpeng" || roomInfo.sub_rule == "shanghai/lajihe") return false;
                     displayName = "一番和";
                     displayValue = roomInfo.hepai_limit == 1 ? "开" : "关";
                     return true;
                 }
                 displayName = "起和番数";
-                displayValue = roomInfo.hepai_limit.ToString();
+                displayValue = roomInfo.hepai_limit.ToString() + (roomInfo.room_rule == "riichi" ? "（不含宝牌）" : "");
                 return true;
             case "allow_spectator":
                 displayName = "允许观战";
@@ -350,7 +423,7 @@ public class RoomConfigContainer : MonoBehaviour {
             case "open_tobi":
                 if (!roomInfo.open_tobi.HasValue) return false;
                 displayName = "击飞";
-                displayValue = roomInfo.open_tobi.Value ? "开" : "关";
+                displayValue = WashizuDoubles.IsEnabled(roomInfo.sub_rule) ? "仅主将负分结束" : roomInfo.open_tobi.Value ? "开" : "关";
                 return true;
             case "hepai_way":
                 if (string.IsNullOrEmpty(roomInfo.hepai_way)) return false;

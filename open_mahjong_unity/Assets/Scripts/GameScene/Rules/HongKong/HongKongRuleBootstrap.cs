@@ -9,19 +9,23 @@ internal static class HongKongRuleBootstrap {
         defaults[CreateRoomKeys.SubRule] = 0;
         defaults.Remove(CreateRoomKeys.Cuohe);
         defaults.Remove(CreateRoomKeys.CuoheType);
+        HongKongRecordSettlementCodec.RegisterRecordCodecs();
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateHongKongReplayModule(),
+            CreateSettlementCodec = () => new HongKongRecordSettlementCodec(),
+            BuildRoom = HongKongRoomBuilder.Build,
             RuleId=HongKongGameState.RuleId, DefaultSubRule=HongKongGameState.Qingzhang,
             DisplayName="香港麻将", LobbyName="香港麻将", LobbyOrder=6,
             LobbySubRules = new[] {
                 new RuleLobbySubRule(HongKongGameState.Qingzhang,"清章十三","香港麻雀协会《香港麻雀总例》：三番起糊、十番封顶、每局轮庄，默认无花，可选择有花。"),
-                new RuleLobbySubRule(HongKongGameState.New13Gametower,"新章十三（Wiki）","Mahjong Wiki 的 IGS 分栏。"),
-                new RuleLobbySubRule(HongKongGameState.New13Lianhuise,"新章十三（恋绘色）","恋绘色《香港新章规则书》。"),
+                new RuleLobbySubRule(HongKongGameState.New13Gametower,"新章十三（Wiki）","香港新章十三（Wiki）收录自 Mahjong Wiki 广东十三张计分页的 IGS 分栏版本，采用港式新章十三张计分体系，在传统香港清章番种之外扩展了更多复合番种与分档计分。"),
+                new RuleLobbySubRule(HongKongGameState.New13Lianhuise,"新章十三（恋绘色）","香港新章十三（恋绘色）是由恋绘色整理提交的《香港新章规则书》版本，以十三张港式新章为框架，列明了番种定义、起和与结算细则。"),
                 new RuleLobbySubRule(HongKongGameState.QingzhangRemix,"新章十三（恋绘色魔改）",HongKong_Create_RoomConfig.RemixDescription),
                 new RuleLobbySubRule(HongKongGameState.New16,"新章十六","香港麻雀协会《港式十六张新章麻雀总例》2025-07-28详述版：144张，五组面子一对，叮牌、连庄、拉踢。"),
             },
             CreateRoomDefaults=defaults, LobbyHasDetailedConfig=true,
             GameStateFactory=()=>new HongKongGameState(), OutboundChannel="hongkong",
-            Tingpai=HongKongShape.Waiting, DescribeWaitingTile=HongKongGameState.Describe,
+            Tingpai=HongKongGameState.Waiting, DescribeWaitingTile=HongKongGameState.Describe,
             FanNameText=HongKongFanText.Name, FanValueText=HongKongFanText.Value,
             SettlementTotal=HongKongFanText.Total, ScoreboardFanText=q=>$"{q.HuScore}{HongKongFanText.Unit(q.Rule)}",
             RoundName=RoundTextDictionary.WindNumberRoundName, DefaultHepaiLimit=0,
@@ -32,7 +36,7 @@ internal static class HongKongRuleBootstrap {
                 : info.sub_rule==HongKongGameState.New16
                     ? info.hongkong_info?.dealer_streak>0 ? $"连庄:{info.hongkong_info.dealer_streak}" : "拉踢制"
                     : HongKong_Create_RoomConfig.IsLianhuise(info.sub_rule,info.detailed_config) ? "恋绘色" : "线性计分",
-            SupportsRobbedAddedKongSource=true, ReplacementFromTailEnd=true,
+            SupportsRobbedAddedKongSource=true,
             PublicReadyStateReplay=true, RulebookKey="hongkong", RulebookPath=HongKong_Create_RoomConfig.RulebookPath,
             RecordFlowerWin=HongKongFanText.IsFlowerTick,
             SettlementHasNoWinTile=HongKongFanText.IsFlowerWin,
@@ -54,7 +58,7 @@ internal static class HongKongRuleBootstrap {
                 DisplayPriority=word=="riichi_cancel" ? (int?)60 : null,
                 // Shared action words must leave other rule families' captions intact.
                 Label=w=>GameSession.Current.RoomRule!=HongKongGameState.RuleId ? null
-                    : w=="ding_initial" ? "天叮" : w=="pull_cut" ? "斩拉" : w=="riichi_cancel" ? "取消声明"
+                    : w=="ding_initial" ? "天叮" : w=="pull_cut" ? "斩拉" : w=="riichi_cancel" ? StandardActionCaptions.Caption("riichi_cut_cancel")
                     : GameSession.Current.SubRule==HongKongGameState.New16 ? "叮牌" : "报听" });
         }
     }

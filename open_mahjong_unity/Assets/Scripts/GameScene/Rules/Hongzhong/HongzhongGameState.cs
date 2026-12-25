@@ -25,14 +25,6 @@ public sealed class HongzhongGameState : TurnBasedGameState {
         CancelPendingSettlement();
         RoundEndPresentation.Instance?.StopActiveSequence();
         Info = info.hongzhong_info; revealedHands = null; Hints.Reset(); Hints.Accept(info.hongzhong_hints);
-        // game_start builds every tile as a held tile, including reconnects.
-        // Restore the authoritative physical draw identity. Hand size alone
-        // cannot distinguish a draw from the mandatory discard after a pong.
-        if (Info?.self_has_draw_slot == true && Mirror.SelfHandTiles.Count > 0) {
-            var tiles = Mirror.SelfHandTiles.ToArray();
-            GameCanvas.Instance.ChangeHandCards("SyncHandCards", 0, tiles.Take(tiles.Length - 1).ToArray(), null);
-            GameCanvas.Instance.ChangeHandCards("GetCardNoAnimation", tiles[tiles.Length - 1], null, null);
-        }
         // Spectator initialization queries tips before this hook loads private hints.
         // Rebuild the stable marker only after the matching authoritative cache is ready.
         if (Manager?.tips == true && Mirror?.Self != null && TipsBlock.Instance != null && TipsContainer.Instance != null)
@@ -72,7 +64,7 @@ public sealed class HongzhongGameState : TurnBasedGameState {
             hands[hand.Key] = hand.Value == null ? null : (int[])hand.Value.Clone();
         settlementHost = Game3DManager.Instance;
         if (settlementHost != null)
-            settlementCoroutine = settlementHost.StartCoroutine(PresentSettlementWhenIdle(env, hands, settlementHost, settlementGeneration));
+            settlementCoroutine = settlementHost.StartCoroutine(SettlementSync.PreserveContext(PresentSettlementWhenIdle(env, hands, settlementHost, settlementGeneration)));
     }
     private bool IsCurrentSettlement(int generation) => Active == this && generation == settlementGeneration;
     private IEnumerator PresentSettlementWhenIdle(SettlementEnvelope env, Dictionary<int,int[]> hands, Game3DManager table, int generation) {
@@ -112,6 +104,7 @@ public sealed class HongzhongGameState : TurnBasedGameState {
         settlementCoroutine = null; settlementHost = null;
     }
     protected override void AppendScoreboard(SettlementEnvelope env) {
+        if (SettlementSync.IsRestoring) return;
         var payment = env.ScoreChanges;
         if (Info?.round_score_changes != null && Info.start_scores != null) {
             // 杠分已即时加到镜像。计分板要记整副净变化，先恢复局初再走公共历史逻辑。

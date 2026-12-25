@@ -3,6 +3,7 @@ const cors = require('cors'); // 引入cors 解决跨域问题 允许前端（�
 const http = require('http'); // 引入http 创建服务器
 const socketIo = require('socket.io'); // 引入socket.io 实现WebSocket通信
 require('dotenv').config(); // 引入dotenv 加载环境变量
+require('dotenv').config({ path: require('path').resolve(__dirname, '../.env.anti-cheat.local') });
 
 // 加载配置（从环境变量读取，支持 .env 文件）
 const config = require('./config/config');
@@ -25,6 +26,7 @@ const io = socketIo(server, { // 创建socket.io实例 将http服务器作为参
 app.use(cors(config.cors)); // 使用cors配置允许跨域
 // 分享源牌谱有独立的请求大小限制，须先于默认 JSON 解析器挂载。
 app.use('/api/record-convert-shares', require('./routes/recordConvertShares'));
+app.use('/api/admin/platform-content', express.json({ limit: '256kb' }));
 app.use(express.json()); // 使用express.json解析JSON请求体
 app.use(express.urlencoded({ extended: true })); // 使用express.urlencoded解析URL编码的请求体
 
@@ -38,7 +40,7 @@ app.use((req, res, next) => {
 });
 
 // 数据库连接
-require('./config/database');
+const pool = require('./config/database');
 
 // 路由
 const mahjongRoutes = require('./routes/mahjong'); // mahjongRoutes: 处理麻将游戏相关的 API（如创建房间、开始游戏等）
@@ -51,14 +53,14 @@ const { createWindowLimiter, getClientIp } = require('./middleware/rateLimit');
 const { ensureAuditTable } = require('./utils/audit');
 const { ensureEventsTables } = require('./utils/eventsTables');
 const { ensureUserEmailTables } = require('./utils/userEmailTables');
-const { ensureUserLadderPassColumns } = require('./utils/userLadderPass');
+const { ensureUserLadderPassColumns, ensureSponsorAmountColumn, ensureAdminNoteColumn } = require('./utils/userLadderPass');
 const { ensureUserRenameCountColumn } = require('./utils/userRenameCount');
 const { ensureLibraryTables } = require('./utils/libraryTables');
 const { ensureGuessFanTables } = require('./utils/guessFanTables');
 const { ensureRecordDownloadQuotaTable } = require('./utils/recordDownloadQuota');
 const { ensureTileContentTables } = require('./utils/tileContentTables');
 const { ensureDuplicateTables } = require('./utils/duplicateTables');
-const { ensureTitleTables } = require('./utils/titleTables');
+const { ensureTitleTables, grantSponsorTitlesForAllUsers } = require('./utils/titleTables');
 const libraryRoutes = require('./routes/library');
 const { registerGuessFanHandlers } = require('./guessfan/rooms');
 const { ensureSeedFiles, assetsDir } = require('./services/activityStore');
@@ -79,6 +81,12 @@ const playerMyEventsRoutes = require('./routes/player/myEvents');
 const player2dRecordsRoutes = require('./routes/player/records2d');
 const playerTileContentRoutes = require('./routes/player/tileContent');
 app.use('/api/player/auth', playerAuthRoutes);
+const minecraftBindings = require('./routes/minecraftBindings').createBindings();
+app.use('/api/player/minecraft-bindings', minecraftBindings.player);
+app.use('/api/admin/minecraft-bindings', minecraftBindings.admin);
+app.use('/api/minecraft', minecraftBindings.gate);
+app.use('/api/player', require('./routes/player/account'));
+app.use('/api/player/redeem', require('./routes/player/redeem'));
 app.use('/api/player/event-applications', playerEventApplicationsRoutes);
 app.use('/api/player/tile-content', playerTileContentRoutes);
 app.use('/api/player', playerMyEventsRoutes);
@@ -90,12 +98,17 @@ const platformStatsLimiter = createWindowLimiter({
   max: 30,
   keyFn: (req) => `${getClientIp(req)}:platform-stats`,
 });
+app.get('/api/venue-icons/:name', require('./services/venueIcons').serve);
+app.use('/api/platform/content', require('./routes/platformContent'));
 app.use('/api/platform', platformStatsLimiter, platformRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/event-admin', eventAdminRoutes);
 app.use('/api/bot', botapiRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/duplicate-walls', require('./routes/duplicateWalls'));
+app.use('/api/client-updates/android', require('./routes/androidContent'));
+app.use('/api/client-updates/android', require('./routes/androidUpdate'));
+app.use('/api/client-updates/ios', require('./routes/iosUpdate'));
 app.use('/activity-assets', (req, res, next) => {
   if (String(req.path || '').includes('_catalog')) {
     return res.status(404).end();
@@ -191,10 +204,25 @@ async function startServer() {
     console.error('用户特许入场字段初始化失败:', err);
   }
   try {
-    await ensureUserRenameCountColumn();
-    console.log('用户改名次数字段已就绪');
+    await ensureSponsorAmountColumn();
+    console.log('用户赞助金额字段已就绪');
+    await grantSponsorTitlesForAllUsers();
+    console.log('赞助金额头衔已同步');
   } catch (err) {
-    console.error('用户改名次数字段初始化失败:', err);
+    console.error('用户赞助金额字段初始化失败:', err);
+  }
+  try {
+    await ensureAdminNoteColumn();
+    await pool.query("ALTER TABLE IF EXISTS ip_bans ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''");
+    console.log('用户与 IP 封禁备注字段已就绪');
+  } catch (err) {
+    console.error('管理员备注字段初始化失败:', err);
+  }
+  try {
+    await ensureUserRenameCountColumn();
+    console.log('历史改名余额迁移字段已就绪');
+  } catch (err) {
+    console.error('历史改名余额迁移字段初始化失败:', err);
   }
   try {
     await ensureLibraryTables();
@@ -204,6 +232,8 @@ async function startServer() {
   }
   // Never serve the new Elo formula against unconverted legacy ratings.
   await ensureGuessFanTables();
+  const { registerMenchinChallenges } = await import('./menchin/index.mjs');
+  await registerMenchinChallenges(io, pool, config.playerAuth);
   console.log('猜番对抗排行表及 Elo 版本已就绪');
   try {
     await ensureRecordDownloadQuotaTable();
@@ -237,6 +267,7 @@ async function startServer() {
       console.error('趣味数据周榜初始化失败:', err);
     });
   startWeeklyScoreboardScheduler();
+  require('./services/serviceMonitor').monitor.start();
   server.listen(config.app.port, () => {
     console.log(`服务器运行在端口 ${config.app.port}`);
     config.printDebugConfig();

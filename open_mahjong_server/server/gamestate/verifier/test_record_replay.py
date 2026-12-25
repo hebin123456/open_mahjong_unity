@@ -7,15 +7,17 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _SERVER_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if _SERVER_ROOT not in sys.path:
     sys.path.insert(0, _SERVER_ROOT)
 
 from server.gamestate.public.game_record_manager import jsonable_game_record
+from server.gamestate.public.tail_wall import PREVIOUSLY_LAST_TILE
 from server.gamestate.verifier.record_sim import (
     RecordSim,
     load_jsonc,
-    needs_ron_tile,
     parse_kan_mo_gang_flag,
     resolve_record_flags,
     stringify_tick,
@@ -35,6 +37,32 @@ _STATE_FILES = {
     "hongque": "game_hongque/record.py",
     "zhongyong": "game_zhongyong/ZhongyongGameState.py",
 }
+
+
+@pytest.mark.parametrize("sub_rule", PREVIOUSLY_LAST_TILE)
+def test_regional_replay_uses_each_tail_stack_before_the_next(sub_rule):
+    rule = sub_rule.split("/")[0]
+    tiles = [11, 12, 13, 14, 15]
+    ticks = [["gd", 14], ["d", 11], ["gd", 15], ["gd", 12], ["gd", 13]]
+    if rule in {"taiwan", "shanghai", "singapore", "malaysia", "nanjing", "filipino", "vietnamese", "yixing"}:
+        ticks[2] = ["bd", 15, 0]
+    sim = RecordSim({"game_title": {"rule": rule, "sub_rule": sub_rule, "player_count": 3 if rule == "malaysia" else 4},
+                     "game_round": {"round_index_1": {"tiles_list": tiles, "action_ticks": ticks}}})
+    for node, remaining in [(3, [12, 13]), (1, [11, 12, 13, 15]), (5, []),
+                            (2, [12, 13, 15]), (0, tiles), (4, [13]), (5, [])]:
+        sim.goto_action("round_index_1", node)
+        assert sim.current_tiles_list == remaining
+
+
+def test_duplicate_kong_and_flower_share_each_original_seats_tail():
+    walls = [[11, 12, 13], [21, 22, 23], [31], [41]]
+    ticks = [["gd", 22], ["bd", 12, 1], ["gd", 13], ["bd", 23, 0], ["gd", 21]]
+    sim = RecordSim({"game_title": {"rule": "guobiao", "duplicate_rules_version": 2},
+                     "game_round": {"round_index_1": {"seats": [1, 0, 2, 3], "duplicate_walls": walls,
+                         "tiles_list": sum(walls, []), "action_ticks": ticks}}})
+    for node, expected in [(5, [11, 31, 41]), (2, [11, 13, 21, 23, 31, 41]), (0, sum(walls, []))]:
+        sim.goto_action("round_index_1", node)
+        assert sim.current_tiles_list == expected
 
 
 def _replay(record: dict) -> list[dict]:
@@ -91,6 +119,18 @@ def _round(rule: str, sub_rule: str, p0, p1, p2, p3, tiles_list, ticks, **extra_
     }
 
 
+def test_qingque_ron_seek_keeps_the_source_discard_and_original_hand():
+    hand = [11, 12, 13, 22, 23, 24, 31, 32, 33, 41, 41, 26, 28]
+    ticks = [["d", 27], ["c", 27, "T"], ["hu_first", 1, 3, [], [-27, 27, 0, 0], 27]]
+    sim = RecordSim(_round("qingque", "qingque/standard", [], hand, [], [], [27], ticks))
+    for node in (3, 2, 3):
+        sim.goto_action("round_index_1", node)
+        assert sim.players[0].discard_tiles == [27]
+        assert sim.players[1].tile_list == hand
+        assert not sim.players[1].has_ron_winning_tile
+        assert sim.players[1].is_hu == (node == 3)
+
+
 def test_remember_local_present_in_every_rule_gamestate():
     root = Path(__file__).resolve().parents[1]
     missing = []
@@ -109,10 +149,6 @@ def test_unity_script_translations_match_decoder_and_hand_rules():
         raise AssertionError("旧两段暗杠应抛错")
     except ValueError:
         pass
-    assert needs_ron_tile([11] * 13, "guobiao")
-    assert not needs_ron_tile([11] * 14, "guobiao")
-    assert needs_ron_tile([1001] * 11, "hongque")
-    assert not needs_ron_tile([1001] * 12, "hongque")
     assert build_angang_mask_from_removed([11, 11, 11, 11], "changsha")[0] == 0
     assert build_angang_mask_from_removed([11, 11, 11, 11], "riichi")[0] == 2
     assert build_angang_mask_from_removed([11, 11, 11, 11], "sichuan")[2] == 0
@@ -123,9 +159,81 @@ def test_unity_script_translations_match_decoder_and_hand_rules():
     assert sichuan.infers_dingque_from_discards
     assert sichuan.peek_ankan
     hongque = resolve_record_flags({"rule": "hongque", "sub_rule": "hongque/v1.6"})
-    assert hongque.jiagang_extends_last_meld
+    assert hongque.record_kong_has_meld_index
     classical = resolve_record_flags(rule="classical")
     assert classical.record_hu_tile_tick_index == 7
+
+
+@pytest.mark.parametrize("rule,hand,win_tile", [
+    ("guobiao", [], 11),
+    ("guobiao", [11] * 13, 11),
+    ("hongque", [1001] * 11, 1001),
+    ("hongque", [1001] * 12, 1001),
+])
+def test_ron_tile_is_recorded_once_without_guessing_from_hand_length(rule, hand, win_tile):
+    tick = ["hu_first", "0", "8", "[]", "[0,0,0,0]", str(win_tile)]
+    record = _round(rule, rule, hand, [], [], [], [], [tick, tick])
+    frames = RecordSim(record).apply_all("round_index_1")
+    for frame in frames[1:]:
+        assert frame["players"]["0"]["tile_list"] == hand + [win_tile]
+        assert frame["players"]["0"]["has_ron_winning_tile"]
+    assert RecordSim(record).goto_action("round_index_1", 2) == frames[-1]
+
+
+def test_guangdong_doubles_replays_win_sources_tags_and_next_active_seat():
+    ticks = [
+        ["c", 22, "F"],
+        ["hu_first", 2, 1, ["GD|chicken|鸡和"], [0, 0, 0, 0], 22, 1, 0, 0],
+        ["hu_second", 1, 1, ["清一色"], [0, 0, 0, 0], 22, 1, 0, 1],
+        ["d", 24],
+    ]
+    record = _round("guangdong", "guangdong/mil2023-doubles", [22], [13], [14], [15], [24], ticks)
+    frames = RecordSim(record).apply_all("round_index_1")
+    first, second, draw = frames[2:]
+    assert first["players"]["0"]["discard_tiles"] == [22]
+    assert first["players"]["2"]["blood_win"] == {"tile": 22, "multi": True, "source": 0, "self_draw": False}
+    assert first["players"]["2"]["tag_list"] == ["gd_chicken"]
+    assert second["players"]["0"]["discard_tiles"] == []
+    assert second["players"]["1"]["tile_list"] == [13]
+    assert second["players"]["1"]["tag_list"] == ["gd_non_chicken"]
+    assert second["current_player_index"] == 3
+    assert draw["players"]["3"]["tile_list"] == [15, 24]
+    assert RecordSim(record).goto_action("round_index_1", len(ticks)) == draw
+
+
+def test_guangdong_robbed_kong_restores_pung_and_preserves_river():
+    record = _round("guangdong", "guangdong/mil2023-doubles", [], [14], [], [], [], [])
+    sim = RecordSim(record)
+    sim.load_round("round_index_1")
+    owner = sim.players[0]
+    owner.discard_tiles = [22]
+    owner.combination_tiles = ["g22"]
+    owner.combination_masks = [[0, 22, 3, 22, 1, 22, 0, 22]]
+    sim.last_jiagang_player_index = 0
+    sim.apply_tick(["hu_first", "1", "1", '["GD|rob_kong|抢杠"]', "[0,0,0,0]", "22"])
+    assert sim.players[1].blood_win["source"] == 0
+    assert owner.combination_tiles == ["k22"]
+    assert owner.combination_masks == [[0, 22, 1, 22, 0, 22]]
+    assert owner.discard_tiles == [22]
+
+
+@pytest.mark.parametrize("tile,river,flags", [
+    (22, [22, 23, 24], [False, True, True]),
+    (0, [22, 23, 22], [False, True, False]),
+    (29, [22, 23, 22], [False, True, False]),
+])
+def test_historical_ron_removes_last_matching_or_last_available_discard(tile, river, flags):
+    record = _round("guangdong", "guangdong/mil2023-doubles", [], [], [], [], [], [])
+    sim = RecordSim(record)
+    sim.load_round("round_index_1")
+    discarder = sim.players[0]
+    discarder.discard_tiles = [22, 23, 22, 24]
+    discarder.discard_is_moqie = [False, True, False, True]
+    discarder.discard_riichi_flags = [False, True, False, True]
+    sim.apply_tick(["hu_first", "1", "1", "[]", "[0,0,0,0]", str(tile), "0", "0"])
+    assert discarder.discard_tiles == river
+    assert discarder.discard_is_moqie == discarder.discard_riichi_flags == flags
+    assert not discarder.pending_riichi_horizontal
 
 
 def test_example_jsonc_replays_without_throwing():
@@ -274,14 +382,14 @@ def test_consistent_minigames_for_all_rules():
             "hongque",
             "hongque/v1.6",
             p0=[1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1011, 1012, 1021],
-            p1=[1021, 1021, 1021, 1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029],
+            p1=[1001, 1011, 1031, 1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029],
             p2=[1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1051, 1052],
             p3=[1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1071, 1072],
             tiles_list=[1081, 1082, 1083],
             ticks=[
                 ["c", 1021, "F"],
-                ["p", 1021, 1, 1021, 1021],
-                ["jg", 1021, "F"],
+                ["p", 1021, 1, 1001, 1011],
+                ["jg", 1031, "F", 0],
                 ["bd", 1082, 1],
                 ["c", 1082, "T"],
                 ["hu_first", 2, 8, ["清顺"], [0, 0, 8, 0], 1082],
@@ -333,7 +441,7 @@ def test_consistent_minigames_for_all_rules():
             changsha_last = last
 
     assert 1021 not in hongque_last["players"]["0"]["tile_list"]
-    assert [3, 1021] == hongque_last["players"]["1"]["combination_masks"][0][-2:]
+    assert hongque_last["players"]["1"]["combination_masks"][0] == [0, 1001, 0, 1011, 0, 1021, 0, 1031]
     assert 1082 in hongque_last["players"]["2"]["tile_list"]
     assert sichuan_last["players"]["0"]["score"] == 2
     assert sichuan_last["players"]["1"]["score"] == 0
@@ -346,12 +454,12 @@ def test_consistent_minigames_for_all_rules():
 def test_taiwan_bd_consumes_wall_from_back():
     record = _round(
         "taiwan",
-        "taiwan/16",
+        "taiwan/standard",
         p0=[11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 51],
         p1=[11] * 13,
         p2=[12] * 13,
         p3=[13] * 13,
-        tiles_list=[32, 33, 99],
+        tiles_list=[32, 31, 33],
         ticks=[["bh", 51, 0, "F"], ["bd", 31, 0]],
     )
     sim = RecordSim(record)
@@ -362,6 +470,23 @@ def test_taiwan_bd_consumes_wall_from_back():
 
 def test_hongque_live_record_replays_and_local_detail():
     asyncio.run(_hongque_live())
+
+
+def test_hongque_w_kong_extends_the_named_meld_with_every_tile():
+    ticks = [["cl", 1001, 0, 1002, 1003], ["p", 1024, 0, 1044, 1064],
+             ["jg", 1003, "T", 0, [1003, 1001, 1002]]]
+    record = _round("hongque", "hongque/w-v1.0", [1002, 1003, 1044, 1064, 1001, 1002, 1003],
+                    [], [], [], [], ticks)
+    sim = RecordSim(record)
+    frames = sim.apply_all("round_index_1")
+    player = frames[-1]["players"]["0"]
+    assert player["tile_list"] == []
+    assert player["combination_tiles"][0] == "s1001"
+    assert player["combination_masks"][0] == [0, 1001, 0, 1001, 0, 1002, 0, 1002, 0, 1003, 0, 1003]
+    assert player["combination_masks"][1] == frames[-2]["players"]["0"]["combination_masks"][1]
+    assert sim.goto_action("round_index_1", 3) == frames[-1]
+    with pytest.raises(ValueError, match="缺少杠牌目标组"):
+        sim.apply_tick(["jg", "1001", "F"])
 
 
 async def _hongque_live() -> None:
@@ -426,7 +551,10 @@ def test_hongque_bots_still_get_local_record_and_skip_store():
     asyncio.run(state._start_round())
     persist_and_remember(state)
     assert state._local_record_detail is not None
-    bots = [SimpleNamespace(user_id=uid, username=f"bot{uid}") for uid in (2, 3, 4, 5)]
+    bots = state.player_list
+    result = state._local_record_detail.record["tables"]["main"]["payload"]["match_result"]
+    assert len(result["players"]) == 4
+    assert all(p["rating_pt"] == 0 for p in result["players"])
     assert store_hongque_game_record(None, state.game_record, bots, "custom", "1/4") is None
 
 
@@ -449,7 +577,7 @@ def test_all_rule_stores_skip_bots():
     from server.database.changsha.store_changsha import store_changsha_game_record
     from server.database.taiwan.store_taiwan import store_taiwan_game_record
     from server.database.sichuan.store_sichuan import store_sichuan_game_record
-    from server.database.jiandan.store_jiandan import store_jiandan_game_record
+    from server.database.zhongyong.store_zhongyong import store_zhongyong_game_record
     from server.database.hongque.store_hongque import store_hongque_game_record
 
     for store in (
@@ -460,7 +588,7 @@ def test_all_rule_stores_skip_bots():
         store_changsha_game_record,
         store_taiwan_game_record,
         store_sichuan_game_record,
-        store_jiandan_game_record,
+        store_zhongyong_game_record,
         store_hongque_game_record,
     ):
         assert store(None, dummy, bots, "custom", "1/4") is None
@@ -481,3 +609,25 @@ def test_sichuan_score_changes_accumulate_gang_and_settle_hu():
     # liuju final 是绝对分，不能当 delta 累加
     acc = accumulate_score_changes_from_tick(acc, ["liuju", "final", [2, 0, 2, 2]], seats)
     assert acc == [5, -3, -1, -1]
+
+
+def test_changchun_indicator_and_draws_replay_the_same_original_slots_on_seek():
+    record = _round("changchun", "changchun/mil2024", [], [], [], [], [11,12,13,14,15], [
+        ["gd",14], ["d",11], ["gd",15], ["cc",{"kind":"bao_reveal","slot":1,"tile":12}],
+        ["gd",13], ["cc",{"kind":"bao_exhausted"}], ["gd",12]])
+    sim = RecordSim(record)
+    for node, wall in [(1,[11,12,13,15]), (3,[12,13]), (5,[]), (6,[12]), (7,[]), (1,[11,12,13,15])]:
+        sim.goto_action("round_index_1", node)
+        assert sim.current_tiles_list == wall
+
+
+def test_fuzhou_gold_and_flower_draws_use_opposite_ends_on_seek():
+    info = {"rule_version":"fuzhou-user-20261015-v2", "reserved_tiles":18}
+    wall = [41, 39] + [11] * 18 + [21,22]
+    record = _round("fuzhou", "fuzhou/standard", [], [], [], [], wall, [
+        ["fuzhou","kaijin_flower",0,41,info], ["fuzhou","kaijin",0,39,info], ["bd",21], ["gd",22]])
+    sim = RecordSim(record)
+    for node, expected in [(2, wall[2:]), (3, wall[2:-2] + [22]), (4, wall[2:-2]), (0, wall)]:
+        frame = sim.goto_action("round_index_1", node)
+        assert sim.current_tiles_list == expected
+        assert frame["remain_tiles"] == len(expected) - 18

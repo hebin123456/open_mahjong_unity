@@ -31,7 +31,7 @@ public sealed class RecordPlayerWaits : MonoBehaviour {
     private void OnDisable() => TileFaceResolver.OnPackChanged -= RefreshLayout;
     public void Hide() => gameObject.SetActive(false);
 
-    public void Show(IReadOnlyList<Entry> entries) {
+    public void Show(IReadOnlyList<Entry> entries, bool isPeida = false) {
         if (entries == null || entries.Count == 0) { Hide(); return; }
         gameObject.SetActive(true);
         for (int i = 0; i < entries.Count; i++) {
@@ -52,9 +52,10 @@ public sealed class RecordPlayerWaits : MonoBehaviour {
             cell.Count.text = entry.Remaining.ToString();
             cell.Count.color = Color.white;
             string kind = entry.Hint?.Kind;
-            cell.CountBackground.color = entry.Remaining <= 0 ? hintStyle.exhaustedColor
+            cell.CountBackground.color = isPeida ? hintStyle.wuyiColor
+                : entry.Remaining <= 0 ? hintStyle.exhaustedColor
                 : kind == WaitTileHint.KindRon ? hintStyle.dianheColor
-                : kind == WaitTileHint.KindTsumoOnly ? hintStyle.zimoColor : hintStyle.wuyiColor;
+                : kind == WaitTileHint.KindTsumoOnly || kind == WaitTileHint.KindRonOnly ? hintStyle.zimoColor : hintStyle.wuyiColor;
         }
         for (int i = entries.Count; i < cells.Count; i++) cells[i].Root.gameObject.SetActive(false);
         RefreshLayout();

@@ -4,9 +4,9 @@ using System.Collections.Generic;
 /// 标准麻将自定义牌面包允许的牌面 ID，以及设置页全量预览列表。
 /// 牌号与 Python 服务端一致：11–19 万，21–29 饼，31–39 条，41–47 字，51–58 花；
 /// 赤宝 105 / 205 / 305 = 赤 5 万 / 赤 5 饼 / 赤 5 条。
-/// 预装资源目录用 hand/、table/，上传 zip 仍同时接受「手牌牌面」「3D牌面」。
 /// </summary>
 public static class TilePackIds {
+    public const int MaxFaceTextureEdge = 512;
     public const string PackOfficial = "official";
     public const string PackFluffy = "fluffy";
     public const string PackHkMahjong = "hkmahjong";
@@ -14,17 +14,13 @@ public static class TilePackIds {
 
     public const string ResourcesCardRoot = "image/Cards";
     public const string ResourcesPackRoot = ResourcesCardRoot + "/Faces";
-    public const string HongqueHandRoot = ResourcesPackRoot + "/hongque/hand";
     public const string HongqueTableRoot = ResourcesPackRoot + "/hongque/table";
     public const string OfficialAtlasResource = ResourcesPackRoot + "/official/TableAtlas";
     public const string DefaultHandBgResource = ResourcesCardRoot + "/Surfaces/backgrounds/hand-default";
     public const string HandHorizontalBgResource = ResourcesCardRoot + "/Surfaces/backgrounds/hand-horizontal";
     public const string DefaultHandBackResource = ResourcesCardRoot + "/Surfaces/backs/hand-default";
 
-    public const string HandDirEn = "hand";
-    public const string HandDirZh = "手牌牌面";
     public const string TableDirEn = "table";
-    public const string TableDirZh = "3D牌面";
 
     public static readonly int[] StandardFaceIds = BuildStandardFaceIds();
     public static readonly int[] HongqueFaceIds = BuildHongqueFaceIds();
@@ -52,34 +48,12 @@ public static class TilePackIds {
         return true;
     }
 
-    public static bool IsHandFolder(string fullPath) {
-        return PathHasFolder(fullPath, HandDirEn) || PathHasFolder(fullPath, HandDirZh);
-    }
-
-    public static bool IsTableFolder(string fullPath) {
-        return PathHasFolder(fullPath, TableDirEn)
-            || PathHasFolder(fullPath, TableDirZh)
-            || PathHasFolder(fullPath, "3d牌面");
-    }
-
-    private static bool PathHasFolder(string fullPath, string folder) {
-        if (string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(folder)) {
-            return false;
-        }
-        string full = fullPath.Replace('\\', '/').TrimStart('/');
-        string needle = folder.Trim('/');
-        if (full.StartsWith(needle + "/", System.StringComparison.OrdinalIgnoreCase)) {
-            return true;
-        }
-        return full.IndexOf("/" + needle + "/", System.StringComparison.OrdinalIgnoreCase) >= 0;
-    }
-
-    public static string BuiltinHandResource(string packId, int tileId) {
-        return ResourcesPackRoot + "/" + packId + "/" + HandDirEn + "/" + tileId;
-    }
-
     public static string BuiltinTableResource(string packId, int tileId) {
         return ResourcesPackRoot + "/" + packId + "/" + TableDirEn + "/" + tileId;
+    }
+
+    public static string BuiltinSharedResource(string packId, int tileId) {
+        return ResourcesPackRoot + "/" + packId + "/shared/" + tileId;
     }
 
     public static string NormalizePackId(string packId) {
@@ -90,7 +64,7 @@ public static class TilePackIds {
     }
 
     public static bool IsStandardFaceId(int tileId) {
-        if (tileId == 2 || tileId == 105 || tileId == 205 || tileId == 305) {
+        if (tileId == 59 || tileId == 2 || tileId == 105 || tileId == 205 || tileId == 305) {
             return true;
         }
         int suit = tileId / 10;
@@ -120,6 +94,7 @@ public static class TilePackIds {
         for (int rank = 1; rank <= 8; rank++) {
             ids.Add(50 + rank);
         }
+        ids.Add(59);
         ids.Add(105);
         ids.Add(205);
         ids.Add(305);

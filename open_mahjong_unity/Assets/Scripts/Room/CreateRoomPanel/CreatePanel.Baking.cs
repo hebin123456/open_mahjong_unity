@@ -17,7 +17,7 @@ public partial class CreatePanel {
             throw new InvalidOperationException(name + " 鸣牌保护应保存在创房选项的战术鸣牌后。");
         foreach (var key in new[] { "taiwan", "riichi" }) {
             DetailedConfigRegistry.TryGet(key, out var definition);
-            var content = transform.Find("DetailedConfigPanel_" + key + "/Dialog/Create_Panel/ScrollArea/Viewport/Content");
+            var content = DeferredPrefab(key).transform.Find("Dialog/Create_Panel/ScrollArea/Viewport/Content");
             foreach (var option in definition.Options) {
                 var dropdown = content.Find("DetailedConfig_" + option.Key)?.GetComponentInChildren<TMP_Dropdown>(true);
                 if (!dropdown)
@@ -30,12 +30,25 @@ public partial class CreatePanel {
 
     public void BakeFixedRoomUi() {
         if (!roomPresentationBaked) throw new InvalidOperationException("Create room layout must be authored first.");
+        RestoreDeferredPanelsForBaking();
+        EnsureTierPresetButtons();
         BakeClaimProtectionControl();
-        EnsureHintToggles(); EnsureDuplicateWallControls(); EnsureGuobiaoFlowerControls(); EnsureTianDiRenHeControls();
+        EnsureHintToggles(); EnsureDuplicateWallControls(); EnsureGuobiaoFlowerControls(); EnsureTianDiRenHeControls(); EnsureJokerMultiWaitControls(); EnsureHuahunControls();
+        BakeSichuanDuplicateControls();
+        BakeJinluoControls();
         EnsureRiichiOptionToggles(); EnsureRiichiStartingScorePanel(); EnsureCuoheTypePanel();
         EnsureChangshaOptionControls(); EnsureWallOptionControls(); BakeRiichiDetailsPanel();
         BakeHongKongDetailsPanel();
+        BakeFuzhouMainControls();
+        BakeFilipinoDetailsPanel();
+        BakeShangraoDetailsPanel();
+        BakeBeijingDetailsPanel();
+        BakeNewChineseExchangeThreeControl();
+        BakeNewChineseShowdownControl();
+        BakeVietnameseDetailsPanel();
         BakeYixingRoomControls();
+        BakeGuangdongRoomControls();
+        BakeShanghaiRoomControls();
         EnsureRuleDropdownOptions(); InitCuoheTypeDropdown();
         BakeRoomFooterAndHelp();
         RoomGet<CanvasGroup>(CuoheTypePanel);
@@ -44,7 +57,9 @@ public partial class CreatePanel {
         SyncDetailedConfigLabels("taiwan"); SyncDetailedConfigLabels("riichi");
         ConfigureRoomSettingsPresentation();
         var taiwan = transform.Find("DetailedConfigPanel_taiwan");
-        foreach (var overlay in new[] { taiwan, taiwan.Find("FanTablePanel"), transform.Find("DetailedConfigPanel_riichi") }) {
+        foreach (var overlay in transform.Cast<Transform>()
+            .Where(child => child.name.StartsWith("DetailedConfigPanel_"))
+            .Concat(new[] { taiwan.Find("FanTablePanel") })) {
             ConfigureSettingsDialog(overlay.gameObject);
             overlay.gameObject.SetActive(false);
         }
@@ -52,6 +67,26 @@ public partial class CreatePanel {
         chooseRule.SetValueWithoutNotify(CreateRoomRuleTextConfigCatalog.Rules.ToList().FindIndex(r => r.Rule == _ruleState));
         InitSubRuleDropdown(); ApplyRuleDefaults(_ruleState); ApplyGuobiaoTierPreset(0);
         RefreshVisibility(); RefreshSubRuleDescription(); ReflowRoomPresentation();
+    }
+
+    public void BakeNewChineseExchangeThreeControl() {
+        newChineseExchangeThreeToggle = EnsureClonedToggle(tipsToggle, newChineseExchangeThreeToggle, "NewChineseExchangeThree", "换三张", false);
+        newChineseExchangeThreeToggle.group = null;
+        newChineseExchangeThreeToggle.onValueChanged = new Toggle.ToggleEvent();
+        TableText.Set(GetToggleLabel(newChineseExchangeThreeToggle), "换三张", NewChineseGameState.RuleId);
+        RoomGet<CreateRoomHelpTrigger>(newChineseExchangeThreeToggle.gameObject).Configure(this, "");
+        newChineseExchangeThreeToggle.gameObject.SetActive(false);
+        UnityEditor.EditorUtility.SetDirty(this);
+    }
+
+    public void BakeNewChineseShowdownControl() {
+        newChineseShowdownToggle = EnsureClonedToggle(tipsToggle, newChineseShowdownToggle, "NewChineseShowdown", "摊牌", false);
+        newChineseShowdownToggle.group = null;
+        newChineseShowdownToggle.onValueChanged = new Toggle.ToggleEvent();
+        TableText.Set(GetToggleLabel(newChineseShowdownToggle), "摊牌", NewChineseGameState.RuleId);
+        RoomGet<CreateRoomHelpTrigger>(newChineseShowdownToggle.gameObject).Configure(this, "开启后，荒庄时展示四家手牌");
+        newChineseShowdownToggle.gameObject.SetActive(false);
+        UnityEditor.EditorUtility.SetDirty(this);
     }
 
     public void BakeClaimProtectionControl() {
@@ -84,11 +119,19 @@ public partial class CreatePanel {
         if (label != null) label.text = "番数提示";
         countTipsToggle = EnsureClonedToggle(tipsToggle, countTipsToggle, "CountTips", "枚数提示", false);
         pointerTipsToggle = EnsureClonedToggle(tipsToggle, pointerTipsToggle, "PointerTips", "指针提示", true);
+        doraTipsToggle = EnsureClonedToggle(tipsToggle, doraTipsToggle, "DoraTips", "宝牌提示", true);
+        showMoqieHintToggle = EnsureClonedToggle(tipsToggle, showMoqieHintToggle, "ShowMoqieHint", "手摸切提示", false);
         pointerTipsToggle.group = null;
         pointerTipsToggle.onValueChanged = new Toggle.ToggleEvent();
         countTipsToggle.group = null;
         countTipsToggle.onValueChanged = new Toggle.ToggleEvent();
+        doraTipsToggle.group = null;
+        doraTipsToggle.onValueChanged = new Toggle.ToggleEvent();
+        showMoqieHintToggle.group = null;
+        showMoqieHintToggle.onValueChanged = new Toggle.ToggleEvent();
         countTipsToggle.transform.SetSiblingIndex(tipsToggle.transform.GetSiblingIndex() + 1);
+        doraTipsToggle.transform.SetSiblingIndex(pointerTipsToggle.transform.GetSiblingIndex() + 1);
+        showMoqieHintToggle.transform.SetSiblingIndex(doraTipsToggle.transform.GetSiblingIndex() + 1);
     }
 
     private void EnsureRiichiOptionToggles() {
@@ -98,17 +141,6 @@ public partial class CreatePanel {
         XiruToggle = EnsureClonedToggle(xiruTemplate, XiruToggle, "UseXiru", "西入", true);
         Toggle tobiTemplate = XiruToggle != null ? XiruToggle : xiruTemplate;
         TobiToggle = EnsureClonedToggle(tobiTemplate, TobiToggle, "UseTobi", "击飞", true);
-    }
-
-    private static Toggle EnsureClonedToggle(Toggle template, Toggle existing, string goName, string labelText, bool defaultOn) {
-        if (existing != null) return existing;
-        if (template == null) return null;
-        var clone = Instantiate(template, template.transform.parent);
-        clone.name = goName;
-        clone.isOn = defaultOn;
-        var label = clone.GetComponentInChildren<TMP_Text>();
-        if (label != null) label.text = labelText;
-        return clone;
     }
 
     private void InitCuoheTypeDropdown() {
@@ -336,6 +368,43 @@ public partial class CreatePanel {
         GuobiaoFlowersLabel = GuobiaoFlowersToggle.GetComponentInChildren<TMP_Text>(true);
     }
 
+    private void EnsureHuahunControls() {
+        HuahunBonusPanel = EnsureClonedDropdownPanel(HepaiWayPanel, HuahunBonusPanel, "HuahunBonusPanel", "无癞子奖励");
+        HuahunBonusDropdown = HuahunBonusPanel.GetComponentInChildren<TMP_Dropdown>(true);
+        HuahunBonusDropdown.onValueChanged = new TMP_Dropdown.DropdownEvent();
+        HuahunBonusDropdown.ClearOptions();
+        HuahunBonusDropdown.AddOptions(HuahunRules.BonusLabels.ToList());
+        HuahunBonusDropdown.SetValueWithoutNotify(0);
+        HuahunBonusDropdown.RefreshShownValue();
+        HuahunBonusPanel.transform.SetSiblingIndex(0);
+        var bonusLabel = HuahunBonusPanel.GetComponentsInChildren<TMP_Text>(true).First(t => !t.GetComponentInParent<TMP_Dropdown>(true));
+        bonusLabel.enableAutoSizing = true;
+        bonusLabel.fontSizeMin = 24;
+        RoomStyleDropdown(HuahunBonusDropdown, stepTimer.captionText.fontSizeMax);
+        HuahunBonusPanel.SetActive(false);
+        if (HuahunDoubleToggle) {
+            DestroyImmediate(HuahunDoubleToggle.gameObject);
+            HuahunDoubleToggle = null;
+        }
+        BlackFlowerProgressiveToggle = EnsureClonedToggle(TacticalCallToggle, BlackFlowerProgressiveToggle, "BlackFlowerProgressive", "黑花递增计分", true);
+        BlackFlowerProgressiveToggle.group = null;
+        BlackFlowerProgressiveToggle.onValueChanged = new Toggle.ToggleEvent();
+        BlackFlowerProgressiveToggle.gameObject.SetActive(false);
+        RoomGet<CreateRoomHelpTrigger>(HuahunBonusPanel).Configure(this, "无癞子奖励：可选无癞子+8分（默认）、无癞子翻倍或不额外加分。先以不含花分和奖励的牌型番判定起和，再对牌型番加黑花分进行奖励；国标支付底分8不变。花杠不享受无癞子奖励。");
+        RoomGet<CreateRoomHelpTrigger>(BlackFlowerProgressiveToggle.gameObject).Configure(this, "黑花递增计分：开启时梅兰竹菊1、2、3、4朵合计4、8、16、32番；关闭时每朵1番。花分不计入起和门槛。");
+    }
+
+    private void EnsureJokerMultiWaitControls() {
+        if (JokerMultiWaitToggle != null) return;
+        JokerMultiWaitToggle = EnsureClonedToggle(TacticalCallToggle, null, "JokerMultiWait", "癞子多面听", false);
+        if (JokerMultiWaitToggle == null) return;
+        JokerMultiWaitToggle.group = null;
+        JokerMultiWaitToggle.onValueChanged = new Toggle.ToggleEvent();
+        JokerMultiWaitToggle.transform.SetSiblingIndex(TianDiRenHeToggle.transform.GetSiblingIndex() + 1);
+        RoomGet<CreateRoomHelpTrigger>(JokerMultiWaitToggle.gameObject).Configure(this, FourJokersTips.MultiWaitDescription);
+        JokerMultiWaitToggle.gameObject.SetActive(false);
+    }
+
     private void EnsureTianDiRenHeControls() {
         if (TianDiRenHeToggle != null) return;
         TianDiRenHeToggle = EnsureClonedToggle(TacticalCallToggle, null, "TianDiRenHe", "天地人和", false);
@@ -515,7 +584,7 @@ public partial class CreatePanel {
         scroll.movementType = ScrollRect.MovementType.Clamped;
         var layout = scroll.content.GetComponent<CreateRoomDetailsLayout>();
         if (layout) {
-            layout.Columns = overlay.name == "DetailedConfigPanel_riichi" ? 4 : 2;
+            layout.Columns = CreateRoomDetailsLayout.DefaultColumns;
             layout.padding.bottom = 72;
         }
         foreach (RectTransform row in scroll.content) {
@@ -543,6 +612,15 @@ public partial class CreatePanel {
                 field.anchorMax = new Vector2(.5f, 1);
             }
             RoomStyleDropdown(dropdown, 24);
+            if (stacked) {
+                foreach (var text in new[] { dropdown.captionText, dropdown.itemText }) {
+                    if (!text) continue;
+                    text.enableAutoSizing = true;
+                    text.fontSizeMin = 18;
+                    text.fontSizeMax = 24;
+                    text.textWrappingMode = TextWrappingModes.Normal;
+                }
+            }
         }
         var footer = dialog.Find("Create_Panel/Footer");
         var reset = footer.Find("Reset")?.GetComponent<Button>();
@@ -625,17 +703,38 @@ public partial class CreatePanel {
                 RoomFill(background.rectTransform);
             }
             if (item.graphic is UnityEngine.UI.Image mark) {
-                mark.color = Color.white;
-                var rectMark = mark.rectTransform;
-                rectMark.anchorMin = rectMark.anchorMax = new Vector2(0, .5f);
-                rectMark.pivot = new Vector2(.5f, .5f);
-                rectMark.anchoredPosition = new Vector2(30.5f, 0);
-                rectMark.sizeDelta = new Vector2(33, 32);
+                if (dropdown == chooseRule || dropdown == SubRuleDropdown) {
+                    // Toggle.graphic supplies the selected row fill instead of a separate checkmark column.
+                    mark.sprite = null;
+                    mark.type = UnityEngine.UI.Image.Type.Simple;
+                    mark.color = new Color32(215, 225, 255, 255);
+                    mark.enabled = true;
+                    mark.raycastTarget = false;
+                    RoomFill(mark.rectTransform);
+                    mark.transform.SetSiblingIndex(item.targetGraphic.transform.GetSiblingIndex() + 1);
+                } else {
+                    mark.color = Color.white;
+                    var rectMark = mark.rectTransform;
+                    rectMark.anchorMin = rectMark.anchorMax = new Vector2(0, .5f);
+                    rectMark.pivot = new Vector2(.5f, .5f);
+                    rectMark.anchoredPosition = new Vector2(30.5f, 0);
+                    rectMark.sizeDelta = new Vector2(33, 32);
+                }
             }
         }
         if (dropdown.itemText) {
             RoomText(dropdown.itemText, Mathf.Min(25, fontSize), textColor);
-            RoomFill(dropdown.itemText.rectTransform, 54, 0, 10, 0);
+            bool ruleSelector = dropdown == chooseRule || dropdown == SubRuleDropdown;
+            RoomFill(dropdown.itemText.rectTransform, ruleSelector ? 16 : 54, 0, 12, 0);
+            if (ruleSelector) {
+                dropdown.itemText.transform.SetAsLastSibling();
+                RoomSingleLine(dropdown.itemText, RoomRuleItemFontSize, 16);
+                var itemColors = item.colors;
+                itemColors.normalColor = itemColors.selectedColor = Color.white;
+                itemColors.highlightedColor = new Color32(232, 237, 250, 255);
+                itemColors.pressedColor = new Color32(211, 221, 247, 255);
+                item.colors = itemColors;
+            }
         }
     }
 }

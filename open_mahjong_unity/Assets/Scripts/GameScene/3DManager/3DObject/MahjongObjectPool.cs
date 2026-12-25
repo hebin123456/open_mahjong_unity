@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.U2D;
 
 /// <summary>
 /// 麻将牌数字枚举 标准库
@@ -28,9 +27,14 @@ public class MahjongObjectPool : MonoBehaviour {
     private const int BlankPoolTileId = 2;
 
     [SerializeField] GameObject tile3DPrefab;
-    [SerializeField] SpriteAtlas cardAtlas;
     private Dictionary<int, Queue<GameObject>> poolDictionary;
-    private Dictionary<int, Sprite> spriteCache = new Dictionary<int, Sprite>();
+    private readonly Dictionary<Material, Material> washizuMaterials = new Dictionary<Material, Material>();
+    private readonly Dictionary<Material, Material> washizuInkMaterials = new Dictionary<Material, Material>();
+    private readonly Dictionary<Material, Material> washizuReadingMaterials = new Dictionary<Material, Material>();
+    private Mesh washizuReadingMesh;
+    // Uncreated slots still count towards the physical limit for this tile.
+    private readonly Dictionary<int, int> uncreatedTiles = new Dictionary<int, int>();
+    private readonly Dictionary<int, int> hongquePoolCapacity = new Dictionary<int, int>();
     private Dictionary<int, Material> hongqueMaterialCache = new Dictionary<int, Material>();
     private Dictionary<int, Material> customStandardMaterialCache = new Dictionary<int, Material>();
 
@@ -44,121 +48,53 @@ public class MahjongObjectPool : MonoBehaviour {
             return;
         }
 
-        CacheAllSprites(cardAtlas);
+        TableWorldObjectMount.AttachPool(transform);
         InitializePool();
     }
 
-    /// <summary>
-    /// 预缓存所有需要的 Sprite
-    /// </summary>
-    private void CacheAllSprites(SpriteAtlas atlas) {
-        int[] allIds = {
-            2, 11, 12, 13, 14, 15, 16, 17, 18, 19, // 2 = 空白白板 46 = 回形白板
-            21, 22, 23, 24, 25, 26, 27, 28, 29,
-            31, 32, 33, 34, 35, 36, 37, 38, 39,
-            41, 42, 43, 44, 45, 46, 47,
-            51, 52, 53, 54, 55, 56, 57, 58,
-            105, 205, 305 // 立直麻将：赤 5m / 赤 5p / 赤 5s
-        };
-
-        foreach (int id in allIds) {
-            string spriteName = id.ToString();
-            Sprite sprite = atlas.GetSprite(spriteName);
-            if (sprite == null) {
-                sprite = atlas.GetSprite(spriteName + "(Clone)");
-            }
-            if (sprite != null) {
-                spriteCache[id] = sprite;
-            }
-        }
-    }
-
     public void InitializePool() {
-        int blankId = BlankPoolTileId;
-        Queue<GameObject> blankTilePool = new Queue<GameObject>();
-        for (int i = 0; i < 56; i++) {
-            GameObject obj = Instantiate(tile3DPrefab);
-            obj.SetActive(false);
-            obj.transform.SetParent(transform);
-            SetupPooledTile(obj);
-            ApplyCardTexture(obj, blankId);
-            blankTilePool.Enqueue(obj);
+        AddPool(BlankPoolTileId, 56);
+        foreach (int id in TilePackIds.StandardFaceIds) {
+            if (id == BlankPoolTileId) continue;
+            // Four copies of each regular tile and 59, one copy of each flower or red five.
+            AddPool(id, id < 50 || id == 59 ? 4 : 1);
         }
-        poolDictionary[blankId] = blankTilePool;
+        foreach (int id in MalaysiaTileVisual.Ids) AddPool(id, id == 81 ? 4 : 1);
+    }
 
-        int[] standardTiles = {
-            11, 12, 13, 14, 15, 16, 17, 18, 19,
-            21, 22, 23, 24, 25, 26, 27, 28, 29,
-            31, 32, 33, 34, 35, 36, 37, 38, 39,
-            41, 42, 43, 44, 45, 46, 47
-        };
-        foreach (int tileId in standardTiles) {
-            Queue<GameObject> objectPool = new Queue<GameObject>();
-            for (int i = 0; i < 4; i++) {
-                GameObject obj = Instantiate(tile3DPrefab);
-                obj.SetActive(false);
-                obj.transform.SetParent(transform);
-                SetupPooledTile(obj);
-                ApplyCardTexture(obj, tileId);
-                objectPool.Enqueue(obj);
-            }
+    private void AddPool(int id, int capacity) {
+        if (poolDictionary.ContainsKey(id)) return;
+        poolDictionary[id] = new Queue<GameObject>(capacity);
+        uncreatedTiles[id] = capacity;
+    }
+
+    private GameObject CreatePooledTile(int id) {
+        var tile = Instantiate(tile3DPrefab, transform);
+        tile.SetActive(false);
+        EnsureTileCollider(tile);
+        var state = tile.GetComponent<Tile3D>() ?? tile.AddComponent<Tile3D>();
+        state.SetTileIds(id, id);
+        return tile;
+    }
+
+    public void PrewarmHongquePool(int copies = 1) {
+        for (int colour = 0; colour < HongqueTileVisual.ColourCount; colour++)
+            for (int number = 1; number <= HongqueTileVisual.NumberCount; number++)
+                EnsureHongqueTilePool(HongqueTileVisual.BaseId + colour * 10 + number, copies);
+    }
+
+    private void EnsureHongqueTilePool(int tileId, int copies) {
+        if (!poolDictionary.TryGetValue(tileId, out var objectPool)) {
+            objectPool = new Queue<GameObject>();
             poolDictionary[tileId] = objectPool;
         }
-
-        int[] flowerTiles = { 51, 52, 53, 54, 55, 56, 57, 58 };
-        foreach (int tileId in flowerTiles) {
-            Queue<GameObject> objectPool = new Queue<GameObject>();
-            GameObject obj = Instantiate(tile3DPrefab);
-            obj.SetActive(false);
-            obj.transform.SetParent(transform);
-            SetupPooledTile(obj);
+        hongquePoolCapacity.TryGetValue(tileId, out int capacity);
+        for (int i = capacity; i < copies; i++) {
+            GameObject obj = CreatePooledTile(tileId);
             ApplyCardTexture(obj, tileId);
             objectPool.Enqueue(obj);
-            poolDictionary[tileId] = objectPool;
         }
-
-        // 立直麻将赤宝牌：每种仅 1 张，与普通 5m/5p/5s 作为同点数不同实体
-        int[] redDoraTiles = { 105, 205, 305 };
-        foreach (int tileId in redDoraTiles) {
-            Queue<GameObject> objectPool = new Queue<GameObject>();
-            GameObject obj = Instantiate(tile3DPrefab);
-            obj.SetActive(false);
-            obj.transform.SetParent(transform);
-            SetupPooledTile(obj);
-            ApplyCardTexture(obj, tileId);
-            objectPool.Enqueue(obj);
-            poolDictionary[tileId] = objectPool;
-        }
-
-    }
-
-    /// <summary>
-    /// 仅在进入虹雀时建立 126 张唯一牌的 3D 对象与材质。
-    /// 虹雀每张牌只出现一次，因此每个牌面一个对象即可；把 Instantiate/材质创建集中到开局，
-    /// 避免实战中每次首次亮出新牌都卡住一帧。
-    /// </summary>
-    public void PrewarmHongquePool() {
-        for (int colour = 0; colour < HongqueTileVisual.ColourCount; colour++) {
-            for (int number = 1; number <= HongqueTileVisual.NumberCount; number++) {
-                EnsureHongqueTilePool(HongqueTileVisual.BaseId + colour * 10 + number);
-            }
-        }
-    }
-
-    private void EnsureHongqueTilePool(int tileId) {
-        if (poolDictionary.ContainsKey(tileId)) return;
-        Queue<GameObject> objectPool = new Queue<GameObject>();
-        GameObject obj = Instantiate(tile3DPrefab);
-        obj.SetActive(false);
-        obj.transform.SetParent(transform);
-        SetupPooledTile(obj);
-        ApplyCardTexture(obj, tileId);
-        objectPool.Enqueue(obj);
-        poolDictionary[tileId] = objectPool;
-    }
-
-    private void SetupPooledTile(GameObject obj) {
-        EnsureTileCollider(obj);
+        hongquePoolCapacity[tileId] = Mathf.Max(capacity, copies);
     }
 
     public const int TilePhysicsLayer = 10;
@@ -189,6 +125,15 @@ public class MahjongObjectPool : MonoBehaviour {
             if (material != null) action(material);
         }
         foreach (Material material in customStandardMaterialCache.Values) {
+            if (material != null) action(material);
+        }
+        foreach (Material material in washizuMaterials.Values) {
+            if (material != null) action(material);
+        }
+        foreach (Material material in washizuInkMaterials.Values) {
+            if (material != null) action(material);
+        }
+        foreach (Material material in washizuReadingMaterials.Values) {
             if (material != null) action(material);
         }
     }
@@ -251,9 +196,15 @@ public class MahjongObjectPool : MonoBehaviour {
     /// 从池中取出一张指定类型的牌
     /// </summary>
     public GameObject Spawn(int type, Vector3 position, Quaternion rotation) {
-        if (HongqueTileVisual.IsHongqueId(type) && !poolDictionary.ContainsKey(type)) {
+        if(DuocaiTileVisual.IsCurrent(type))return SpawnPresentationTile(type,position,rotation);
+        int logicalType = type;
+        if(VietnameseTileVisual.IsExtra(type) && !poolDictionary.ContainsKey(type)) {
+            AddPool(type, 1);
+        }
+        type = WashizuTile.Face(type);
+        if (HongqueTileVisual.IsHongqueId(type)) {
             // 兼容旧入口/重连：正常虹雀对局会在首个快照时整批预热。
-            EnsureHongqueTilePool(type);
+            EnsureHongqueTilePool(type, HongqueWTips.IsActive ? 2 : 1);
         }
         if (!poolDictionary.ContainsKey(type)) {
             Debug.LogError("牌型不存在于对象池中: " + type);
@@ -261,12 +212,11 @@ public class MahjongObjectPool : MonoBehaviour {
         }
         // 空白池也承载独立展示牌；血流连续多响的历史标记可超过初始容量。
         // 只扩展这个视觉池，实体牌仍保留每种四张的限制。
-        if (type == BlankPoolTileId && poolDictionary[type].Count == 0) {
-            GameObject extra = Instantiate(tile3DPrefab, transform);
-            extra.SetActive(false);
-            SetupPooledTile(extra);
-            ApplyCardTexture(extra, type);
-            poolDictionary[type].Enqueue(extra);
+        if (poolDictionary[type].Count == 0 && uncreatedTiles.TryGetValue(type, out int remaining) && remaining > 0) {
+            poolDictionary[type].Enqueue(CreatePooledTile(type));
+            uncreatedTiles[type] = remaining - 1;
+        } else if (type == BlankPoolTileId && poolDictionary[type].Count == 0) {
+            poolDictionary[type].Enqueue(CreatePooledTile(type));
         }
         if (poolDictionary[type].Count == 0) {
             Debug.LogWarning("牌池中已无可用对象: " + type);
@@ -282,7 +232,7 @@ public class MahjongObjectPool : MonoBehaviour {
         tile.transform.position = position;
         tile.transform.rotation = rotation;
         EnsureTileCollider(tile);
-        ApplyCardTexture(tile, type);
+        ApplyCardTexture(tile, logicalType);
         CardBackManager.ApplyInstanceVisuals(GetTile3D(tile));
         return tile;
     }
@@ -307,15 +257,42 @@ public class MahjongObjectPool : MonoBehaviour {
     }
 
     /// <summary>
-    /// 独立展示牌复用正式牌外观，但不借用每种牌固定数量的对象池。
-    /// 调用方拥有实例，结束展示时注销悬停并 Destroy，不能调用 Return。
+    /// 桌面公开牌面：复用展示池，但只绘制贴在桌布上的圆角平面。
+    /// Return 会恢复实体网格、描边与阴影，不能把平面状态带到下一张普通牌。
     /// </summary>
+    public GameObject SpawnWashizuReadingTile(int tileId, Vector3 position, Quaternion rotation) {
+        GameObject tile = SpawnPresentationTile(tileId, position, rotation);
+        if (tile == null) return null;
+        var surface = tile.GetComponent<WashizuReadingSurface>() ?? tile.AddComponent<WashizuReadingSurface>();
+        surface.Show(ref washizuReadingMesh);
+        ApplyWashizuReadingMaterial(GetTile3D(tile));
+        return tile;
+    }
+
+    private void ApplyWashizuReadingMaterial(Tile3D state) {
+        Material source = state.TileMaterial;
+        if (!washizuReadingMaterials.TryGetValue(source, out Material paper) || paper == null) {
+            Shader shader = Resources.Load<Shader>("Washizu/ReadingFace");
+            paper = new Material(source) { shader = shader, name = "WashizuReading_" + source.name, renderQueue = 2990 };
+            washizuReadingMaterials[source] = paper;
+        }
+        state.SetGlassMaterial(paper);
+    }
+
+    /// <summary>独立展示实例不借用实体牌池；调用方注销悬停并 Destroy，不能 Return。</summary>
     public GameObject CreatePresentationTile(int tileId) {
-        if (tile3DPrefab == null || (!spriteCache.ContainsKey(tileId) && !HongqueTileVisual.IsHongqueId(tileId)))
+        return CreatePresentationTile(tileId, TableWorldObjectMount.RuntimeRoot);
+    }
+
+    public GameObject CreatePresentationTile(int tileId, Transform parent) {
+        int face = WashizuTile.Face(tileId);
+        if (tile3DPrefab == null || (!TilePackIds.IsStandardFaceId(face) && !MalaysiaTileVisual.Contains(face)
+            && !HongqueTileVisual.IsHongqueId(tileId) && !VietnameseTileVisual.IsExtra(tileId) && !DuocaiTileVisual.IsCurrent(tileId)))
             return null;
         CardBackManager.EnsureSavedConfigApplied();
-        GameObject tile = Instantiate(tile3DPrefab);
-        SetupPooledTile(tile);
+        Transform prefab = tile3DPrefab.transform;
+        GameObject tile = TableWorldObjectMount.InstantiatePrefab(tile3DPrefab, parent, prefab.position, prefab.rotation);
+        EnsureTileCollider(tile);
         ApplyCardTexture(tile, tileId);
         CardBackManager.ApplyInstanceVisuals(GetTile3D(tile));
         return tile;
@@ -337,6 +314,7 @@ public class MahjongObjectPool : MonoBehaviour {
     /// 将牌归还到池中
     /// </summary>
     public void Return(int type, GameObject tile) {
+        tile.GetComponent<WashizuReadingSurface>()?.Restore();
         GetTile3D(tile)?.InvalidatePoolLease();
         // 归还前重置材质颜色并取消悬停管理器注册
         if (Card3DHoverManager.Instance != null) {
@@ -355,6 +333,7 @@ public class MahjongObjectPool : MonoBehaviour {
             tile3D.ResetConcealedState();
         }
 
+        type = WashizuTile.Face(type);
         int blankId = BlankPoolTileId;
         if (type == 0 || type == 1) {
             type = blankId;
@@ -363,10 +342,12 @@ public class MahjongObjectPool : MonoBehaviour {
             type = blankId;
         }
 
-        ApplyCardTexture(tile, type);
-
         tile.SetActive(false);
-        tile.transform.SetParent(transform);
+        tile3D?.ReleasePooledFace(type);
+        // The tile already carries the active world scale. Reparent it to the
+        // pool while preserving that pose, otherwise a normalized profile
+        // would apply its scale a second time on every Return.
+        TableWorldObjectMount.AttachPreservingWorld(tile.transform, transform);
         poolDictionary[type].Enqueue(tile);
     }
 
@@ -385,7 +366,37 @@ public class MahjongObjectPool : MonoBehaviour {
         if (tile3D == null) {
             tile3D = cardObj.AddComponent<Tile3D>();
         }
-        if (HongqueTileVisual.IsHongqueId(tileId)) {
+        if (WashizuTile.IsTransparent(tileId)) {
+            int face = WashizuTile.Face(tileId);
+            ApplyCardTexture(cardObj, face);
+            Material source = tile3D.TileMaterial;
+            if (source != null) {
+                if (!washizuMaterials.TryGetValue(source, out Material glass) || glass == null) {
+                    Shader shader = Resources.Load<Shader>("Washizu/TransparentTile");
+                    if (shader == null) { Debug.LogError("Washizu glass shader is missing"); return; }
+                    glass = new Material(source) { shader = shader, name = "WashizuGlass_" + source.name, renderQueue = 3000 };
+                    glass.SetFloat("_InkPass", 0f);
+                    // Keep the far printed plane visible through the body.
+                    // The shader rejects unneeded interior side/back surfaces.
+                    glass.SetFloat("_Cull", 0f);
+                    glass.SetFloat("_ZWrite", 0f);
+                    washizuMaterials[source] = glass;
+                }
+                if (!washizuInkMaterials.TryGetValue(glass, out Material ink) || ink == null) {
+                    // Include opaque paint in the camera color/depth before glass
+                    // refraction, so the paint never samples the cloth behind it.
+                    ink = new Material(glass) { name = "WashizuInk_" + source.name, renderQueue = 2450 };
+                    ink.SetFloat("_InkPass", 1f);
+                    ink.SetFloat("_Cull", 0f);
+                    ink.SetFloat("_ZWrite", 1f);
+                    washizuInkMaterials[glass] = ink;
+                }
+                tile3D.SetGlassMaterial(glass, ink);
+            }
+            tile3D.SetTileIds(tileId, face);
+            return;
+        }
+        if (!DuocaiTileVisual.IsCurrent(tileId) && HongqueTileVisual.IsHongqueId(tileId)) {
             Texture2D texture = HongqueTileVisual.LoadTableTexture(tileId);
             if (texture == null) {
                 Debug.LogError($"找不到虹雀 3D 牌面: {HongqueTileVisual.TableResourcePath(tileId)}");
@@ -395,12 +406,12 @@ public class MahjongObjectPool : MonoBehaviour {
                 Material template = FindTileMaterialTemplate(cardObj);
                 if (template == null) return;
                 material = new Material(template) { name = $"Hongque_{HongqueTileVisual.ToCode(tileId)}" };
-                material.SetTexture("_FrontTex", texture);
-                ApplyTableFaceFallback(material);
-                CardBackManager.SyncSharedVisualsToMaterial(material);
                 hongqueMaterialCache[tileId] = material;
             }
-            tile3D.SetStandaloneCardTexture(tileId, texture, material);
+            material.SetTexture("_FrontTex", texture);
+            ApplyTableFaceFallback(material);
+            CardBackManager.SyncSharedVisualsToMaterial(material);
+            tile3D.SetStandaloneCardTextureContain(tileId, texture, material, 1f);
             return;
         }
 
@@ -421,38 +432,54 @@ public class MahjongObjectPool : MonoBehaviour {
         }
 
         tile3D.RestoreAtlasMaterial();
-        if (spriteCache.TryGetValue(tileId, out Sprite cachedSprite)) {
-            tile3D.SetCardSprite(tileId, cachedSprite);
-        }
-        if (GameSettings.Current.UseBlankWhiteDragonFace(tileId)
-            && spriteCache.TryGetValue(BlankPoolTileId, out Sprite blankSprite)) {
-            tile3D.SetCardSprite(tileId, blankSprite);
-        }
+        Sprite fallback = TilePackIds.IsStandardFaceId(tileId) ? TileFaceResolver.LoadTableSprite(tileId) : null;
+        if (fallback != null) tile3D.SetCardSprite(tileId, fallback);
+        else tile3D.SetTileIds(tileId, tileId);
+    }
+
+    public void SetPresentationFace(GameObject tile, int tileId) {
+        Tile3D component = GetTile3D(tile);
+        int poolId = component != null ? component.GetPoolTileId() : BlankPoolTileId;
+        ApplyCardTexture(tile, tileId > 0 ? tileId : BlankPoolTileId);
+        component = GetTile3D(tile);
+        component.SetTileIds(tileId, poolId);
+        CardBackManager.ApplyInstanceVisuals(component);
+        if (tile.GetComponent<WashizuReadingSurface>()?.IsReadingSurface == true)
+            ApplyWashizuReadingMaterial(component);
+    }
+
+    private void ClearWashizuMaterials() {
+        foreach (Material ink in washizuInkMaterials.Values) if (ink != null) Destroy(ink);
+        washizuInkMaterials.Clear();
+        foreach (Material glass in washizuMaterials.Values) if (glass != null) Destroy(glass);
+        washizuMaterials.Clear();
+        foreach (Material paper in washizuReadingMaterials.Values) if (paper != null) Destroy(paper);
+        washizuReadingMaterials.Clear();
+    }
+
+    private void OnDestroy() {
+        ClearWashizuMaterials();
+        if (washizuReadingMesh != null) Destroy(washizuReadingMesh);
+        if (Instance == this) Instance = null;
     }
 
     /// <summary>自定义标准牌面变更后，刷新池内与场上非虹雀 3D 牌。</summary>
     public void RefreshCustomStandardFaces() {
+        // Derived textures must not outlive a user-selected face pack.
+        ClearWashizuMaterials();
         Dictionary<int, Material> previous = customStandardMaterialCache;
         customStandardMaterialCache = new Dictionary<int, Material>();
-        ForEachPooledTile(tile => {
-            if (tile == null) return;
-            Tile3D pooled = GetTile3D(tile);
-            int poolId = pooled != null ? pooled.GetPoolTileId() : -1;
-            if (poolId > 0 && !HongqueTileVisual.IsHongqueId(poolId)) {
-                ApplyCardTexture(tile, poolId);
-                CardBackManager.ApplyInstanceVisuals(pooled);
-            }
-        });
-        Tile3D[] active = Object.FindObjectsByType<Tile3D>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-        for (int i = 0; i < active.Length; i++) {
-            Tile3D activeTile = active[i];
-            if (activeTile == null) continue;
+        TileInstances<Tile3D>.ForEach(activeTile => {
+            // Queued tiles bind their face only when leased. They have no pack dependency.
+            if (!activeTile.gameObject.activeSelf && activeTile.transform.parent == transform) return;
             int poolId = activeTile.GetPoolTileId();
             if (poolId > 0 && !HongqueTileVisual.IsHongqueId(poolId)) {
-                ApplyCardTexture(activeTile.gameObject, poolId);
-                CardBackManager.ApplyInstanceVisuals(activeTile);
+                int logicalId = activeTile.GetTileId();
+                int renderedId = WashizuTile.IsTransparent(logicalId) ? logicalId : activeTile.VisibleFaceTileId;
+                SetPresentationFace(activeTile.gameObject, renderedId);
+                activeTile.SetTileIds(logicalId, poolId);
             }
-        }
+        }, includeInactive: true);
         foreach (var pair in previous) {
             if (pair.Value != null && !customStandardMaterialCache.ContainsValue(pair.Value)) {
                 Object.Destroy(pair.Value);

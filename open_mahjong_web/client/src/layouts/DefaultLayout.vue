@@ -4,7 +4,7 @@
       <nav-bar />
     </el-header>
 
-    <el-main class="layout-main">
+    <el-main class="layout-main" :class="{ 'layout-main--fluid': route.meta.responsiveShell }">
       <router-view />
     </el-main>
 
@@ -25,7 +25,7 @@ const route = useRoute()
 const layoutToneClass = computed(() => {
   const path = route.path || ''
   if (path === '/paili' || path.startsWith('/paili/')) return 'tone-paili'
-  if (path === '/calc/chinese' || path.startsWith('/calc/chinese/')) return 'tone-chinese'
+  if (['chinese', 'qingque', 'riichi'].some(rule => path === `/calc/${rule}` || path.startsWith(`/calc/${rule}/`))) return 'tone-chinese'
   if (path === '/calc/hongque' || path.startsWith('/calc/hongque/')) return 'tone-hongque'
   return ''
 })
@@ -80,5 +80,11 @@ const layoutToneClass = computed(() => {
   .layout-main {
     padding: 12px 12px 32px;
   }
+}
+
+/* PageShell 自身管理内容宽度和边距。 */
+.layout-main.layout-main--fluid {
+  max-width: none;
+  padding: 0;
 }
 </style>

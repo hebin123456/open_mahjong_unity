@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
-public partial class Game3DManager : MonoBehaviour {
+public partial class Game3DManager : MonoBehaviour, ITable3DHost {
     [SerializeField] private GameObject tile3DPrefab;    // 卡牌 3D预制体
     [SerializeField] private GameObject riichiTenbouPrefab; // 立直点棒（1000）3D预制体
     [SerializeField] private GameObject claimTileGlowPrefab; // 吃碰杠询问时对可操作牌底部生成的光圈（可空，空时走 Resources 兜底）
@@ -73,7 +73,7 @@ public partial class Game3DManager : MonoBehaviour {
         _claimTargetSequenceByPos[playerPosition] = ++_claimTargetSequenceCounter;
     }
 
-    private void ClearLastDiscard(string playerPosition) {
+    internal void ClearLastDiscard(string playerPosition) {
         if (string.IsNullOrEmpty(playerPosition)) return;
         _lastDiscardObjByPlayer[playerPosition] = null;
         _claimTargetSequenceByPos[playerPosition] = 0;
@@ -203,6 +203,11 @@ public partial class Game3DManager : MonoBehaviour {
         if (registeredTileId == expectedTileId) return true;
         return GameRecordMeldCodec.NormalizeMeldsLookupTileId(registeredTileId)
             == GameRecordMeldCodec.NormalizeMeldsLookupTileId(expectedTileId);
+    }
+
+    /// <summary>牌谱吃碰可接走已登记的飞牌，不必等出牌者的落河与收拢结束。</summary>
+    internal bool HasClaimableRecordDiscard(string discarderPos, int expectedTileId) {
+        return ResolveLastDiscardObject(discarderPos, expectedTileId) != null;
     }
 
     /// <summary>
@@ -339,8 +344,10 @@ public partial class Game3DManager : MonoBehaviour {
     private float handStep; // 手牌横向槽宽，保留实体之间的小间隙
     private float handRowStep; // 展开手牌换行槽高
     // 四家 3D 手牌共用横向间隙；场景首槽按旧间隙定位，由 HandRowOrigin 保持满手中心。
-    private const float HandColumnGap = 0.40f;
-    private const float HandAnchorColumnGap = 0.08f;
+    private const float AuthoredHandColumnGap = 0.40f;
+    private const float AuthoredHandAnchorColumnGap = 0.08f;
+    private float HandColumnGap => TableWorldScaleProfile.Length(AuthoredHandColumnGap);
+    private float HandAnchorColumnGap => TableWorldScaleProfile.Length(AuthoredHandAnchorColumnGap);
     private float cardScale; // 卡片缩放
     private float widthSpacing; // 弃牌/补花间距
     private float heightSpacing; // 弃牌/补花纵向间距
@@ -381,19 +388,21 @@ public partial class Game3DManager : MonoBehaviour {
 
     private void InitializeTileSpacing() {
         Renderer tileRenderer = tile3DPrefab.GetComponent<Renderer>();
-        float tileW = tileRenderer.bounds.size.x;
-        float tileH = tileRenderer.bounds.size.y;
+        float tileW = TableWorldScaleProfile.RuntimeAssetLength(tileRenderer.bounds.size.x);
+        float tileH = TableWorldScaleProfile.RuntimeAssetLength(tileRenderer.bounds.size.y);
         const float handStepRatio = 1.10f;
         const float handHeightRatio = 1.06f;
         const float riverExtraRatio = 1.06f;
         this.cardWidth = tileW * (1f + (handStepRatio - 1f) * 0.3f);
         this.cardHeight = tileH * (1f + (handHeightRatio - 1f) * 0.3f);
         this.handStep = tileW + HandColumnGap;
-        this.handRowStep = tileH + 0.08f;
+        this.handRowStep = tileH + TableWorldScaleProfile.Length(0.08f);
         float riverWidthOrig = tileW * handStepRatio * riverExtraRatio;
         float riverHeightOrig = tileH * handHeightRatio * riverExtraRatio;
-        this.widthSpacing = Mathf.Max(tileW + 0.08f, tileW + (riverWidthOrig - tileW) * 0.8f - 0.4f);
-        this.heightSpacing = Mathf.Max(tileH + 0.08f, tileH + (riverHeightOrig - tileH) * 0.8f - 0.45f);
+        this.widthSpacing = Mathf.Max(tileW + TableWorldScaleProfile.Length(0.08f),
+            tileW + (riverWidthOrig - tileW) * 0.8f - TableWorldScaleProfile.Length(0.4f));
+        this.heightSpacing = Mathf.Max(tileH + TableWorldScaleProfile.Length(0.08f),
+            tileH + (riverHeightOrig - tileH) * 0.8f - TableWorldScaleProfile.Length(0.45f));
     }
 
     /// <summary>应用统一的漫画描边。</summary>
@@ -425,12 +434,10 @@ public partial class Game3DManager : MonoBehaviour {
             Debug.LogWarning("Game3DManager.riichiTenbouPrefab 未绑定");
             return;
         }
-        Quaternion endRot = RiichiTenbouPlacementRotation(playerPosition);
-        GameObject tenbou = Instantiate(riichiTenbouPrefab, startTransform.position, endRot);
-        tenbou.name = $"RiichiTenbou_{playerPosition}";
-        tenbou.transform.SetParent(panel.tenbouPos.parent, worldPositionStays: true);
+        GameObject tenbou = CreateRiichiTenbou(playerPosition, endTransform, startTransform.position);
+        if (tenbou == null) return;
         tenbou.SetActive(false);
-        StartCoroutine(MoveRiichiTenbouAfterDiscardCoroutine(tenbou, playerPosition, startTransform.position, endTransform, endRot));
+        StartCoroutine(MoveRiichiTenbouAfterDiscardCoroutine(tenbou, playerPosition, startTransform.position, endTransform, tenbou.transform.rotation));
     }
 
     /// <summary>
@@ -441,16 +448,17 @@ public partial class Game3DManager : MonoBehaviour {
         PosPanel3D panel = GetPosPanel(playerPosition);
         Transform endTransform = panel.tenbouPos;
         if (endTransform == null || riichiTenbouPrefab == null) return;
-        if (panel.tenbouPos.parent != null) {
-            for (int i = 0; i < panel.tenbouPos.parent.childCount; i++) {
-                Transform t = panel.tenbouPos.parent.GetChild(i);
-                if (t != null && t.name.StartsWith("RiichiTenbou_")) return;
-            }
-        }
-        Quaternion endRot = RiichiTenbouPlacementRotation(playerPosition);
-        GameObject tenbou = Instantiate(riichiTenbouPrefab, endTransform.position, endRot);
-        tenbou.name = $"RiichiTenbou_{playerPosition}";
-        tenbou.transform.SetParent(endTransform.parent, worldPositionStays: true);
+        CreateRiichiTenbou(playerPosition, endTransform, endTransform.position);
+    }
+
+    private GameObject CreateRiichiTenbou(string seat, Transform target, Vector3 position) {
+        string stickName = $"RiichiTenbou_{seat}";
+        Transform parent = target.parent;
+        if (parent != null && parent.Find(stickName) != null) return null;
+        GameObject stick = TableWorldObjectMount.InstantiatePrefab(riichiTenbouPrefab, parent, position,
+            RiichiTenbouPlacementRotation(seat));
+        stick.name = stickName;
+        return stick;
     }
 
     /// <summary>立直棒落点朝向：与各家河牌俯视一致，不继承 UI 节点旋转。</summary>
@@ -469,6 +477,9 @@ public partial class Game3DManager : MonoBehaviour {
             for (int i = panel.tenbouPos.parent.childCount - 1; i >= 0; i--) {
                 Transform t = panel.tenbouPos.parent.GetChild(i);
                 if (t != null && (t.name.StartsWith("RiichiTenbou_") || t.name.StartsWith("FieldRiichiTenbou_"))) {
+                    // 快照会在这一帧重新摆棒，先腾出座位，再交给 Unity 销毁旧对象。
+                    t.gameObject.SetActive(false);
+                    TableWorldObjectMount.AttachDetached(t, false);
                     Destroy(t.gameObject);
                 }
             }
@@ -561,6 +572,14 @@ public partial class Game3DManager : MonoBehaviour {
     }
 
     public void Change3DTile(string actionType,int tileId,int removeCount,string PlayerPosition,bool cut_class,int[] combination_mask, bool isRiichi = false, bool isMoGang = false, bool playCutPhysicsSound = false, string meldDiscarderPos = null, int meldClaimedTile = 0, bool concealedDiscard = false){
+        // 牌谱跳转重建手牌须同步完成，避免 GotoAction 后紧跟 NextStep 和牌倒牌时，
+        // 异步 Init 在下一帧用牌背覆盖 PlayHepaiHandReveal 已铺好的明牌（他家）。
+        if (actionType == "InitHandCardsFromRecord") {
+            InitHandCardsFromRecordImmediate();
+            return;
+        }
+
+        SyncWashizuRecordOrderBeforeAnimation();
         if (TryEnqueueChangshaOpenKongAction(actionType, tileId, PlayerPosition, combination_mask, isRiichi, playCutPhysicsSound)) return;
         // 牌谱重建/重连的无动画分支直接执行，避免队列协程逐帧处理
         if (actionType == "SetDiscardWithoutAnimation" || actionType == "SetBuhuacardWithoutAnimation" || actionType == "SetRecordDiscardWithoutAnimation"){
@@ -574,7 +593,8 @@ public partial class Game3DManager : MonoBehaviour {
                 Set3DTile(tileId, panel.discardsPosition, "DiscardWithoutAnimation", PlayerPosition, ShouldApplyMoqieDiscardGray(cut_class), isRiichi: isRiichi);
             }
             else {
-                Set3DTile(tileId, panel.buhuaPosition, "BuhuaWithoutAnimation", PlayerPosition);
+                Set3DTile(concealedDiscard && PlayerPosition != "self" ? 0 : tileId, panel.buhuaPosition,
+                    "BuhuaWithoutAnimation", PlayerPosition, privateFace: concealedDiscard);
             }
             return;
         }
@@ -586,31 +606,29 @@ public partial class Game3DManager : MonoBehaviour {
             return;
         }
 
-        // 牌谱跳转重建手牌须同步完成，避免 GotoAction 后紧跟 NextStep 和牌倒牌时，
-        // 异步 Init 在下一帧用牌背覆盖 PlayHepaiHandReveal 已铺好的明牌（他家）。
-        if (actionType == "InitHandCardsFromRecord") {
-            InitHandCardsFromRecordImmediate();
-            return;
-        }
-
-        // 自由模式允许同一家连续摸切，先把旧摸牌收拢，再串行执行后续增删。
-        if (TryEnqueueFreeHandChange(actionType, tileId, PlayerPosition, cut_class, isRiichi, playCutPhysicsSound)) {
-            return;
-        }
-
         // 加杠把 isMoGang 传入 cut_class 位；暗杠走命名参数 isMoGang
         bool queueMoGang = actionType == "jiagang" ? cut_class : isMoGang;
         if (TryEnqueueAnkanHandChange(actionType, tileId, removeCount, PlayerPosition, combination_mask, queueMoGang)) {
             return;
         }
+        // 已有的逐家队列同时服务普通对局和自由模式；空闲摸牌立即入手，
+        // 补花中到达的摸牌等旧手牌收拢完成后再进入独立摸牌区。
+        if (TryEnqueueHandDrawOrFlower(actionType, tileId, PlayerPosition, cut_class, concealedDiscard)) {
+            return;
+        }
         // 从第一张起就入队，完整等待删牌、飞牌与收拢；否则直接启动的出牌不在
         // HasPendingHandAnimWork 的跟踪范围内，下一张会中断同家尚未落地的飞牌。
         if (actionType == "Discard" || actionType == "RecordDiscard") {
+            // 手动牌谱每家串行步进：新出牌开始时立即废弃旧登记，等本次 Spawn 后才允许吃碰。
+            // 已有队列工作时沿用队列的认牌顺序，不提前清掉仍可能被取走的弃牌。
+            if (actionType == "RecordDiscard" && !HasPendingHandAnimWork(PlayerPosition)) {
+                ClearLastDiscard(PlayerPosition);
+            }
             EnqueueDiscardHandWork(PlayerPosition, tileId, cut_class, isRiichi, playCutPhysicsSound, concealedDiscard);
             return;
         }
 
-        var animation = Change3DTileCoroutine(actionType, tileId, removeCount, PlayerPosition, cut_class, combination_mask, isRiichi, playCutPhysicsSound, meldDiscarderPos, meldClaimedTile);
+        var animation = Change3DTileCoroutine(actionType, tileId, removeCount, PlayerPosition, cut_class, combination_mask, isRiichi, playCutPhysicsSound, meldDiscarderPos, meldClaimedTile, concealedDiscard);
         // Live draws also yield before spawning. Settlement must see them as
         // pending work, otherwise a late blank tile can appear after reveal.
         if (IsHandAnimPlayer(PlayerPosition)) {
@@ -649,12 +667,17 @@ public partial class Game3DManager : MonoBehaviour {
     }
 
     /// <summary>牌谱 GotoAction / 切换明牌展示：同步清空并重建 left/top/right 手牌区。</summary>
-    private void InitHandCardsFromRecordImmediate() {
+    private void InitHandCardsFromRecordImmediate() => ReplayFrameLoader.Finish(BuildRecordHands());
+
+    internal System.Collections.IEnumerable BuildRecordHands() {
+        SyncWashizuRecordOrderBeforeAnimation();
+        ClearWashizuPresentation();
         StopAllHandAnimationQueues();
         ClearRecordHandCardsImmediate();
-        RenderRecordPlayerHand("left");
-        RenderRecordPlayerHand("top");
-        RenderRecordPlayerHand("right");
+        foreach (var seat in new[] { "left", "top", "right" }) {
+            foreach (var step in BuildRecordPlayerHand(seat)) yield return step;
+        }
+        RefreshWashizuRecordHands();
     }
 
     private void ClearRecordHandCardsImmediate() {
@@ -676,11 +699,24 @@ public partial class Game3DManager : MonoBehaviour {
         }
     }
 
-    public IEnumerator Change3DTileCoroutine(string actionType, int tileId, int removeCount, string PlayerPosition, bool cut_class, int[] combination_mask, bool isRiichi = false, bool playCutPhysicsSound = false, string meldDiscarderPos = null, int meldClaimedTile = 0) {
+    public IEnumerator Change3DTileCoroutine(string actionType, int tileId, int removeCount, string PlayerPosition, bool cut_class, int[] combination_mask, bool isRiichi = false, bool playCutPhysicsSound = false, string meldDiscarderPos = null, int meldClaimedTile = 0, bool concealedDiscard = false) {
+        var refreshBacks = DuocaiTableIndicators.CaptureHandBacks(PlayerPosition);
+        if(actionType=="GetCard")refreshBacks+=DuocaiTableIndicators.CaptureVisibleDraw(PlayerPosition);
+        var postBacks = DuocaiTableIndicators.CaptureHandBackState(PlayerPosition);
+        return CompleteTileChange(Change3DTileCore(actionType, tileId, removeCount, PlayerPosition, cut_class, combination_mask, isRiichi, playCutPhysicsSound, meldDiscarderPos, meldClaimedTile, concealedDiscard, postBacks), refreshBacks);
+    }
+
+    private static IEnumerator CompleteTileChange(IEnumerator animation, System.Action refreshBacks) {
+        yield return animation;
+        refreshBacks?.Invoke();
+    }
+
+    private IEnumerator Change3DTileCore(string actionType, int tileId, int removeCount, string PlayerPosition, bool cut_class, int[] combination_mask, bool isRiichi, bool playCutPhysicsSound, string meldDiscarderPos, int meldClaimedTile, bool concealedDiscard, int[] duocaiPostBacks) {
         PosPanel3D panel = GetPosPanel(PlayerPosition);
         if (panel == null) {
             yield break;
         }
+        if (actionType != "GetCard") StopHandDrawReflow(PlayerPosition, finish: true);
 
         // 鸣牌保护节奏由服务器驱动：受保护观众的鸣牌帧本身被延迟 gap 后才发出，
         // 客户端到帧即呈现。认走的打牌者+牌张在派发时捕获（meldDiscarderPos/meldClaimedTile），
@@ -697,20 +733,18 @@ public partial class Game3DManager : MonoBehaviour {
 
         if (actionType == "Discard" || actionType == "RecordDiscard") {
             if (IsRecordShowCardsModeActive() && PlayerPosition != "self") {
-                yield return RecordDiscardShowCardsCoroutine(PlayerPosition, tileId, cut_class, isRiichi);
+                yield return RecordDiscardShowCardsCoroutine(PlayerPosition, tileId, cut_class, isRiichi, concealedDiscard, playCutPhysicsSound);
                 yield break;
             }
             if (IsSelfCardsPosition(panel.cardsPosition)) {
                 yield return RemoveSelfHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition);
             }
             else {
-                yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition);
-            }
-            if (playCutPhysicsSound) {
-                SoundManager.Instance.PlayPhysicsSound("cut");
+                yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition, duocaiPostBacks);
             }
             bool moqieGrayOnDiscard = ShouldApplyMoqieDiscardGray(cut_class);
-            yield return Set3DTileCoroutine(tileId, panel.discardsPosition, "Discard", PlayerPosition, moqieGrayOnDiscard, isRiichi: isRiichi);
+            if (playCutPhysicsSound) PlayDiscardSound(PlayerPosition, isRiichi);
+            yield return Set3DTileCoroutine(concealedDiscard ? 0 : tileId, panel.discardsPosition, "Discard", PlayerPosition, moqieGrayOnDiscard, isRiichi: isRiichi);
             if (PlayerPosition != "self" && DiscardSettlePauseSec > 0f) {
                 yield return new WaitForSeconds(DiscardSettlePauseSec);
             }
@@ -721,16 +755,17 @@ public partial class Game3DManager : MonoBehaviour {
         if (actionType == "Buhua") {
             int generation = _handAnimationGeneration;
             if (IsRecordShowCardsModeActive() && PlayerPosition != "self") {
-                yield return RecordBuhuaShowCardsCoroutine(PlayerPosition, tileId, cut_class);
+                yield return RecordBuhuaShowCardsCoroutine(PlayerPosition, tileId, cut_class, concealedDiscard);
                 yield break;
             }
             if (IsSelfCardsPosition(panel.cardsPosition)) {
                 yield return RemoveSelfHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition);
             }
             else {
-                yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition);
+                yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, cut_class, tileId, null, skipRearrange: true, PlayerPosition, duocaiPostBacks);
             }
-            yield return Set3DTileCoroutine(tileId, panel.buhuaPosition, "Buhua", PlayerPosition);
+            yield return Set3DTileCoroutine(concealedDiscard && PlayerPosition != "self" ? 0 : tileId,
+                panel.buhuaPosition, "Buhua", PlayerPosition, privateFace: concealedDiscard);
             // 摸补：摸牌区删花后保留主列与摸牌区间距，不收拢；手补仍收拢主列
             if (!cut_class) {
                 yield return FinishBuhuaHandRearrange(PlayerPosition,
@@ -755,21 +790,21 @@ public partial class Game3DManager : MonoBehaviour {
                 yield return RemoveSelfHandCardsCoroutine(panel.cardsPosition, removeCount, meldCutClass, meldDiscardId, combination_mask, skipRearrange: true, PlayerPosition);
             }
             else {
-                yield return RemoveHandCardsCoroutine(panel.cardsPosition, removeCount, meldCutClass, meldDiscardId, combination_mask, skipRearrange: true, PlayerPosition);
+                yield return RemoveHandCardsCoroutine(panel.cardsPosition, removeCount, meldCutClass, meldDiscardId, combination_mask, skipRearrange: true, PlayerPosition, duocaiPostBacks);
             }
             yield return Rearrange3DCardsWithAnimation(panel.cardsPosition);
         }
     }
 
-    /// <summary>河牌摸切灰显：仅牌谱/观战回放可读 RecordSetting；对局与实时观战不显示。</summary>
+    /// <summary>河牌摸切灰显：牌谱回放以左侧手摸切开关为准，对局以房间 show_moqie_hint 配置为准。</summary>
     private bool ShouldApplyMoqieDiscardGray(bool cutClass) {
         if (!cutClass) return false;
         var recordMgr = GameRecordManager.Instance;
-        if (recordMgr == null || !recordMgr.gameObject.activeSelf || recordMgr.gameRecord == null) {
-            return false;
+        if (recordMgr != null && recordMgr.gameObject.activeSelf && recordMgr.gameRecord != null) {
+            // 牌谱阅览：以左侧手摸切开关为准
+            return RecordSetting.Instance.IsShowMoqieMode;
         }
-        // 牌谱阅览：以左侧手摸切开关为准
-        return RecordSetting.Instance.IsShowMoqieMode;
+        return GameSession.Current.ShowMoqieHint;
     }
 
     // 根据玩家位置获取对应的位置面板
@@ -866,10 +901,12 @@ public partial class Game3DManager : MonoBehaviour {
         RenderRecordPlayerHand(winnerPosition);
     }
 
-    private void RenderRecordPlayerHand(string playerPosition){
+    private void RenderRecordPlayerHand(string playerPosition) => ReplayFrameLoader.Finish(BuildRecordPlayerHand(playerPosition));
+
+    private System.Collections.IEnumerable BuildRecordPlayerHand(string playerPosition) {
         var player = GameRecordManager.Instance.recordPlayer_to_info[playerPosition];
         List<int> handTiles = player.tileList;
-        bool pinDraw = player.showHandDrawSlotActive || player.hasRonWinningTile;
+        bool pinDraw = player.HasSeparateDrawSlot || player.hasRonWinningTile;
         PosPanel3D panel = GetPosPanel(playerPosition);
         ClearPlayerRecordHandObjects(panel);
         bool isShowCardsMode = RecordSetting.Instance.IsShowCardsMode;
@@ -883,11 +920,13 @@ public partial class Game3DManager : MonoBehaviour {
             }
         }
         if (isShowCardsMode && !hasHiddenTiles){
-            LayRecordShowHandTiles(playerPosition, panel.ShowCardsPosition, handTiles, pinDraw, player.hasRonWinningTile);
-            return;
+            foreach (var step in LayRecordShowHandTiles(playerPosition, panel.ShowCardsPosition, handTiles, pinDraw, player.hasRonWinningTile))
+                yield return step;
+            yield break;
         }
         for (int i = 0; i < handTiles.Count; i++){
             Get3DTile(playerPosition,"init");
+            yield return null;
         }
     }
 
@@ -910,6 +949,12 @@ public partial class Game3DManager : MonoBehaviour {
 
     // 清除3D手牌
     public void Clear3DTile(){
+        DuocaiTableIndicators.ResetPendingWallDraws();
+        ClearDuocaiWall();
+        ClearDuocaiDeclaredKongs();
+        ClearSichuanWall();
+        ClearSanhuaWall();
+        ClearWashizuPresentation();
         ClearChangshaOpenKongTilesImmediate();
         ClearAllLastDiscardAndJiagang();
         // 重置组合牌指针
@@ -993,7 +1038,7 @@ public partial class Game3DManager : MonoBehaviour {
     {
         if (parent == null) return;
 
-        // 使用倒序遍历，避免索引变化问题
+        // 倒序遍历，避免索引变化问题
         for (int i = parent.childCount - 1; i >= 0; i--)
         {
             Transform child = parent.GetChild(i);
@@ -1002,6 +1047,72 @@ public partial class Game3DManager : MonoBehaviour {
                 collection.Add(child.gameObject);
             }
         }
+    }
+
+    // ---- ITable3DHost 与统一生命周期调度 ----
+
+    private IRule3DExtension _active3DExtension;
+    private RuleManifest _active3DExtensionManifest;
+    private string _active3DExtensionSubRule;
+
+    public IRule3DExtension Active3DExtension => _active3DExtension;
+    Transform ITable3DHost.RootTransform => transform;
+    bool ITable3DHost.IsActiveAndEnabled => isActiveAndEnabled;
+    float ITable3DHost.CardWidth => cardWidth;
+    float ITable3DHost.ScaledTileSurfaceClearance => ScaledTileSurfaceClearance;
+    PosPanel3D ITable3DHost.GetPanel(string position) => GetPosPanel(position);
+    void ITable3DHost.InitializeTilePlacement() => InitializeTilePlacement();
+    void ITable3DHost.GetTileSurface(out Vector3 point, out Vector3 normal) => GetTileSurface(out point, out normal);
+    Vector3 ITable3DHost.PlaceTileOnTable(Vector3 candidate, Quaternion worldRotation) => PlaceTileOnTable(candidate, worldRotation);
+    Vector3 ITable3DHost.WallSlotPosition(string seat, float centeredStack) => WallSlotPosition(seat, centeredStack);
+    GameObject ITable3DHost.CreateWallTile(Transform root, string tileName, string seat, Vector3 candidate, bool upper, int publicFace)
+        => CreateWallTile(root, tileName, seat, candidate, upper, publicFace);
+    Quaternion ITable3DHost.RiverTileWorldRotation(string seat) => RiverTileWorldRotation(seat);
+    Quaternion ITable3DHost.SelfHandStandingRotation() => SelfHandStandingRotation();
+    float ITable3DHost.SbrWorldWidth(Camera camera, Vector2 screen, float pixels) => SbrWorldWidth(camera, screen, pixels);
+    void ITable3DHost.PlaceSbrPacket(Transform[] tiles, Camera camera, Vector2 screen, float width, float angle, float roll, bool viewerPacket, float stretch)
+        => PlaceSbrPacket(tiles, camera, screen, width, angle, roll, viewerPacket, stretch);
+
+    public void SyncRule3DExtension() {
+        RuleManifest manifest = RuleRegistry.Current;
+        string subRule = RuleRegistry.CurrentSubRule;
+        if (_active3DExtensionManifest == manifest && _active3DExtensionSubRule == subRule) return;
+        _active3DExtension?.Dispose();
+        _active3DExtension = null;
+        _active3DExtensionManifest = manifest;
+        _active3DExtensionSubRule = subRule;
+        if (manifest?.Create3DExtension != null) {
+            _active3DExtension = manifest.Create3DExtension(this);
+            _active3DExtension?.Attach(this);
+            if (isActiveAndEnabled) _active3DExtension?.OnHostEnabled();
+        }
+    }
+
+    private void OnEnable() {
+        RuleRegistry.CurrentChanged -= SyncRule3DExtension;
+        RuleRegistry.CurrentChanged += SyncRule3DExtension;
+        SyncRule3DExtension();
+        OnContactShadowsEnabled();
+        _active3DExtension?.OnHostEnabled();
+    }
+
+    private void LateUpdate() {
+        OnTilePlacementLateTick();
+        _active3DExtension?.OnLateTick();
+    }
+
+    private void OnDisable() {
+        OnTilePlacementDisabled();
+        _active3DExtension?.OnHostDisabled();
+    }
+
+    private void OnDestroy() {
+        RuleRegistry.CurrentChanged -= SyncRule3DExtension;
+        OnContactShadowsDestroyed();
+        _active3DExtension?.Dispose();
+        _active3DExtension = null;
+        _active3DExtensionManifest = null;
+        _active3DExtensionSubRule = null;
     }
 
 }

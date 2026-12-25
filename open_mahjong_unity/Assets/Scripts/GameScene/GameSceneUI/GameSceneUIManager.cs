@@ -73,23 +73,23 @@ public class GameSceneUIManager : MonoBehaviour
     /// <summary>
     /// 显示和牌结算结果
     /// </summary>
-    public void ShowEndResult(int hepai_player_index, Dictionary<int, int> player_to_score, int hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
+    public void ShowEndResult(int hepai_player_index, Dictionary<int, int> player_to_score, double hu_score, string[] hu_fan, string hu_class, int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask, int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null) {
         EndResultPanel.Instance.StartShowResult(hepai_player_index, player_to_score, hu_score, hu_fan, hu_class, hepai_player_hand, hepai_player_huapai, hepai_player_combination_mask, base_fu, fu_fan_list, riichiExtras);
     }
 
     /// <summary>
-    /// 牌谱回放结算展示（和牌）。观战模式下不显示确认按钮，由 end tick 驱动进入下一局。
+    /// 牌谱和牌展示。延时直播由观战时间轴驱动，观众不发送准备操作。
     /// </summary>
-    public void ShowRecordResult(int hepai_player_index, int hu_score, string[] hu_fan, string hu_class, string roomType,
+    public void ShowRecordResult(int hepai_player_index, double hu_score, string[] hu_fan, string hu_class, string roomType,
         Dictionary<int, string> indexToPosition, Dictionary<string, string> positionToUsername,
         int[] hepai_player_hand, int[] hepai_player_huapai, int[][] hepai_player_combination_mask,
         Dictionary<int, int> player_to_score_before, Dictionary<int, int> player_to_score_after, bool isSpectator = false,
         int? base_fu = null, string[] fu_fan_list = null, RiichiEndResultExtras riichiExtras = null,
-        int[] changshaBirdTiles = null) {
+        int[] changshaBirdTiles = null, int actualWinningTile = 0, int publicBaoTile = 0) {
         EndResultPanel.Instance.StartRecordResult(hepai_player_index, hu_score, hu_fan, hu_class, roomType,
             indexToPosition, positionToUsername, hepai_player_hand, hepai_player_huapai, hepai_player_combination_mask,
             player_to_score_before, player_to_score_after, isSpectator, base_fu, fu_fan_list, riichiExtras,
-            changshaBirdTiles);
+            changshaBirdTiles, actualWinningTile, publicBaoTile);
     }
 
     /// <summary>
@@ -127,9 +127,11 @@ public class GameSceneUIManager : MonoBehaviour
     /// <summary>
     /// 显示游戏结束面板
     /// </summary>
-    public void ShowEndGame(string master_seed, string commitment, string salt, Dictionary<string, Dictionary<string, object>> player_final_data)
+    public void ShowEndGame(string master_seed, string commitment, string salt, Dictionary<string, Dictionary<string, object>> player_final_data, SichuanMatchSettlementInfo sichuanMatch = null)
     {
-        EndGamePanel.Instance.ShowGameEndPanel(master_seed, commitment, salt, player_final_data);
+        UnlimitedRoundPanel.Instance?.ResetState();
+        ExitButtonManager.Instance?.HideAll();
+        EndGamePanel.Instance.ShowGameEndPanel(master_seed, commitment, salt, player_final_data, sichuanMatch);
     }
 
     /// <summary>
@@ -171,7 +173,9 @@ public class GameSceneUIManager : MonoBehaviour
     /// <summary>
     /// 初始化游戏开始（清空临时面板并显示自动行为组件）
     /// </summary>
-    public void InitGameStart() {
+    public void InitGameStart(bool isNewMatch = false, bool hasFlowers = true) {
+        RoundEndPresentation.Instance?.StopActiveSequence();
+        RoundEndPresentation.Instance?.ResetSichuanEndgameQueue();
         EndResultPanel.Instance.ClearEndResultPanel(); // 清空和牌结算面板
         EndGamePanel.Instance.ClearEndGamePanel();       // 清空游戏结束面板
         SwitchSeatPanel.Instance.ClearSwitchSeatPanel(); // 清空换位面板
@@ -184,7 +188,7 @@ public class GameSceneUIManager : MonoBehaviour
         TipsBlock.Instance.HideTipsBlock(); // 隐藏提示面板
         TipsContainer.Instance.HideTips(); // 隐藏提示容器
         AutoAction.Instance.gameObject.SetActive(true);
-        AutoAction.Instance.Initialize(); // 初始化自动行为组件
+        AutoAction.Instance.Initialize(isNewMatch, hasFlowers); // 初始化自动行为组件
         RecordSetting.Instance.gameObject.SetActive(false);
         // 自定义房间对局显示投票暂停/结束按钮；匹配对局/其它模式隐藏全部退出按钮
         bool isCustomRoom = NormalGameStateManager.Instance.roomType == "custom";
@@ -195,7 +199,9 @@ public class GameSceneUIManager : MonoBehaviour
     }
 
     /// <summary>实时观战进入对局：清空临时面板，仅显示自动排列手牌。</summary>
-    public void InitRealtimeSpectatorStart() {
+    public void InitRealtimeSpectatorStart(bool isNewMatch = false) {
+        RoundEndPresentation.Instance?.StopActiveSequence();
+        RoundEndPresentation.Instance?.ResetSichuanEndgameQueue();
         ResetRealtimeSpectatorUi();
         EndResultPanel.Instance.ClearEndResultPanel();
         EndGamePanel.Instance.ClearEndGamePanel();
@@ -208,13 +214,14 @@ public class GameSceneUIManager : MonoBehaviour
         ClearScoreRecordUi();
         TipsBlock.Instance.HideTipsBlock();
         TipsContainer.Instance.HideTips();
-        AutoAction.Instance.InitializeForSpectator();
+        AutoAction.Instance.InitializeForSpectator(isNewMatch);
         RecordSetting.Instance.gameObject.SetActive(false);
         ExitButtonManager.Instance.ShowForRealtimeSpectator();
         RoundEndPresentation.Instance.ShowSelfGameplayControlAndResyncHand3D();
     }
 
     public void InitGameRecord() {
+        UnlimitedRoundPanel.Instance?.ResetState();
         ResetRealtimeSpectatorUi();
         EndResultPanel.Instance?.ClearEndResultPanel();
         EndGamePanel.Instance?.ClearEndGamePanel();

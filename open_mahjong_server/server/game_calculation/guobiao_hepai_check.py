@@ -412,35 +412,36 @@ class Chinese_Hepai_Check:
         if player_tiles.complete_step == 14:
             check_done_list.append(player_tiles)
             return
-        # 如果牌型没有组合,为节约性能 如果卡牌有不相邻的七组卡牌 说明无法和牌 直接返回False
-        elif player_tiles.complete_step == 0:
-            if not self.normal_check_block(player_tiles):
-                return
 
-        # 获取所有的雀头可能以及没有雀头的情况
-        all_list = self.normal_check_traverse_quetou(player_tiles)
+        if player_tiles.complete_step + len(player_tiles.hand_tiles) != 14:
+            return
+
+        from .standard_solver import standard_combination_codes
+
+        comb_lists = standard_combination_codes(
+            player_tiles.hand_tiles,
+            player_tiles.combination_list,
+            kezi_prefix="K",
+            shunzi_prefix="S",
+            quetou_prefix="q",
+        )
+        if not comb_lists:
+            return
+
+        seen = set()
         end_list = []
-        self.debug_print("所有雀头可能",[i.hand_tiles for i in all_list])
-        # 345567
-        count_count = 0
-        while all_list:
-            count_count += 1
-            temp_list = all_list.pop()
-            # 使用temp_list而不是player_tiles
-            self.normal_check_traverse_kezi(temp_list, all_list)
-            self.normal_check_traverse_dazi(temp_list, all_list)
-            if temp_list.complete_step == 14:
-                end_list.append(temp_list)
-        
-        self.debug_print("计算次数：",count_count)
-        combination_class = None
-        temp_list = []
-        for i in end_list:
-            i.combination_list.sort()
-            if i.combination_list != combination_class:
-                combination_class = i.combination_list
-                temp_list.append(i)
-        end_list = temp_list
+        base_fans = player_tiles.fan_list
+        init_comb_count = getattr(player_tiles, "initial_combination_count", len(player_tiles.combination_list))
+        for comb in comb_lists:
+            key = tuple(comb)
+            if key in seen:
+                continue
+            seen.add(key)
+            done = PlayerTiles([], comb, 14)
+            done.initial_combination_count = init_comb_count
+            if base_fans:
+                done.fan_list = base_fans[:]
+            end_list.append(done)
 
         self.debug_print("和牌类型的数量:", len(end_list))
         for i in end_list:
@@ -1023,7 +1024,9 @@ class Chinese_Hepai_Check:
                     player_tiles.fan_list.append("haidilaoyue") # 海底捞月（牌墙空荣和）
                 case "点和":
                     self.debug_print(player_tiles.combination_list)
-                    if combination_str != "" and all(i not in ["S","K","G","z"] for i in combination_str) and "和单张" in way_to_hepai:
+                    if (player_tiles.initial_combination_count == 4
+                            and all(i not in ["S","K","G","z"] for i in combination_str)
+                            and f"q{get_tile}" in player_tiles.combination_list):
                         player_tiles.fan_list.append("quanqiuren") # 全求人
                     elif combination_str.count("s") + combination_str.count("k") + combination_str.count("g") == 0:
                         player_tiles.fan_list.append("menqianqing") # 门前清
@@ -1250,13 +1253,13 @@ class Chinese_Hepai_Check:
         """
         return fan_score, fan_count_list
 
-    def fan_count(self, player_tiles: PlayerTiles,get_tile,way_to_hepai):
+    def fan_count(self, player_tiles: PlayerTiles,get_tile,way_to_hepai, *, resolved_ron=False):
 
         # 判断前处理 处理get_tile
         zimo_or_not = False
         if any(i in ["last_deal", "妙手回春", "自摸", "杠上开花"] for i in way_to_hepai):
             zimo_or_not = True
-        if zimo_or_not == False:
+        if zimo_or_not == False and not resolved_ron:
             # 如果和牌张来自外部 暗杠转为明杠 暗刻转为明刻 暗顺明顺仅用于标识是否副露 不用转换 标记暗转明用于后续计算门前清
             for i in player_tiles.combination_list:
                 if i == f"G{get_tile}":
@@ -1293,7 +1296,7 @@ class Chinese_Hepai_Check:
             for i in player_tiles.combination_list:
                 if i in self.combination_to_tiles_dict:
                     hand_tiles_list.extend(self.combination_to_tiles_dict[i])
-                hand_tiles_list.sort()
+            hand_tiles_list.sort()
         # 七对子没有组合映射,全不靠和七星不靠没有手牌映射,正常型和组合龙正常建立组合映射和手牌映射
         for i in player_tiles.combination_list:
             combination_str += i

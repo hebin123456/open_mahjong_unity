@@ -2,9 +2,12 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 import logging
 from ..public.logic_common import back_current_num
+from ..public.tail_wall import UpperFirstTail
+
 logger = logging.getLogger(__name__)
 
-class HandFlow:
+
+class HandFlow(UpperFirstTail):
     def begin_hand_action(self, player_index: Optional[int] = None, *, is_get_gang_tile: bool = False) -> dict:
         """Refresh waiting cache and return actions after a draw or supplement draw."""
         player_index = self.current_player_index if player_index is None else player_index
@@ -588,7 +591,7 @@ class HandFlow:
 
     def _select_discard_claim(self, discarder_index: int, responses: Dict[int, str]) -> Optional[tuple[int, str]]:
         candidates: list[tuple[int, int, int, str]] = []
-        fixed_next_player = (discarder_index + 1) % 4
+        fixed_next_player = (discarder_index + 1) % self.seat_count
         priority = {
             "gang": 2,
             "peng": 2,
@@ -603,7 +606,7 @@ class HandFlow:
                 continue
             if action.startswith("chi") and player_index != fixed_next_player:
                 continue
-            distance = (player_index - discarder_index) % 4
+            distance = (player_index - discarder_index) % self.seat_count
             candidates.append((-priority[action], distance, player_index, action))
         if not candidates:
             return None
@@ -611,9 +614,8 @@ class HandFlow:
         return player_index, action
 
 
-    @staticmethod
-    def _response_order_after(from_index: int, responses: Dict[int, str]) -> list[int]:
-        return sorted(responses, key=lambda player_index: (player_index - from_index) % 4)
+    def _response_order_after(self, from_index: int, responses: Dict[int, str]) -> list[int]:
+        return sorted(responses, key=lambda player_index: (player_index - from_index) % self.seat_count)
 
 
     def _apply_discard_claim(self, player: ZhongyongPlayer, tile: int, action: str) -> tuple[str, list[int]]:
@@ -753,7 +755,7 @@ class HandFlow:
             self.game_status = "END"
             raise ValueError("Cannot draw a supplement tile when the wall is empty.")
         self.current_player_index = player_index
-        drawn_tile = self.tiles_list.pop()
+        drawn_tile = self._pop_tail_upper_first()
         self.player_list[player_index].hand_tiles.append(drawn_tile)
         self.player_list[player_index].has_draw_slot = True
         self.game_status = "waiting_hand_action"

@@ -1,6 +1,8 @@
 # 数据路由处理器
 import logging
 import asyncio
+from .statistics_catalog import normalize_match_type
+from .duplicate_walls import DuplicateRecordLockedError
 from functools import partial
 from ..response import Response, Rule_stats_response, Player_stats_info, Record_info, Record_detail, Player_record_info, Player_info_response, UserSettings, LeaderboardEntry
 
@@ -51,6 +53,8 @@ async def handle_data_message(game_server, Connect_id: str, message: dict, webso
         await handle_update_record_note(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_guobiao_stats":
         await handle_get_guobiao_stats(game_server, Connect_id, message, websocket)
+    elif message_type == "data/get_player_info_by_name":
+        await handle_get_player_info_by_name(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_player_recent_records":
         await handle_get_player_recent_records(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_riichi_stats":
@@ -59,8 +63,6 @@ async def handle_data_message(game_server, Connect_id: str, message: dict, webso
         await handle_get_qingque_stats(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_classical_stats":
         await handle_get_classical_stats(game_server, Connect_id, message, websocket)
-    elif message_type == "data/get_jiandan_stats":
-        await handle_get_jiandan_stats(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_rule_stats":
         await handle_get_rule_stats(game_server, Connect_id, message, websocket)
     elif message_type == "data/get_leaderboard":
@@ -99,7 +101,7 @@ async def handle_get_player_recent_records(game_server, Connect_id: str, message
             user_id=target_user_id, request_id=request_id, rules=rules,
         ),
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 
 async def handle_get_record_list(game_server, Connect_id: str, message: dict, websocket):
@@ -127,26 +129,14 @@ async def handle_get_record_list(game_server, Connect_id: str, message: dict, we
         )
         record_list = []
         for game_record in records:
-            players_info = []
-            for player_data in game_record['players']:
-                players_info.append(Player_record_info(
-                    user_id=player_data['user_id'],
-                    username=player_data['username'],
-                    score=player_data['score'],
-                    rank=player_data['rank'],
-                    original_player_index=player_data.get('original_player_index'),
-                    title_used=player_data.get('title_used'),
-                    character_used=player_data.get('character_used'),
-                    profile_used=player_data.get('profile_used'),
-                    avatar_frame_used=player_data.get('avatar_frame_used',0),
-                    voice_used=player_data.get('voice_used')
-                ))
-            
+            players_info = [Player_record_info(**p) for p in game_record["players"]]
+
             record_info = Record_info(
+                match_summary=game_record.get("match_summary"),
                 game_id=game_record['game_id'],
                 rule=game_record['rule'],
                 sub_rule=game_record.get('sub_rule'),
-                match_type=game_record.get('match_type'),
+                match_type=normalize_match_type(game_record.get('match_type'), game_record.get('sub_rule')),
                 created_at=game_record['created_at'],
                 players=players_info,
                 is_favorite=bool(game_record.get('is_favorite')),
@@ -166,7 +156,7 @@ async def handle_get_record_list(game_server, Connect_id: str, message: dict, we
             success=False,
             message="用户未登录"
         )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_update_record_favorite(game_server, Connect_id: str, message: dict, websocket):
     """处理更新牌谱收藏请求"""
@@ -177,7 +167,7 @@ async def handle_update_record_favorite(game_server, Connect_id: str, message: d
             success=False,
             message="用户未登录",
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
 
     game_id = (message.get("game_id") or "").strip()
@@ -190,7 +180,7 @@ async def handle_update_record_favorite(game_server, Connect_id: str, message: d
         game_id=game_id,
         is_favorite=result.get("is_favorite", False),
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_update_record_note(game_server, Connect_id: str, message: dict, websocket):
     """处理更新牌谱备注请求"""
@@ -201,7 +191,7 @@ async def handle_update_record_note(game_server, Connect_id: str, message: dict,
             success=False,
             message="用户未登录",
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
 
     game_id = (message.get("game_id") or "").strip()
@@ -218,7 +208,7 @@ async def handle_update_record_note(game_server, Connect_id: str, message: dict,
         game_id=game_id,
         note=result.get("note", ""),
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_get_rule_stats(game_server, connect_id, message, websocket):
     from .get_rule_stats import get_custom_rule_history, validate_selection
@@ -248,7 +238,7 @@ async def handle_get_rule_stats(game_server, connect_id, message, websocket):
     except Exception:
         logger.exception("获取自定义玩法统计失败")
         response.message = "获取统计失败，请重试"
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 
 async def handle_get_ranked_stats(game_server, connect_id, message, websocket):
@@ -268,17 +258,16 @@ async def handle_get_ranked_stats(game_server, connect_id, message, websocket):
                 uid = int(message.get('userid',player.user_id))
                 rows = await _run_record_read(get_ranked_history, game_server.db_manager, uid, rule)
                 fans = {}
-                if rule in ('riichi', 'riichi_sanma'):
-                    fans = await _run_record_read(get_riichi_fan_stats_total, game_server.db_manager, uid, ranked=True, sanma=rule == 'riichi_sanma')
-                elif rule == 'qingque':
-                    fans = await _run_record_read(get_qingque_fan_stats_total, game_server.db_manager, uid, ranked=True)
+                for row in rows:
+                    for key, value in (row.get("fan_stats") or {}).items():
+                        fans[key] = fans.get(key, 0) + value
                 response.rule_stats = Rule_stats_response(rule=rule, history_stats=[Player_stats_info(**r) for r in rows], total_fan_stats={}, ranked_fan_stats=fans)
                 response.success = True
                 response.message = '匹配统计已更新'
     except Exception:
         logger.exception('获取匹配统计失败')
         response.message = '获取匹配统计失败，请重试'
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 
 async def handle_get_rank_record_list(game_server, Connect_id: str, message: dict, websocket):
@@ -301,14 +290,14 @@ async def handle_get_rank_record_list(game_server, Connect_id: str, message: dic
             records = await _run_record_read(game_server.db_manager.get_rank_record_list, limit=limit, rule=rule)
             response.record_list = [Record_info(
                 game_id=r['game_id'], rule=r.get('rule') or '', sub_rule=r.get('sub_rule'),
-                match_type=r.get('match_type'), match_queue_type=r.get('match_queue_type'),
+                match_type=normalize_match_type(r.get('match_type'), r.get('sub_rule')), match_queue_type=r.get('match_queue_type'),
                 created_at=r.get('created_at') or '', players=[Player_record_info(**p) for p in r.get('players',[])]) for r in records]
             response.success = True
             response.message = f"获取到 {len(records)} 局对局"
     except Exception:
         logger.exception("读取规则对局失败")
         response.message = "读取最近对局失败，请重试"
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 
 async def handle_get_leaderboard(game_server, Connect_id: str, message: dict, websocket):
@@ -324,14 +313,17 @@ async def handle_get_leaderboard(game_server, Connect_id: str, message: dict, we
         elif not isinstance(rule,str) or rule not in RULES:
             response.message = "不支持的匹配规则"
         else:
-            rows = await _run_record_read(game_server.db_manager.get_rule_leaderboard, rule=rule)
-            response.leaderboard_list = [LeaderboardEntry(**row) for row in rows]
+            rows = await _run_record_read(game_server.db_manager.get_rule_leaderboard, rule=rule, limit=1000)
+            response.leaderboard_self_position = next(
+                (row["rank_position"] for row in rows if row["user_id"] == player.user_id), None
+            )
+            response.leaderboard_list = [LeaderboardEntry(**row) for row in rows[:100]]
             response.success = True
-            response.message = f"获取到 {len(rows)} 名排行榜玩家"
+            response.message = f"获取到 {len(response.leaderboard_list)} 名排行榜玩家"
     except Exception:
         logger.exception("读取规则排行榜失败")
         response.message = "读取排行榜失败，请重试"
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_get_record_by_id(game_server, Connect_id: str, message: dict, websocket):
     """处理按ID获取完整牌谱记录请求"""
@@ -342,7 +334,7 @@ async def handle_get_record_by_id(game_server, Connect_id: str, message: dict, w
             success=False,
             message="用户未登录"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
     
     game_id = message.get("game_id", "").strip()
@@ -352,10 +344,19 @@ async def handle_get_record_by_id(game_server, Connect_id: str, message: dict, w
             success=False,
             message="缺少牌谱ID"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
     
-    result = await _run_record_read(game_server.db_manager.get_record_by_id, game_id)
+    try:
+        result = await _run_record_read(game_server.db_manager.get_record_by_id, game_id)
+    except DuplicateRecordLockedError as error:
+        response = Response(
+            type="data/get_record_by_id",
+            success=False,
+            message=str(error),
+        )
+        await websocket.send_json(response.model_dump(exclude_none=True))
+        return
     if result is None:
         response = Response(
             type="data/get_record_by_id",
@@ -363,29 +364,20 @@ async def handle_get_record_by_id(game_server, Connect_id: str, message: dict, w
             message=f"未找到牌谱 {game_id}"
         )
     else:
-        players_info = []
-        for p in result['players']:
-            players_info.append(Player_record_info(
-                user_id=p['user_id'],
-                username=p['username'],
-                score=p['score'],
-                rank=p['rank'],
-                original_player_index=p.get('original_player_index'),
-                title_used=p.get('title_used'),
-                character_used=p.get('character_used'),
-                profile_used=p.get('profile_used'),
-                avatar_frame_used=p.get('avatar_frame_used',0),
-                voice_used=p.get('voice_used')
-            ))
-        
+        players_info = [Player_record_info(**p) for p in result["players"]]
+
         detail = Record_detail(
             game_id=result['game_id'],
             cloud_saved=True,
-            rule=result['rule'],
+            room_type=result.get('room_type'),
+            match_type=result.get('match_type'),
+            rule=result.get('rule') or '',
             sub_rule=result.get('sub_rule'),
             record=result['record'],
             created_at=result['created_at'],
-            players=players_info
+            players=players_info,
+            selected_table_id=result.get("selected_table_id"),
+            legacy_cursor_map=result.get("legacy_cursor_map")
         )
         response = Response(
             type="data/get_record_by_id",
@@ -393,20 +385,40 @@ async def handle_get_record_by_id(game_server, Connect_id: str, message: dict, w
             message="获取牌谱成功",
             record_detail=detail
         )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
-async def handle_get_guobiao_stats(game_server, Connect_id: str, message: dict, websocket):
+async def handle_get_player_info_by_name(game_server, Connect_id: str, message: dict, websocket):
+    """Resolve legacy chat senders without interpreting numeric usernames as IDs."""
+    username = message.get("username")
+    player = (game_server.db_manager.get_user_by_username(username)
+              if isinstance(username, str) and username.strip() else None)
+    if player is None:
+        response = Response(
+            type="data/get_player_info_by_name", success=False,
+            message="未找到该玩家，用户名可能已变更",
+            data_request_id=message.get("data_request_id"))
+        await websocket.send_json(response.model_dump(exclude_none=True))
+        return
+    await handle_get_guobiao_stats(game_server, Connect_id, {
+        "userid": player["user_id"], "need_player_info": True,
+        "data_request_id": message.get("data_request_id")
+    }, websocket, response_type="data/get_player_info_by_name")
+
+
+async def handle_get_guobiao_stats(game_server, Connect_id: str, message: dict, websocket,
+                                  *, response_type="data/get_guobiao_stats"):
     """处理获取国标统计数据请求"""
     from .guobiao.get_guobiao_stats import get_guobiao_history_stats
     try:
         target_user_id = int(message.get("userid"))
     except (ValueError, TypeError):
         response = Response(
-            type="data/get_guobiao_stats",
+            type=response_type,
+            data_request_id=message.get("data_request_id"),
             success=False,
             message="无效的用户ID"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
     
     # 检查是否需要玩家信息
@@ -475,13 +487,14 @@ async def handle_get_guobiao_stats(game_server, Connect_id: str, message: dict, 
     )
     
     response = Response(
-        type="data/get_guobiao_stats",
+        type=response_type,
+        data_request_id=message.get("data_request_id"),
         success=True,
         message="获取国标统计数据成功",
         rule_stats=rule_stats_response,
         player_info=player_info
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_get_riichi_stats(game_server, Connect_id: str, message: dict, websocket):
     """读取日麻逐局摘要，返回局制、行为、流局、点数及役种统计。"""
@@ -493,7 +506,7 @@ async def handle_get_riichi_stats(game_server, Connect_id: str, message: dict, w
             success=False,
             message="无效的用户ID"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
     
     # 检查是否需要玩家信息
@@ -542,7 +555,7 @@ async def handle_get_riichi_stats(game_server, Connect_id: str, message: dict, w
         rule_stats=rule_stats_response,
         player_info=player_info
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_get_qingque_stats(game_server, Connect_id: str, message: dict, websocket):
     """处理获取青雀统计数据请求"""
@@ -555,7 +568,7 @@ async def handle_get_qingque_stats(game_server, Connect_id: str, message: dict, 
             success=False,
             message="无效的用户ID"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
     
     # 检查是否需要玩家信息
@@ -625,7 +638,7 @@ async def handle_get_qingque_stats(game_server, Connect_id: str, message: dict, 
         rule_stats=rule_stats_response,
         player_info=player_info
     )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))
 
 async def handle_get_classical_stats(game_server, Connect_id: str, message: dict, websocket):
     """处理获取古典麻将统计数据请求"""
@@ -638,7 +651,7 @@ async def handle_get_classical_stats(game_server, Connect_id: str, message: dict
             success=False,
             message="无效的用户ID"
         )
-        await websocket.send_json(response.dict(exclude_none=True))
+        await websocket.send_json(response.model_dump(exclude_none=True))
         return
 
     need_player_info = message.get("need_player_info", False)
@@ -704,82 +717,4 @@ async def handle_get_classical_stats(game_server, Connect_id: str, message: dict
         rule_stats=rule_stats_response,
         player_info=player_info
     )
-    await websocket.send_json(response.dict(exclude_none=True))
-
-
-async def handle_get_jiandan_stats(game_server, Connect_id: str, message: dict, websocket):
-    """Handle the Jiandan player statistics request."""
-    from .jiandan.get_jiandan_stats import (
-        get_jiandan_fan_stats_total,
-        get_jiandan_history_stats,
-    )
-
-    try:
-        target_user_id = int(message.get("userid"))
-    except (ValueError, TypeError):
-        response = Response(
-            type="data/get_jiandan_stats",
-            success=False,
-            message="无效的用户ID",
-        )
-        await websocket.send_json(response.dict(exclude_none=True))
-        return
-
-    need_player_info = message.get("need_player_info", False)
-    player_info = None
-    if need_player_info:
-        user_settings_data = game_server.db_manager.get_user_settings(target_user_id)
-        if user_settings_data:
-            rank_data = game_server.db_manager.get_rank_data(target_user_id)
-            player_info = Player_info_response(
-                user_id=target_user_id,
-                user_settings=UserSettings(
-                    user_id=user_settings_data.get("user_id"),
-                    username=user_settings_data.get("username"),
-                    title_id=user_settings_data.get("title_id"),
-                    profile_image_id=user_settings_data.get("profile_image_id"),
-                    avatar_frame_id=user_settings_data.get("avatar_frame_id", 0),
-                    character_id=user_settings_data.get("character_id"),
-                    voice_id=user_settings_data.get("voice_id"),
-                ),
-                gb_stats=[],
-                jp_stats=[],
-                ratings=rank_data.get('ratings', {}) if rank_data else {},
-                guobiao_rank=rank_data.get("guobiao_rank", "10级") if rank_data else "10级",
-                guobiao_score=rank_data.get("guobiao_score", 0.0) if rank_data else 0.0,
-            )
-
-    history_stats_list = [
-        Player_stats_info(
-            rule=stats_row.get("rule", "jiandan"),
-            mode=stats_row.get("mode"),
-            total_games=stats_row.get("total_games"),
-            total_rounds=stats_row.get("total_rounds"),
-            win_count=stats_row.get("win_count"),
-            self_draw_count=stats_row.get("self_draw_count"),
-            deal_in_count=stats_row.get("deal_in_count"),
-            total_fan_score=stats_row.get("total_fan_score"),
-            total_win_turn=stats_row.get("total_win_turn"),
-            total_fangchong_score=stats_row.get("total_fangchong_score"),
-            first_place_count=stats_row.get("first_place_count"),
-            second_place_count=stats_row.get("second_place_count"),
-            third_place_count=stats_row.get("third_place_count"),
-            fourth_place_count=stats_row.get("fourth_place_count"),
-            fulu_round_count=stats_row.get("fulu_round_count"),
-            fan_stats=None,
-        )
-        for stats_row in get_jiandan_history_stats(game_server.db_manager, target_user_id)
-    ]
-    rule_stats_response = Rule_stats_response(
-        rule="jiandan",
-        history_stats=history_stats_list,
-        total_fan_stats=get_jiandan_fan_stats_total(game_server.db_manager, target_user_id),
-    )
-    response = Response(
-        type="data/get_jiandan_stats",
-        success=True,
-        message="获取南雀统计数据成功",
-        rule_stats=rule_stats_response,
-        player_info=player_info,
-    )
-    await websocket.send_json(response.dict(exclude_none=True))
+    await websocket.send_json(response.model_dump(exclude_none=True))

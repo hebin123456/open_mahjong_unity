@@ -35,6 +35,8 @@ public partial class BoardCanvas : MonoBehaviour {
     };
 
     public static BoardCanvas Instance { get; private set; }
+    public bool HasDealerState { get; private set; }
+    public string DealerPosition { get; private set; }
     private Dictionary<TMP_Text, string> originalScores = new Dictionary<TMP_Text, string>(); // 运行时临时还原用（每次展示前由 baseline 复制）
 
     // 基准分数（永远保存“真实分数”，不允许被分差文本污染）
@@ -50,7 +52,59 @@ public partial class BoardCanvas : MonoBehaviour {
         Instance = this;
     }
 
+    private void OnEnable() {
+        ConfigManager.OnLanguageChanged += RefreshSeatWindLabels;
+        RefreshSeatWindLabels();
+    }
+
+    private void OnDisable() {
+        ConfigManager.OnLanguageChanged -= RefreshSeatWindLabels;
+    }
+
+    private void RefreshSeatWindLabels() {
+        RefreshSeatWindLabel(player_self_index);
+        RefreshSeatWindLabel(player_left_index);
+        RefreshSeatWindLabel(player_top_index);
+        RefreshSeatWindLabel(player_right_index);
+    }
+
+    private static void RefreshSeatWindLabel(TMP_Text label) {
+        if (!label) return;
+        var binding = label.GetComponent<LocalizedPlatformLabel>();
+        SetSeatWindLabel(label, binding && !string.IsNullOrEmpty(binding.Source) ? binding.Source : label.text);
+    }
+
+    private static void SetSeatWindLabel(TMP_Text label, string wind) {
+        if (!label) return;
+        string key = TableText.SeatWindKey(wind);
+        TableText.Set(label, key);
+        var binding = label.GetComponent<LocalizedPlatformLabel>();
+        // This presenter owns only the four compact badges. Keep their source keys for dealer detection.
+        binding.followSourceChanges = false;
+        binding.enabled = false;
+        int index = key == "table.wind.east" ? 0 : key == "table.wind.south" ? 1
+            : key == "table.wind.west" ? 2 : key == "table.wind.north" ? 3 : -1;
+        string initials = (ConfigManager.CurrentLanguage == AppLanguage.French || ConfigManager.CurrentLanguage == AppLanguage.Spanish) ? "ESON"
+            : ConfigManager.CurrentLanguage == AppLanguage.German ? "OSWN"
+            : ConfigManager.CurrentLanguage == AppLanguage.Russian ? "ВЮЗС" : null;
+        if (index >= 0 && initials != null) label.text = initials[index].ToString();
+    }
+
+    private string SeatWindText(int playerIndex) {
+        // 方位由服务器座位决定；川麻换庄不改变东南西北身份。
+        return PositionToChineseCharacter.TryGetValue(playerIndex, out string text) ? text : "?";
+    }
+
+    private void SetDealerSeat(int? dealerIndex, Dictionary<int, string> indexToPosition, string roomRule = null) {
+        HasDealerState = indexToPosition != null;
+        // 只有庄家固定为逻辑东位的旧国标/日麻快照可省略庄位；川麻等规则不得猜测。
+        if (!dealerIndex.HasValue && (roomRule == "guobiao" || roomRule == "riichi")) dealerIndex = 0;
+        DealerPosition = dealerIndex.HasValue && indexToPosition != null && indexToPosition.TryGetValue(dealerIndex.Value, out string position)
+            ? position : null;
+    }
+
     public void InitializeBoardInfo(GameInfo gameInfo,Dictionary<int, string> indexToPosition){
+        SetDealerSeat(gameInfo.dealer_index, indexToPosition, gameInfo.room_rule);
         // 换位/新局会关掉黄条但不清缓存；同座首行动会因 shownCurrentPlayer 早退导致指示不亮
         CoroutineManager.Instance?.StopNamed(CoroutineKeys.BoardCurrentFlash);
         shownCurrentPlayer = null;
@@ -59,34 +113,35 @@ public partial class BoardCanvas : MonoBehaviour {
         // 设置玩家位置、分数、索引(东南西北)、回合标记
         foreach (var player in gameInfo.players_info){
             if (!indexToPosition.TryGetValue(player.player_index, out string position)) continue;
+            string wind = SeatWindText(player.player_index);
             if (position == "self"){ // 通过player_index确定玩家位置
                 player_self_score.text = player.score.ToString(); // 设置玩家分数
-                player_self_index.text = PositionToChineseCharacter[player.player_index]; // 设置玩家索引
+                SetSeatWindLabel(player_self_index, wind);
                 player_self_current_image.gameObject.SetActive(false); // 设置玩家回合标记
             } else if (position == "left"){
                 player_left_score.text = player.score.ToString();
-                player_left_index.text = PositionToChineseCharacter[player.player_index];
+                SetSeatWindLabel(player_left_index, wind);
                 player_left_current_image.gameObject.SetActive(false);
             } else if (position == "top"){
                 player_top_score.text = player.score.ToString();
-                player_top_index.text = PositionToChineseCharacter[player.player_index];
+                SetSeatWindLabel(player_top_index, wind);
                 player_top_current_image.gameObject.SetActive(false);
             } else if (position == "right"){
                 player_right_score.text = player.score.ToString();
-                player_right_index.text = PositionToChineseCharacter[player.player_index];
+                SetSeatWindLabel(player_right_index, wind);
                 player_right_current_image.gameObject.SetActive(false);
             }
         }
         ApplyOccupiedSeatClusters(indexToPosition);
 
         // 设置剩余牌数
-        remiansTilesText.text = $"余:{gameInfo.tile_count}";
+        TableText.Set(remiansTilesText, $"余:{gameInfo.tile_count}");
 
         // 所有规则统一经过 RoundTextDictionary；新增规则只登记一处局名映射，
         // 中心盘不再维护一份容易漏项的规则分支。
-        CurrentRoundText.text = RoundTextDictionary.GetRoundName(
-            gameInfo.room_rule,
-            gameInfo.current_round);
+        TableText.Set(CurrentRoundText, RoundTextDictionary.GetRoundName(
+            string.IsNullOrEmpty(gameInfo.sub_rule) ? gameInfo.room_rule : gameInfo.sub_rule,
+            gameInfo.current_round));
     }
 
     // 从牌谱记录初始化中心盘信息
@@ -96,8 +151,11 @@ public partial class BoardCanvas : MonoBehaviour {
         Dictionary<int, int> userIdToScore,
         string roomType,
         int currentRound,
-        int remainTiles
+        int remainTiles,
+        string subRule = null,
+        int? dealerIndex = null
     ) {
+        SetDealerSeat(dealerIndex, indexToPosition, roomType);
         CoroutineManager.Instance?.StopNamed(CoroutineKeys.BoardCurrentFlash);
         shownCurrentPlayer = null;
 
@@ -110,30 +168,30 @@ public partial class BoardCanvas : MonoBehaviour {
             if (userIdToScore != null && userIdToScore.TryGetValue(recordPlayer.userId, out int parsedScore)) {
                 score = parsedScore;
             }
-            string playerIndexText = PositionToChineseCharacter.TryGetValue(recordPlayer.playerIndex, out string indexText) ? indexText : "?";
+            string playerIndexText = SeatWindText(recordPlayer.playerIndex);
 
             if (position == "self") {
                 player_self_score.text = score.ToString();
-                player_self_index.text = playerIndexText;
+                SetSeatWindLabel(player_self_index, playerIndexText);
                 player_self_current_image.gameObject.SetActive(false);
             } else if (position == "left") {
                 player_left_score.text = score.ToString();
-                player_left_index.text = playerIndexText;
+                SetSeatWindLabel(player_left_index, playerIndexText);
                 player_left_current_image.gameObject.SetActive(false);
             } else if (position == "top") {
                 player_top_score.text = score.ToString();
-                player_top_index.text = playerIndexText;
+                SetSeatWindLabel(player_top_index, playerIndexText);
                 player_top_current_image.gameObject.SetActive(false);
             } else if (position == "right") {
                 player_right_score.text = score.ToString();
-                player_right_index.text = playerIndexText;
+                SetSeatWindLabel(player_right_index, playerIndexText);
                 player_right_current_image.gameObject.SetActive(false);
             }
         }
 
-        remiansTilesText.text = $"余:{Mathf.Max(remainTiles, 0)}";
+        TableText.Set(remiansTilesText, $"余:{Mathf.Max(remainTiles, 0)}");
 
-        CurrentRoundText.text = RoundTextDictionary.GetRoundName(roomType, currentRound);
+        TableText.Set(CurrentRoundText, RoundTextDictionary.GetRoundName(string.IsNullOrEmpty(subRule) ? roomType : subRule, currentRound));
 
         baselineScores[player_self_score] = player_self_score.text;
         baselineScores[player_left_score] = player_left_score.text;
@@ -284,6 +342,7 @@ public partial class BoardCanvas : MonoBehaviour {
     /// <summary>没有玩家的座位隐藏中心盘分数簇；indexToPosition 为 null 时全部显示（退出对局）。</summary>
     public void ApplyOccupiedSeatClusters(Dictionary<int, string> indexToPosition) {
         if (indexToPosition == null) {
+            SetDealerSeat(null, null);
             SetSeatClusterActive(player_self_score, true);
             SetSeatClusterActive(player_left_score, true);
             SetSeatClusterActive(player_top_score, true);

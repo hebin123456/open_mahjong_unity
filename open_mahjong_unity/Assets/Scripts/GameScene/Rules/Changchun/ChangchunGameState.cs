@@ -5,6 +5,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 
 public sealed class ChangchunGameState : TurnBasedGameState {
+    protected override bool AskBudgetAlreadyProjected => true;
     private readonly ChangchunAskClock askClock = new ChangchunAskClock();
     private int clockRound = -1;
     private string clockGame;
@@ -26,10 +27,6 @@ public sealed class ChangchunGameState : TurnBasedGameState {
         Info=info.changchun;
         Clock.PendingAskFromJiagang=Info?.phase=="waiting_action_qianggang";
         if(Info!=null) {
-            var tiles=Mirror.SelfHandTiles.ToArray();
-            int standing=tiles.Length-(Info.self_has_draw_slot && tiles.Length>0 ? 1 : 0);
-            GameCanvas.Instance?.ChangeHandCards("SyncHandCards",0,tiles.Take(standing).ToArray(),null);
-            if(Info.self_has_draw_slot && tiles.Length>0) GameCanvas.Instance?.ChangeHandCards("GetCardNoAnimation",Info.self_last_drawn_tile,null,null);
             Mirror.LastDealTileId=Info.self_has_draw_slot ? Info.self_last_drawn_tile : 0;
             foreach(string seat in Mirror.IndexToPosition.Values)
                 if(Mirror.Info(seat)?.combination_masks?.Count>0) Game3DManager.Instance?.RebuildPlayerMelds(seat);
@@ -98,14 +95,14 @@ public sealed class ChangchunGameState : TurnBasedGameState {
     public override void OnPlayerTagsRefreshed() {
         base.OnPlayerTagsRefreshed();
         foreach(var pair in Mirror.IndexToPosition)
-            if(SeatHasTag(pair.Value,t=>t=="declared_ready") && announcedReady.Add(pair.Key)) SoundManager.Instance?.PlayActionSound(pair.Value,"riichi");
+            if(SeatHasTag(pair.Value,t=>t=="declared_ready") && announcedReady.Add(pair.Key)) GameCanvas.AnnounceReady(pair.Value,"changchun");
         RefreshSelfStatusIndicators();
     }
     public override void RefreshSelfStatusIndicators() {
-        string text=Info?.bao_exhausted==true ? "无宝" : Info?.bao_visible==true ? (Info.bao_tile>0 ? "宝："+ChangchunRuleBootstrap.TileName(Info.bao_tile) : "未翻宝") : "宝牌未可见";
-        bool finalFour=Info?.window=="final_four";
-        if(finalFour) text+="\n末四张";
-        GameCanvas.Instance?.SetSelfStatusIndicator(GameCanvas.StatusSlotShunhe,true,$"<size={(finalFour ? 16 : 24)}>{text}</size>");
+        var publicIndicator = ChangchunRuleBootstrap.PublicWinningIndicator(Info);
+        if (publicIndicator != null) RoundPanel.Instance?.RefreshIndicators(ChangchunRuleBootstrap.RuleId, publicIndicator);
+        GameCanvas.Instance?.SetSelfBaoIndicator(publicIndicator == null && Info?.bao_visible==true, Info?.bao_tile??0,
+            Info?.bao_exhausted==true, Info?.window=="final_four");
         if(Info?.tail_tiles!=null) ChangchunTailTiles.Render(Info.tail_tiles.ToDictionary(t=>(int)t["player"],t=>(int)t["tile"]),Mirror.IndexToPosition,revealedHands!=null);
     }
     protected override void OnDoAction(Response response) {
@@ -147,11 +144,11 @@ public sealed class ChangchunGameState : TurnBasedGameState {
             if(kind=="special" && player.combination_masks.Count>0) {
                 Game3DManager.Instance?.PlayFreeMeld(seat,player.combination_masks.Last(),player.combination_masks.Count-1,removedTiles,null,0);
                 SoundManager.Instance?.PlayActionSound(seat,"gang");
-                GameCanvas.Instance?.ShowActionDisplay(seat,"gang",Session.RoomRule);
+                GameCanvas.Instance?.ShowActionDisplay(seat,"cc_special",Session.RoomRule);
             } else {
                 for(int i=0;i<removed;i++) Game3DManager.Instance?.RemoveHongqueKongHandTile(seat,i<removedTiles.Length && removedTiles[i]>0 ? removedTiles[i] : 11);
                 if(kind=="added_commit" || kind=="added_robbed") Game3DManager.Instance?.RebuildPlayerMelds(seat);
-                if(kind=="added_commit") {SoundManager.Instance?.PlayActionSound(seat,"gang");GameCanvas.Instance?.ShowActionDisplay(seat,"gang",Session.RoomRule);}
+                if(kind=="added_commit") {SoundManager.Instance?.PlayActionSound(seat,"gang");GameCanvas.Instance?.ShowActionDisplay(seat,"cc_added",Session.RoomRule);}
             }
         }
         if(kind=="kong_score" && deltas.Values.Any(d=>d!=0)) {
@@ -176,7 +173,7 @@ public sealed class ChangchunGameState : TurnBasedGameState {
         if(Game3DManager.Instance!=null) {
             pendingSettlement=true;
             Presenter.CloseTableForSettlement();
-            Game3DManager.Instance.StartCoroutine(ShowResultWhenTableIdle(response,roundGeneration));
+            Game3DManager.Instance.StartCoroutine(SettlementSync.PreserveContext(ShowResultWhenTableIdle(response,roundGeneration)));
             return;
         }
         base.OnShowResult(response);
@@ -254,7 +251,7 @@ public sealed class ChangchunGameState : TurnBasedGameState {
                     // Keep the concealed pose and all other melds, including stacked added kongs.
                     var replacement=MahjongObjectPool.Instance.Spawn(physical,old.position,old.rotation);
                     if(replacement==null) continue;
-                    replacement.transform.SetParent(group,true);replacement.transform.SetSiblingIndex(i);
+                    TableWorldObjectMount.AttachPreservingWorld(replacement.transform,group);replacement.transform.SetSiblingIndex(i);
                     replacement.GetComponent<Tile3D>()?.ApplyCombinationPeekState(physical,2);
                     Card3DHoverManager.Instance?.RegisterCard(replacement,physical);
                     MahjongObjectPool.Instance.Return(-1,old.gameObject);
@@ -263,6 +260,7 @@ public sealed class ChangchunGameState : TurnBasedGameState {
         }
     }
     protected override void AppendScoreboard(SettlementEnvelope env) {
+        if (SettlementSync.IsRestoring) return;
         var totals=Info?.round_score_changes;
         if(totals==null) {base.AppendScoreboard(env);return;}
         string winnerName=Mirror.IndexToPosition.TryGetValue(env.WinnerIndex,out string winnerPosition) ? Mirror.Info(winnerPosition)?.username??"" : "";

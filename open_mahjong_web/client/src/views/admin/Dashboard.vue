@@ -10,17 +10,20 @@
         </el-card>
       </el-col>
     </el-row>
+    <ServiceMonitor />
     <el-card class="quick-card" shadow="never">
       <template #header>快捷入口</template>
       <el-space wrap>
         <el-button @click="$router.push('/admin/users')">搜索用户</el-button>
         <el-button @click="$router.push('/admin/rank')">段位管理</el-button>
         <el-button @click="$router.push('/admin/games')">对局查询</el-button>
+        <el-button @click="$router.push('/admin/anti-cheat')">反作弊数据中心</el-button>
         <el-button @click="$router.push('/admin/audit')">操作审计</el-button>
         <el-button @click="$router.push('/admin/messages')">消息推送</el-button>
         <el-button @click="$router.push('/admin/activities')">活动设计</el-button>
         <el-button @click="$router.push('/admin/classic-records')">经典牌谱</el-button>
         <el-button @click="$router.push('/admin/send-email')">发送邮件</el-button>
+        <el-button @click="$router.push('/admin/mailbox')">邮箱</el-button>
         <el-button @click="$router.push('/admin/ip-bans')">IP 封禁</el-button>
       </el-space>
     </el-card>
@@ -30,6 +33,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import adminApi from '@/api/adminClient'
+import ServiceMonitor from '@/components/ServiceMonitor.vue'
 
 const loading = ref(true)
 const summary = ref(null)
@@ -58,6 +62,7 @@ onMounted(async () => {
 
 <style scoped>
 .page-title {
+  font-weight: 400;
   margin: 0 0 16px;
 }
 .stat-card {

@@ -2,6 +2,8 @@
 数据库管理类
 用于管理 PostgreSQL 数据库连接和操作
 """
+from .inventory_assets import DEFAULT_AVATAR_FRAME_ID
+
 import psycopg2
 from psycopg2 import Error
 from psycopg2.extras import RealDictCursor
@@ -14,7 +16,6 @@ import hashlib
 import secrets
 import json
 from pathlib import Path
-from .inventory_assets import DEFAULT_AVATAR_FRAME_ID
 
 # 禁止登录的封禁类型
 LOGIN_BAN_TYPES = frozenset({'login', 'full'})
@@ -29,7 +30,8 @@ class DatabaseManager:
 
     LOGIN_IP_KEEP_LIMIT = 20
     
-    def __init__(self, host: str, user: str, password: str, database: str, port: int = 5432, minconn: int = 2, maxconn: int = 10):
+    def __init__(self, host: str, user: str, password: str, database: str, port: int = 5432, minconn: int = 2, maxconn: int = 20):
+        import os
         self.config = {
             'host': host,
             'user': user,
@@ -37,6 +39,16 @@ class DatabaseManager:
             'database': database,
             'port': port
         }
+        try:
+            env_min = int(os.environ.get('MAHJONG_DB_POOL_MIN', '').strip() or minconn)
+        except ValueError:
+            env_min = minconn
+        try:
+            env_max = int(os.environ.get('MAHJONG_DB_POOL_MAX', '').strip() or maxconn)
+        except ValueError:
+            env_max = maxconn
+        self.minconn = max(1, env_min)
+        self.maxconn = max(self.minconn, env_max)
         # 连接池（延迟初始化，在 init_database 之后创建）
         self.pool: Optional[ThreadedConnectionPool] = None
         self.pool_lock = threading.Lock()
@@ -47,8 +59,8 @@ class DatabaseManager:
             with self.pool_lock:
                 if self.pool is None:
                     self.pool = ThreadedConnectionPool(
-                        minconn=2,
-                        maxconn=10,
+                        minconn=self.minconn,
+                        maxconn=self.maxconn,
                         **self.config
                     )
         return self.pool
@@ -92,28 +104,22 @@ class DatabaseManager:
                 );
             """)
 
-            from .duplicate_walls import ensure_duplicate_tables
+            from .sichuan_duplicate import ensure_tables as ensure_duplicate_tables
             ensure_duplicate_tables(cursor)
 
-            # 创建表 game_records（如果不存在）
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS game_records (
-                    game_id VARCHAR(16) PRIMARY KEY,
-                    record JSONB NOT NULL,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-            """)
+            from ..records.store import ensure_tables as ensure_replay_tables
+            ensure_replay_tables(cursor)
 
             # 创建表 game_player_records（如果不存在）；记录字段使用 match_type，与 get_record_list 一致
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS game_player_records (
-                    game_id VARCHAR(16) NOT NULL REFERENCES game_records(game_id) ON DELETE CASCADE,
+                    game_id VARCHAR(16) NOT NULL REFERENCES game_record_tables(game_id) ON DELETE CASCADE,
                     user_id BIGINT NOT NULL,
                     username VARCHAR(255) NOT NULL,
                     score INT NOT NULL,
                     rank INT NOT NULL CHECK (rank >= 1 AND rank <= 4),
-                    rule VARCHAR(10) NOT NULL,
-                    sub_rule VARCHAR(32) NULL,
+                    rule VARCHAR(96) NOT NULL,
+                    sub_rule VARCHAR(96) NULL,
                     match_type VARCHAR(24) NULL,
                     title_used INT NULL,
                     character_used INT NULL,
@@ -535,9 +541,6 @@ class DatabaseManager:
                 );
             """)
 
-            # Jiandan owns its fan-ID schema in the rule-local database module.
-            from .jiandan.store_jiandan import create_jiandan_stats_tables
-            create_jiandan_stats_tables(cursor)
 
             # 创建表 changsha_history_stats（长沙麻将基础统计）
             cursor.execute("""
@@ -589,22 +592,15 @@ class DatabaseManager:
                 else:
                     raise
 
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS sponsor_amount NUMERIC(12, 2) NOT NULL DEFAULT 0;")
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT '';")
+
             # Unity 注册可以记录邮箱；未验证邮箱不获得邮箱登录/找回凭据资格。
             cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255) NULL;")
             cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP NULL;")
 
-            # 自助改名次数：新注册默认 0。列首次加入时给已有非游客账号各补 1 次。
-            cursor.execute("SAVEPOINT sp_add_rename_count;")
-            try:
-                cursor.execute("ALTER TABLE users ADD COLUMN rename_count INTEGER NOT NULL DEFAULT 0;")
-                cursor.execute(
-                    "UPDATE users SET rename_count = 1 WHERE COALESCE(is_tourist, FALSE) = FALSE;"
-                )
-            except Error as e:
-                if getattr(e, "pgcode", None) == "42701":
-                    cursor.execute("ROLLBACK TO SAVEPOINT sp_add_rename_count;")
-                else:
-                    raise
+            # 仅保留历史余额供一次性折算；正常改名直接消耗仓库中的改名卡。
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS rename_count INTEGER NOT NULL DEFAULT 0;")
 
             # users 表迁移：账号封禁字段
             for col_name, col_def in [
@@ -620,6 +616,10 @@ class DatabaseManager:
                         cursor.execute(f"ROLLBACK TO SAVEPOINT sp_add_{col_name};")
                     else:
                         raise
+
+            cursor.execute("""CREATE INDEX IF NOT EXISTS idx_users_account_bans
+                              ON users (ban_type, ban_expires_at, user_id)
+                              WHERE ban_type IS NOT NULL""")
 
             # 创建通用段位数据表 rank_data
             cursor.execute("""
@@ -665,6 +665,10 @@ class DatabaseManager:
             ensure_title_tables(cursor)
             from .inventory import ensure_inventory_tables
             ensure_inventory_tables(cursor)
+            from .mail import ensure_mail_tables
+            ensure_mail_tables(cursor)
+            from .redemption import ensure_redemption_tables
+            ensure_redemption_tables(cursor)
 
             # 创建表user_config（如果不存在）
             cursor.execute("""
@@ -738,7 +742,7 @@ class DatabaseManager:
                     updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-
+            cursor.execute("ALTER TABLE ip_bans ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT '';")
 
             # 创建游客用户序列（9000000-9900000）
             cursor.execute("CREATE SEQUENCE IF NOT EXISTS tourist_user_id_seq START 9000000 INCREMENT 1 MAXVALUE 9900000 CYCLE;")
@@ -805,8 +809,8 @@ class DatabaseManager:
                     game_id VARCHAR(16) NOT NULL,
                     user_id BIGINT NOT NULL,
                     username VARCHAR(255) NOT NULL,
-                    rule VARCHAR(10) NOT NULL,
-                    sub_rule VARCHAR(32) NULL,
+                    rule VARCHAR(96) NOT NULL,
+                    sub_rule VARCHAR(96) NULL,
                     room_type VARCHAR(16) NULL,
                     match_tier VARCHAR(64) NULL,
                     event_id VARCHAR(64) NULL,
@@ -828,9 +832,12 @@ class DatabaseManager:
                     fulu_round_count INT NOT NULL DEFAULT 0,
                     cuohe_count INT NOT NULL DEFAULT 0,
                     total_round_score INT NOT NULL DEFAULT 0,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    fan_stats JSONB
                 );
             """)
+            from .player_reliability import ensure_tables as ensure_player_reliability_tables
+            ensure_player_reliability_tables(cursor)
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_game_player_metrics_created_at "
                 "ON game_player_metrics (created_at);"
@@ -920,7 +927,7 @@ class DatabaseManager:
                 );
             """)
 
-            # 每日场次统计：与 guobiao_history_stats 相同的指标列，按 (日期, 场次, 规则, 局制) 聚合
+            # 每日场次统计：按日期、场次、完整子规则和局制聚合，唯一索引统一在 statistics_schema 初始化。
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS scene_daily_stats (
                     id BIGSERIAL PRIMARY KEY,
@@ -928,7 +935,8 @@ class DatabaseManager:
                     room_type VARCHAR(16) NULL,
                     match_tier VARCHAR(64) NULL,
                     event_id VARCHAR(64) NULL,
-                    rule VARCHAR(10) NOT NULL,
+                    rule VARCHAR(96) NOT NULL,
+                    sub_rule VARCHAR(96) NULL,
                     game_type VARCHAR(16) NULL,
                     total_games INT NOT NULL DEFAULT 0,
                     total_rounds INT NOT NULL DEFAULT 0,
@@ -945,8 +953,7 @@ class DatabaseManager:
                     fulu_round_count INT NOT NULL DEFAULT 0,
                     cuohe_count INT NOT NULL DEFAULT 0,
                     total_round_score INT NOT NULL DEFAULT 0,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE (stat_date, room_type, match_tier, event_id, rule, game_type)
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
 
@@ -955,11 +962,11 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS scene_tier_fan_daily (
                     stat_date DATE NOT NULL,
                     match_tier VARCHAR(64) NOT NULL,
-                    rule VARCHAR(10) NOT NULL DEFAULT 'guobiao',
+                    rule VARCHAR(96) NOT NULL DEFAULT 'guobiao',
+                    sub_rule VARCHAR(96) NOT NULL DEFAULT '',
                     fan_field VARCHAR(32) NOT NULL,
                     fan_count INT NOT NULL DEFAULT 0,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (stat_date, match_tier, rule, fan_field)
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
 
@@ -981,6 +988,10 @@ class DatabaseManager:
                     CONSTRAINT events_kind_chk CHECK (kind IN ('event', 'base'))
                 );
             """)
+            self._ddl_ignore(
+                cursor, "sp_events_team_icon",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS team_icon_url TEXT NOT NULL DEFAULT '';",
+            )
             self._ddl_ignore(
                 cursor, "sp_events_description",
                 "ALTER TABLE events ADD COLUMN description TEXT NOT NULL DEFAULT '';",
@@ -1094,6 +1105,10 @@ class DatabaseManager:
                 "ALTER TABLE event_applications ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'event';",
             )
             self._ddl_ignore(
+                cursor, "sp_event_app_team_icon",
+                "ALTER TABLE event_applications ADD COLUMN IF NOT EXISTS team_icon_url TEXT NOT NULL DEFAULT '';",
+            )
+            self._ddl_ignore(
                 cursor, "sp_event_app_description",
                 "ALTER TABLE event_applications ADD COLUMN description TEXT NOT NULL DEFAULT '';",
             )
@@ -1187,10 +1202,29 @@ class DatabaseManager:
             """)
             cursor.execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS room_settings JSONB NOT NULL DEFAULT '{}'::jsonb;")
 
+            from .chat_conversations import ensure_chat_tables
+            ensure_chat_tables(cursor)
+
             from .player_recent_records import ensure_schema
             ensure_schema(cursor)
+            from .statistics_schema import ensure_statistics_schema
+            ensure_statistics_schema(cursor)
+            cursor.execute(Path(__file__).with_name('application_mail.sql').read_text(encoding='utf-8'))
             cursor.execute(Path(__file__).with_name('record_indexes.sql').read_text(encoding='utf-8'))
+            from .sanhua_wall_migration import (remove_incorrect_changchun_replays, remove_incorrect_guangdong_replays,
+                                                remove_incorrect_regional_replays, remove_incorrect_sanhua_replays,
+                                                remove_incorrect_last_tile_replays)
+            removed_sanhua = remove_incorrect_sanhua_replays(cursor)
+            removed_guangdong = remove_incorrect_guangdong_replays(cursor)
+            removed_regional = remove_incorrect_regional_replays(cursor) + remove_incorrect_changchun_replays(cursor)
+            removed_regional += remove_incorrect_last_tile_replays(cursor)
             conn.commit() # 提交
+            if removed_regional:
+                logger.info('已移除 %s 份补牌或翻宝位置错误的地方规则牌谱', removed_regional)
+            if removed_sanhua:
+                logger.info('已移除 %s 份旧杠补顺序的散花牌谱', removed_sanhua)
+            if removed_guangdong:
+                logger.info('已移除 %s 份旧杠补顺序的广东花鬼牌谱', removed_guangdong)
             logger.info('数据表初始化成功')
             print('数据表初始化成功')
             self._get_pool()
@@ -1533,6 +1567,37 @@ class DatabaseManager:
         )
         return f"{salt.hex()}:{pwd_hash.hex()}"
     
+    def active_account_bans(self, user_ids, ban_types):
+        """Read current restrictions for a group in one query, including permanent bans."""
+        if not user_ids:
+            return {}
+        conn = self._get_connection()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute("""
+                    SELECT user_id, ban_type, ban_expires_at, ban_reason FROM users
+                    WHERE user_id = ANY(%s) AND ban_type = ANY(%s)
+                      AND (ban_expires_at IS NULL OR ban_expires_at > LOCALTIMESTAMP)
+                """, (list(user_ids), list(ban_types)))
+                return {row['user_id']: dict(row) for row in cursor.fetchall()}
+        finally:
+            self._put_connection(conn)
+
+    def chat_account_access(self, username, user_id):
+        # Resolve the legacy name-based credential once, then follow the immutable UID.
+        column, value = ('user_id', user_id) if user_id else ('username', username)
+        conn = self._get_connection()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(f"""SELECT u.user_id, COALESCE(s.profile_image_id, 1) AS profile_image_id,
+                                   CASE WHEN u.ban_expires_at IS NULL OR u.ban_expires_at > LOCALTIMESTAMP
+                                   THEN u.ban_type END AS active_ban FROM users u
+                                   LEFT JOIN user_settings s ON s.user_id = u.user_id
+                                   WHERE u.{column} = %s""", (value,))
+                return cursor.fetchone()
+        finally:
+            self._put_connection(conn)
+
     @staticmethod
     def format_ban_expires_at(expires_at: Optional[datetime]) -> str:
         """将封禁到期时间格式化为展示用字符串。"""
@@ -1543,36 +1608,16 @@ class DatabaseManager:
                 expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
             except ValueError:
                 return expires_at
-        if expires_at.year >= 2099:
-            return '永久'
         if expires_at.tzinfo is not None:
             local = expires_at.astimezone()
         else:
             local = expires_at
         return local.strftime('%Y-%m-%d %H:%M:%S')
 
-    @staticmethod
-    def is_login_ban_active(user: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    @classmethod
+    def is_login_ban_active(cls, user: Dict[str, Any], now: Optional[datetime] = None) -> bool:
         """判断用户当前是否处于禁止登录的封禁状态。"""
-        ban_type = user.get('ban_type')
-        if not ban_type or ban_type not in LOGIN_BAN_TYPES:
-            return False
-        ban_expires_at = user.get('ban_expires_at')
-        if ban_expires_at is None:
-            return True
-        if now is None:
-            now = datetime.now(timezone.utc) if getattr(ban_expires_at, 'tzinfo', None) else datetime.now()
-        if isinstance(ban_expires_at, str):
-            try:
-                ban_expires_at = datetime.fromisoformat(ban_expires_at.replace('Z', '+00:00'))
-            except ValueError:
-                return True
-        expires = ban_expires_at
-        if getattr(expires, 'tzinfo', None) is not None and now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
-        elif getattr(expires, 'tzinfo', None) is None and now.tzinfo is not None:
-            expires = expires.replace(tzinfo=now.tzinfo)
-        return expires > now
+        return user.get('ban_type') in LOGIN_BAN_TYPES and not cls.is_ban_expired(user.get('ban_expires_at'), now)
 
     @classmethod
     def build_login_ban_message(cls, user: Dict[str, Any]) -> str:
@@ -1594,14 +1639,14 @@ class DatabaseManager:
         """封禁是否已过期（ban_expires_at 为 NULL 表示永久有效）。"""
         if ban_expires_at is None:
             return False
-        if now is None:
-            now = datetime.now(timezone.utc) if getattr(ban_expires_at, 'tzinfo', None) else datetime.now()
         if isinstance(ban_expires_at, str):
             try:
                 ban_expires_at = datetime.fromisoformat(ban_expires_at.replace('Z', '+00:00'))
             except ValueError:
                 return False
         expires = ban_expires_at
+        if now is None:
+            now = datetime.now(expires.tzinfo)
         if getattr(expires, 'tzinfo', None) is not None and now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         elif getattr(expires, 'tzinfo', None) is None and now.tzinfo is not None:
@@ -1781,123 +1826,8 @@ class DatabaseManager:
         offset: int = 0,
         favorites_only: bool = False,
     ) -> List[Dict[str, Any]]:
-        """
-        获取指定用户的最近 N 局游戏记录元数据（不含完整牌谱），按 created_at 倒序分页。
-        
-        Args:
-            user_id: 用户ID
-            limit: 返回游戏数量限制，默认20
-            offset: 跳过的局数，用于滚动加载更多
-            favorites_only: 为 True 时仅返回已收藏牌谱
-        
-        Returns:
-            游戏记录列表，每个记录包含：
-            - game_id: 游戏ID（字符串）
-            - rule: 规则类型
-            - created_at: 创建时间
-            - players: 该游戏的4个玩家信息列表（按排名排序）
-        """
-        conn = None
-        try:
-            conn = self._get_connection()
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-
-            favorite_filter = " AND gpr.is_favorite = TRUE" if favorites_only else ""
-            cursor.execute(f"""
-                SELECT gpr.game_id, gr.created_at, gpr.is_favorite, gpr.note
-                FROM game_player_records gpr
-                INNER JOIN game_records gr ON gpr.game_id = gr.game_id
-                WHERE gpr.user_id = %s{favorite_filter}
-                ORDER BY gr.created_at DESC, gpr.game_id DESC
-                LIMIT %s OFFSET %s
-            """, (user_id, limit, offset))
-            
-            id_rows = cursor.fetchall()
-            if not id_rows:
-                logger.info(f'用户 {user_id} 在 offset={offset} 处没有更多游戏记录')
-                return []
-            
-            game_ids = [row['game_id'] for row in id_rows]
-            self_meta = {
-                row['game_id']: {
-                    'is_favorite': bool(row.get('is_favorite')),
-                    'note': row.get('note') or '',
-                }
-                for row in id_rows
-            }
-            
-            placeholders = ','.join(['%s'] * len(game_ids))
-            cursor.execute(f"""
-                SELECT 
-                    gpr.game_id,
-                    gpr.user_id,
-                    gpr.username,
-                    gpr.score,
-                    gpr.rank,
-                    gpr.original_player_index,
-                    gpr.rule,
-                    gpr.sub_rule,
-                    gpr.match_type,
-                    gpr.room_type,
-                    gpr.title_used,
-                    gpr.character_used,
-                    gpr.profile_used,
-                    gpr.avatar_frame_used,
-                    gpr.voice_used,
-                    gr.created_at
-                FROM game_player_records gpr
-                INNER JOIN game_records gr ON gpr.game_id = gr.game_id
-                WHERE gpr.game_id IN ({placeholders})
-                ORDER BY gpr.rank, gpr.original_player_index NULLS LAST, gpr.score DESC
-            """, game_ids)
-            
-            games_dict = {}
-            
-            for row in cursor.fetchall():
-                game_id = row['game_id']
-                
-                if game_id not in games_dict:
-                    meta = self_meta.get(game_id, {})
-                    games_dict[game_id] = {
-                        'game_id': game_id,
-                        'created_at': str(row['created_at']),
-                        'rule': row['rule'],
-                        'sub_rule': row.get('sub_rule'),
-                        'match_type': row.get('match_type'),
-                        'room_type': row.get('room_type'),
-                        'is_favorite': meta.get('is_favorite', False),
-                        'note': meta.get('note', ''),
-                        'players': []
-                    }
-                
-                games_dict[game_id]['players'].append({
-                    'user_id': row['user_id'],
-                    'username': row['username'],
-                    'score': row['score'],
-                    'rank': row['rank'],
-                    'original_player_index': row.get('original_player_index'),
-                    'title_used': row.get('title_used'),
-                    'character_used': row.get('character_used'),
-                    'profile_used': row.get('profile_used'),
-                    'avatar_frame_used': row.get('avatar_frame_used',0),
-                    'voice_used': row.get('voice_used')
-                })
-            
-            records = [games_dict[gid] for gid in game_ids if gid in games_dict]
-            
-            logger.info(
-                f'获取用户 {user_id} 的 {len(records)} 局游戏记录元数据 '
-                f'(offset={offset}, limit={limit}, favorites_only={favorites_only})'
-            )
-            return records
-            
-        except Error as e:
-            logger.error(f'获取游戏记录列表失败: {e}', exc_info=True)
-            return []
-        finally:
-            if conn:
-                cursor.close()
-                self._put_connection(conn)
+        from ..records.store import list_replays
+        return list_replays(self, user_id=user_id, limit=limit, offset=offset, favorites_only=favorites_only)
 
     MAX_RECORD_FAVORITES = 50
     MAX_RECORD_NOTE_LENGTH = 200
@@ -1916,35 +1846,34 @@ class DatabaseManager:
             conn = self._get_connection()
             cursor = conn.cursor(cursor_factory=RealDictCursor)
 
-            cursor.execute(
-                """
-                SELECT is_favorite FROM game_player_records
-                WHERE game_id = %s AND user_id = %s
-                """,
-                (game_id, user_id),
-            )
+            # Concurrent favorites on different games must observe the per-user cap.
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                           ("replay-favorite:" + str(user_id),))
+            cursor.execute("""
+                SELECT bool_or(COALESCE(is_favorite,FALSE)) AS current,
+                       bool_and(COALESCE(is_favorite,FALSE) = %s) AS already_set
+                FROM game_player_records
+                WHERE game_id IN (SELECT game_id FROM game_record_tables WHERE replay_id =
+                      COALESCE((SELECT replay_id FROM game_record_tables WHERE game_id=%s), %s)) AND user_id=%s
+                """, (bool(is_favorite), game_id, game_id, user_id))
             row = cursor.fetchone()
-            if not row:
+            if row["current"] is None:
+                conn.commit()
                 return {"success": False, "message": "未找到该牌谱记录", "is_favorite": False}
-
-            current = bool(row.get("is_favorite"))
-            if current == bool(is_favorite):
-                return {
-                    "success": True,
-                    "message": "收藏状态未变化",
-                    "is_favorite": current,
-                }
-
-            if is_favorite:
+            if row["already_set"]:
+                conn.commit()
+                return {"success": True, "message": "收藏状态未变化", "is_favorite": bool(is_favorite)}
+            if is_favorite and not row["current"]:
                 cursor.execute(
                     """
-                    SELECT COUNT(*) AS cnt FROM game_player_records
+                    SELECT COUNT(DISTINCT t.replay_id) AS cnt FROM game_player_records JOIN game_record_tables t USING(game_id)
                     WHERE user_id = %s AND is_favorite = TRUE
                     """,
                     (user_id,),
                 )
                 cnt = int(cursor.fetchone()["cnt"])
                 if cnt >= self.MAX_RECORD_FAVORITES:
+                    conn.commit()
                     return {
                         "success": False,
                         "message": f"收藏已达上限（{self.MAX_RECORD_FAVORITES}）",
@@ -1955,9 +1884,10 @@ class DatabaseManager:
                 """
                 UPDATE game_player_records
                 SET is_favorite = %s
-                WHERE game_id = %s AND user_id = %s
+                WHERE game_id IN (SELECT game_id FROM game_record_tables WHERE replay_id =
+                      COALESCE((SELECT replay_id FROM game_record_tables WHERE game_id=%s), %s)) AND user_id = %s
                 """,
-                (bool(is_favorite), game_id, user_id),
+                (bool(is_favorite), game_id, game_id, user_id),
             )
             conn.commit()
             return {
@@ -2001,9 +1931,10 @@ class DatabaseManager:
             cursor.execute(
                 """
                 SELECT 1 FROM game_player_records
-                WHERE game_id = %s AND user_id = %s
+                WHERE game_id IN (SELECT game_id FROM game_record_tables WHERE replay_id =
+                      COALESCE((SELECT replay_id FROM game_record_tables WHERE game_id=%s), %s)) AND user_id = %s
                 """,
-                (game_id, user_id),
+                (game_id, game_id, user_id),
             )
             if not cursor.fetchone():
                 return {"success": False, "message": "未找到该牌谱记录", "note": ""}
@@ -2012,9 +1943,10 @@ class DatabaseManager:
                 """
                 UPDATE game_player_records
                 SET note = %s
-                WHERE game_id = %s AND user_id = %s
+                WHERE game_id IN (SELECT game_id FROM game_record_tables WHERE replay_id =
+                      COALESCE((SELECT replay_id FROM game_record_tables WHERE game_id=%s), %s)) AND user_id = %s
                 """,
-                (note_text, game_id, user_id),
+                (note_text, game_id, game_id, user_id),
             )
             conn.commit()
             return {
@@ -2033,88 +1965,9 @@ class DatabaseManager:
                 self._put_connection(conn)
     
     def get_record_by_id(self, game_id: str) -> Optional[Dict[str, Any]]:
-        """
-        根据 game_id 获取完整牌谱记录和玩家信息
-        
-        Args:
-            game_id: 游戏ID（字符串）
-        
-        Returns:
-            包含完整牌谱和玩家信息的字典，找不到返回 None
-        """
-        conn = None
-        try:
-            conn = self._get_connection()
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            
-            cursor.execute("""
-                SELECT game_id, record, created_at
-                FROM game_records
-                WHERE game_id = %s
-            """, (game_id.strip(),))
-            
-            game_row = cursor.fetchone()
-            if not game_row:
-                return None
-            
-            record_data = game_row['record']
-            if isinstance(record_data, str):
-                record_data = json.loads(record_data)
+        from ..records.store import read_record
+        return read_record(self, game_id.strip())
 
-            from .duplicate_walls import duplicate_record_is_visible
-            if not duplicate_record_is_visible(self, record_data, game_id.strip()):
-                return None
-            game_title = record_data.get('game_title') or {}
-            rule = game_title.get('rule')
-            sub_rule = game_title.get('sub_rule')
-            room_type = game_title.get('room_type')
-            
-            cursor.execute("""
-                SELECT user_id, username, score, rank, original_player_index, rule, sub_rule, room_type, title_used, character_used, profile_used, voice_used, avatar_frame_used
-                FROM game_player_records
-                WHERE game_id = %s
-                ORDER BY rank, original_player_index NULLS LAST, score DESC
-            """, (game_id.strip(),))
-            
-            players = []
-            for row in cursor.fetchall():
-                if rule is None:
-                    rule = row['rule']
-                if sub_rule is None:
-                    sub_rule = row.get('sub_rule')
-                if room_type is None:
-                    room_type = row.get('room_type')
-                players.append({
-                    'user_id': row['user_id'],
-                    'username': row['username'],
-                    'score': row['score'],
-                    'rank': row['rank'],
-                    'original_player_index': row.get('original_player_index'),
-                    'title_used': row.get('title_used'),
-                    'character_used': row.get('character_used'),
-                    'profile_used': row.get('profile_used'),
-                    'avatar_frame_used': row.get('avatar_frame_used',0),
-                    'voice_used': row.get('voice_used')
-                })
-            
-            return {
-                'game_id': game_row['game_id'],
-                'rule': rule or '',
-                'sub_rule': sub_rule,
-                'room_type': room_type,
-                'record': record_data,
-                'created_at': str(game_row['created_at']),
-                'players': players
-            }
-            
-        except Error as e:
-            logger.error(f'获取牌谱记录失败 (game_id={game_id}): {e}', exc_info=True)
-            return None
-        finally:
-            if conn:
-                cursor.close()
-                self._put_connection(conn)
-    
     def get_player_stats(self, user_id: int) -> Dict[str, Any]:
         """
         获取指定用户的所有统计数据（包括各规则的 history_stats 和 fan_stats）
@@ -2231,8 +2084,7 @@ class DatabaseManager:
                     COALESCE((SELECT e.item_id FROM user_equipment e
                         JOIN item_definitions d ON d.item_id=e.item_id
                         LEFT JOIN user_inventory i ON i.user_id=e.user_id AND i.item_id=e.item_id
-                        WHERE e.user_id=us.user_id AND e.slot='avatar_frame' AND d.use_enabled AND (d.is_default OR i.quantity>0)),
-                        (SELECT item_id FROM item_definitions WHERE item_id=%s AND is_default AND use_enabled),0) AS avatar_frame_id,
+                        WHERE e.user_id=us.user_id AND e.slot='avatar_frame' AND d.use_enabled AND (d.is_default OR i.quantity>0)),%s) AS avatar_frame_id,
                     u.username
                 FROM user_settings us
                 INNER JOIN users u ON us.user_id = u.user_id
@@ -2289,7 +2141,7 @@ class DatabaseManager:
     # ---------------- 好友 / 关注 ----------------
 
     FOLLOW_MAX = 10
-    FRIEND_MAX = 50
+    FRIEND_MAX = 80
 
     def count_friends(self, user_id: int) -> int:
         """返回 user_id 当前关注的人数，失败返回 -1。"""
@@ -2677,7 +2529,7 @@ class DatabaseManager:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute(
                 """
-                SELECT event_id, name, description, status, kind, entry_config, room_settings,
+                SELECT event_id, name, description, team_icon_url, status, kind, entry_config, room_settings,
                        created_by, closed_at, created_at, updated_at
                 FROM events WHERE event_id = %s
                 """,
@@ -2846,42 +2698,13 @@ class DatabaseManager:
             return "registered"
         return "admin"
 
-    def list_public_active_venues(self, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_public_active_venues(self, kind: Optional[str] = None, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = None
         try:
             conn = self._get_connection()
             cursor = conn.cursor(cursor_factory=RealDictCursor)
-            if kind in ("event", "base"):
-                cursor.execute(
-                    """
-                    SELECT event_id, name, description, status, kind, entry_config, created_at
-                    FROM events
-                    WHERE status IN ('active', 'registered')
-                      AND CASE WHEN COALESCE(kind, 'event') = 'base' THEN 'base' ELSE 'event' END = %s
-                    ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, created_at DESC
-                    """,
-                    (kind,),
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT event_id, name, description, status, kind, entry_config, created_at
-                    FROM events
-                    WHERE status IN ('active', 'registered')
-                    ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, kind ASC, created_at DESC
-                    """
-                )
-            rows = []
-            for row in cursor.fetchall():
-                item = dict(row)
-                item["entry_config"] = self.parse_entry_config(item.get("entry_config"))
-                created = item.get("created_at")
-                if created is not None:
-                    item["created_at"] = created.isoformat() if hasattr(created, "isoformat") else str(created)
-                desc = item.get("description") or ""
-                item["description"] = desc[:180]
-                rows.append(item)
-            return rows
+            from .public_venue_listing import public_venue_rows
+            return public_venue_rows(cursor, self.parse_entry_config, kind, user_id)
         except Error as e:
             logger.error(f'list_public_active_venues 失败: {e}')
             if conn:
@@ -3340,74 +3163,8 @@ class DatabaseManager:
     def list_event_records(self, event_id: str, limit: int = 20, offset: int = 0) -> List[Dict[str, Any]]:
         if not event_id:
             return []
-        conn = None
-        try:
-            conn = self._get_connection()
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute(
-                """
-                SELECT DISTINCT gpr.game_id, gr.created_at
-                FROM game_player_records gpr
-                INNER JOIN game_records gr ON gpr.game_id = gr.game_id
-                WHERE gpr.event_id = %s
-                ORDER BY gr.created_at DESC, gpr.game_id DESC
-                LIMIT %s OFFSET %s
-                """,
-                (event_id, max(1, min(50, int(limit))), max(0, int(offset))),
-            )
-            id_rows = cursor.fetchall()
-            if not id_rows:
-                return []
-            game_ids = [row["game_id"] for row in id_rows]
-            placeholders = ",".join(["%s"] * len(game_ids))
-            cursor.execute(
-                f"""
-                SELECT gpr.game_id, gpr.user_id, gpr.username, gpr.score, gpr.rank,
-                       gpr.original_player_index, gpr.rule, gpr.sub_rule, gpr.match_type,
-                       gpr.room_type, gr.created_at
-                FROM game_player_records gpr
-                INNER JOIN game_records gr ON gpr.game_id = gr.game_id
-                WHERE gpr.game_id IN ({placeholders})
-                ORDER BY gpr.rank, gpr.original_player_index NULLS LAST, gpr.score DESC
-                """,
-                game_ids,
-            )
-            games_dict = {}
-            for row in cursor.fetchall():
-                game_id = row["game_id"]
-                if game_id not in games_dict:
-                    games_dict[game_id] = {
-                        "game_id": game_id,
-                        "created_at": str(row["created_at"]),
-                        "rule": row["rule"],
-                        "sub_rule": row.get("sub_rule"),
-                        "match_type": row.get("match_type"),
-                        "room_type": row.get("room_type"),
-                        "players": [],
-                    }
-                games_dict[game_id]["players"].append(
-                    {
-                        "user_id": row["user_id"],
-                        "username": row["username"],
-                        "score": row["score"],
-                        "rank": row["rank"],
-                        "original_player_index": row.get("original_player_index"),
-                    }
-                )
-            ordered = []
-            for game_id in game_ids:
-                if game_id in games_dict:
-                    ordered.append(games_dict[game_id])
-            return ordered
-        except Error as e:
-            logger.error(f'list_event_records 失败: {e}')
-            if conn:
-                conn.rollback()
-            return []
-        finally:
-            if conn:
-                cursor.close()
-                self._put_connection(conn)
+        from ..records.store import list_replays
+        return list_replays(self, event_id=event_id, limit=max(1,min(50,int(limit))), offset=max(0,int(offset)))
 
 
 # 挂载国标麻将相关方法到 DatabaseManager 类
@@ -3434,7 +3191,10 @@ DatabaseManager.store_classical_fan_stats = store_classical_fan_stats
 # 挂载四川麻将（血战到底）相关方法到 DatabaseManager 类（牌谱写通用表，无需专用统计表）
 from .sichuan.store_sichuan import store_sichuan_game_record
 
+from .record_persistence import store_sichuan_pair_records
+
 DatabaseManager.store_sichuan_game_record = store_sichuan_game_record
+DatabaseManager.store_sichuan_pair_records = store_sichuan_pair_records
 
 # 挂载长沙麻将相关方法到 DatabaseManager 类
 from .changsha.store_changsha import store_changsha_game_record, store_changsha_game_stats
@@ -3448,22 +3208,27 @@ from .taiwan.store_taiwan import store_taiwan_game_record
 DatabaseManager.store_taiwan_game_record = store_taiwan_game_record
 DatabaseManager.store_changchun_game_record = store_taiwan_game_record
 DatabaseManager.store_hongzhong_game_record = store_taiwan_game_record
+DatabaseManager.store_jiujiang_game_record = store_taiwan_game_record
+DatabaseManager.store_singapore_game_record = store_taiwan_game_record
 DatabaseManager.store_shanghai_game_record = store_taiwan_game_record
 DatabaseManager.store_tuidao_game_record = store_taiwan_game_record
 DatabaseManager.store_guangdong_game_record = store_taiwan_game_record
 DatabaseManager.store_shanxi_game_record = store_taiwan_game_record
+DatabaseManager.store_wuhan_game_record = store_taiwan_game_record
+DatabaseManager.store_shenyang_game_record = store_taiwan_game_record
 DatabaseManager.store_wenzhou_game_record = store_taiwan_game_record
+DatabaseManager.store_nanchang_game_record = store_taiwan_game_record
+DatabaseManager.store_shangrao_game_record = store_taiwan_game_record
+DatabaseManager.store_new_chinese_game_record = store_taiwan_game_record
+DatabaseManager.store_beijing_game_record = store_taiwan_game_record
+DatabaseManager.store_duocai_game_record = store_taiwan_game_record
 
-# Jiandan keeps replay and statistics adapters in the rule-local database module.
-from .jiandan.store_jiandan import (
-    store_jiandan_fan_stats,
-    store_jiandan_game_record,
-    store_jiandan_game_stats,
+# Nanque keeps replay and statistics adapters in the rule-local database module.
+from .zhongyong.store_zhongyong import (
+    store_zhongyong_game_record,
 )
 
-DatabaseManager.store_jiandan_game_record = store_jiandan_game_record
-DatabaseManager.store_jiandan_game_stats = store_jiandan_game_stats
-DatabaseManager.store_jiandan_fan_stats = store_jiandan_fan_stats
+DatabaseManager.store_zhongyong_game_record = store_zhongyong_game_record
 
 from .riichi.store_riichi import store_riichi_game_record, store_riichi_game_stats, store_riichi_fan_stats
 from .riichi.get_riichi_stats import get_riichi_stats

@@ -17,15 +17,16 @@ public static class LadderRecordDisplayText {
             record.match_type
         );
         string tierName = MatchQueueDisplayText.GetTierTitle(record.match_queue_type);
-        if(record.match_queue_type=="sichuan_elo_xuezhan"){ruleName="川麻血战";roundName="四局";}
+        if(record.match_queue_type==PartyNetworkManager.Queue)ruleName="川麻血战·2V2";
+        if(record.match_queue_type=="sichuan_elo_xuezhan")ruleName="川麻血战";
 
         var sb = new StringBuilder();
-        sb.Append(ruleName);
+        sb.Append(PlatformText.Get(ruleName));
         if (!string.IsNullOrEmpty(roundName)) {
-            sb.Append(' ').Append(roundName);
+            sb.Append(' ').Append(PlatformText.Get(roundName));
         }
         if (!string.IsNullOrEmpty(tierName)) {
-            sb.Append("  ").Append(tierName);
+            sb.Append("  ").Append(PlatformText.Get(tierName));
         }
 
         if (record.players != null && record.players.Length > 0) {

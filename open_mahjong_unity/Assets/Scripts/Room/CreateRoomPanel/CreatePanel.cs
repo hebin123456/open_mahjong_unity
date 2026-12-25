@@ -29,6 +29,8 @@ public partial class CreatePanel : MonoBehaviour {
     /// <summary>规则状态：与 RuleManifest.RuleId 一致。</summary>
     private string _ruleState = "guobiao";
     private string _venueEventId;
+    private readonly RoomOptionFormRenderer _optionFormRenderer = new RoomOptionFormRenderer();
+    public RoomOptionFormRenderer OptionFormRenderer => _optionFormRenderer;
 
     [Header("Dropdown")]
     [SerializeField] private TMP_Dropdown chooseRule;
@@ -45,9 +47,12 @@ public partial class CreatePanel : MonoBehaviour {
     [SerializeField] private Toggle gameTime2Button;
     [SerializeField] private Toggle gameTime3Button;
     [SerializeField] private Toggle gameTime4Button;
+    [SerializeField] private Toggle unlimitedRoundsToggle;
     [SerializeField] private Toggle tipsToggle;
     [SerializeField] private Toggle countTipsToggle;
     [SerializeField] private Toggle pointerTipsToggle;
+    [SerializeField] private Toggle doraTipsToggle;
+    [SerializeField] private Toggle showMoqieHintToggle;
     [SerializeField] private Toggle CuoHeheToggle;
     [SerializeField] private Toggle passwordToggle;
     [SerializeField] private Toggle SetRandomSeedToggle;
@@ -61,6 +66,8 @@ public partial class CreatePanel : MonoBehaviour {
     [SerializeField] private Toggle TacticalCallToggle;
     [SerializeField] private Toggle ClaimProtectionToggle;
     [SerializeField] private Toggle BloodBattleToggle;
+    [SerializeField] private Toggle newChineseExchangeThreeToggle;
+    [SerializeField] private Toggle newChineseShowdownToggle;
     [SerializeField] private Toggle ChangshaInitialSiXiToggle;
     [SerializeField] private Toggle ChangshaInitialBanBanHuToggle;
     [SerializeField] private Toggle ChangshaInitialQueYiSeToggle;
@@ -74,6 +81,9 @@ public partial class CreatePanel : MonoBehaviour {
     [SerializeField] private Toggle WallWindsToggle;
     [SerializeField] private Toggle WallDragonsToggle;
     [SerializeField] private Toggle WallFlowersToggle;
+    private Toggle NanchangUpperLowerJingToggle;
+    private Toggle NanchangBuriedMineToggle;
+    private Toggle NanchangSameSongToggle;
 
     [Header("面板")]
     [SerializeField] private GameObject SetRandomSeedPanel;
@@ -105,9 +115,18 @@ public partial class CreatePanel : MonoBehaviour {
     [SerializeField] private TMP_InputField DuplicateKeyInput;
     [SerializeField] private Toggle GuobiaoFlowersToggle;
     [SerializeField] private UnityEngine.UI.Toggle TianDiRenHeToggle;
+    [SerializeField] private UnityEngine.UI.Toggle JokerMultiWaitToggle;
+    // Kept only to migrate the old scene toggle when baking the dropdown.
+    [SerializeField, HideInInspector] private UnityEngine.UI.Toggle HuahunDoubleToggle;
+    [SerializeField] private UnityEngine.UI.Toggle BlackFlowerProgressiveToggle;
+    [SerializeField] private GameObject HuahunBonusPanel;
+    [SerializeField] private TMP_Dropdown HuahunBonusDropdown;
     [SerializeField] private TMP_Text GuobiaoFlowersLabel;
 
-    private string SelectedDuplicateKey => _ruleState == "guobiao" && DuplicateWallToggle != null && DuplicateWallToggle.isOn
+    private bool SupportsDuplicateWall => _ruleState == "guobiao" && GetSelectedSubRule() != GuobiaoGameState.SanmaSubRule
+        && !GuobiaoGameState.IsTransparentSubRule(GetSelectedSubRule())
+        && !GuobiaoGameState.UsesAsyncLocalTips(GetSelectedSubRule());
+    private string SelectedDuplicateKey => !IsSichuanTraining && (IsSichuanDuplicate || (SupportsDuplicateWall && DuplicateWallToggle != null && DuplicateWallToggle.isOn))
         ? DuplicateKeyInput?.text.Trim() ?? "" : "";
 
     [Header("按钮")]
@@ -121,6 +140,7 @@ public partial class CreatePanel : MonoBehaviour {
     private bool _spectatorBeforeDuplicate;
     private string[] _defaultGameRoundLabels;
     private int _roomNameBoundUserId = int.MinValue;
+    private string _lastDefaultRoomName;
     private static readonly List<CreatePanel> LivePanels = new List<CreatePanel>();
     public static bool IsAnyCreationPanelOpen => LivePanels.Exists(panel => panel && panel.isActiveAndEnabled);
 
@@ -144,6 +164,93 @@ public partial class CreatePanel : MonoBehaviour {
         chooseRule.RefreshShownValue();
     }
 
+    private void EnsureDoraTipsToggle() {
+        if (doraTipsToggle != null) return;
+        Toggle template = pointerTipsToggle != null ? pointerTipsToggle : tipsToggle;
+        if (template == null) return;
+        Transform existing = template.transform.parent != null ? template.transform.parent.Find("DoraTips") : null;
+        doraTipsToggle = existing != null ? existing.GetComponent<Toggle>() : Instantiate(template, template.transform.parent);
+        if (doraTipsToggle == null) return;
+        doraTipsToggle.name = "DoraTips";
+        doraTipsToggle.group = null;
+        doraTipsToggle.onValueChanged = new Toggle.ToggleEvent();
+        doraTipsToggle.SetIsOnWithoutNotify(true);
+        TMP_Text label = doraTipsToggle.GetComponentInChildren<TMP_Text>(true);
+        if (label != null) {
+            label.text = "宝牌提示";
+            label.GetComponent<LocalizedPlatformLabel>()?.SetSource("宝牌提示");
+        }
+        if (pointerTipsToggle != null && doraTipsToggle.transform.parent == pointerTipsToggle.transform.parent)
+            doraTipsToggle.transform.SetSiblingIndex(pointerTipsToggle.transform.GetSiblingIndex() + 1);
+        var help = doraTipsToggle.GetComponent<CreateRoomHelpTrigger>() ?? doraTipsToggle.gameObject.AddComponent<CreateRoomHelpTrigger>();
+        help.Configure(this, "宝牌提示：以流动光泽标出公开宝牌和赤宝牌。");
+    }
+
+    private void EnsureShowMoqieHintToggle() {
+        if (showMoqieHintToggle != null) return;
+        Toggle template = pointerTipsToggle != null ? pointerTipsToggle : tipsToggle;
+        if (template == null) return;
+        Transform existing = template.transform.parent != null ? template.transform.parent.Find("ShowMoqieHint") : null;
+        showMoqieHintToggle = existing != null ? existing.GetComponent<Toggle>() : Instantiate(template, template.transform.parent);
+        if (showMoqieHintToggle == null) return;
+        showMoqieHintToggle.name = "ShowMoqieHint";
+        showMoqieHintToggle.group = null;
+        showMoqieHintToggle.onValueChanged = new Toggle.ToggleEvent();
+        showMoqieHintToggle.SetIsOnWithoutNotify(false);
+        TMP_Text label = showMoqieHintToggle.GetComponentInChildren<TMP_Text>(true);
+        if (label != null) {
+            label.text = "手摸切提示";
+            label.GetComponent<LocalizedPlatformLabel>()?.SetSource("手摸切提示");
+        }
+        Toggle anchor = doraTipsToggle != null ? doraTipsToggle : pointerTipsToggle;
+        if (anchor != null && showMoqieHintToggle.transform.parent == anchor.transform.parent)
+            showMoqieHintToggle.transform.SetSiblingIndex(anchor.transform.GetSiblingIndex() + 1);
+        var help = showMoqieHintToggle.GetComponent<CreateRoomHelpTrigger>() ?? showMoqieHintToggle.gameObject.AddComponent<CreateRoomHelpTrigger>();
+        help.Configure(this, "手摸切提示：开启后，河牌中的摸切牌将以灰暗样式显示。");
+    }
+
+    private static Toggle EnsureClonedToggle(Toggle template, Toggle existing, string goName, string labelText, bool defaultOn) {
+        if (existing != null) return existing;
+        if (template == null) return null;
+        var clone = Instantiate(template, template.transform.parent);
+        clone.name = goName;
+        clone.isOn = defaultOn;
+        var label = clone.GetComponentInChildren<TMP_Text>(true);
+        if (label != null) label.text = labelText;
+        return clone;
+    }
+
+    private void EnsureNanchangOptionToggles() {
+        NanchangUpperLowerJingToggle = EnsureClonedToggle(tipsToggle, NanchangUpperLowerJingToggle,
+            "NanchangUpperLowerJing", "上下翻精", false);
+        NanchangBuriedMineToggle = EnsureClonedToggle(tipsToggle, NanchangBuriedMineToggle,
+            "NanchangBuriedMine", "埋地雷", false);
+        NanchangSameSongToggle = EnsureClonedToggle(tipsToggle, NanchangSameSongToggle,
+            "NanchangSameSong", "同一首歌", false);
+        foreach (var toggle in new[] { NanchangUpperLowerJingToggle, NanchangBuriedMineToggle, NanchangSameSongToggle }) {
+            if (!toggle) continue;
+            toggle.group = null;
+            toggle.onValueChanged = new Toggle.ToggleEvent();
+            var label = GetToggleLabel(toggle);
+            if (label != null) label.fontStyle &= ~FontStyles.Bold;
+            var help = toggle.GetComponent<CreateRoomHelpTrigger>();
+            if (help) Destroy(help);
+        }
+        TableText.Set(GetToggleLabel(NanchangUpperLowerJingToggle), "上下翻精", NanchangGameState.RuleId);
+        TableText.Set(GetToggleLabel(NanchangBuriedMineToggle), "埋地雷", NanchangGameState.RuleId);
+        TableText.Set(GetToggleLabel(NanchangSameSongToggle), "同一首歌", NanchangGameState.RuleId);
+        NanchangUpperLowerJingToggle.onValueChanged.AddListener(enabled => {
+            if (!enabled && NanchangBuriedMineToggle.isOn)
+                NanchangBuriedMineToggle.SetIsOnWithoutNotify(false);
+            RefreshVisibility();
+        });
+        NanchangBuriedMineToggle.onValueChanged.AddListener(enabled => {
+            if (enabled && !NanchangUpperLowerJingToggle.isOn)
+                NanchangUpperLowerJingToggle.SetIsOnWithoutNotify(true);
+            RefreshVisibility();
+        });
+    }
+
     private void Awake() {
         if (!LivePanels.Contains(this)) LivePanels.Add(this);
     }
@@ -152,17 +259,28 @@ public partial class CreatePanel : MonoBehaviour {
         LivePanels.Remove(this);
     }
 
-    private void Start() {
+    private bool initialized;
+
+    private void Start() => EnsureInitialized();
+
+    private void EnsureInitialized() {
+        if (initialized) return;
+        initialized = true;
         BindFixedCreateControls();
+
+        EnsureDoraTipsToggle();
+        EnsureNanchangOptionToggles();
+        InitializeGuangdongSwitches();
+        EnsureShowMoqieHintToggle();
         EnsureChangshaKamoAndCapControls();
-        BindDetailedConfigControls("taiwan");
-        BindDetailedConfigControls("hongkong");
-        BindDetailedConfigControls("riichi");
+        foreach (var rule in DetailedRules) GetDetailedConfigState(rule);
+        GetDetailedConfigState("hongkong");
         EnsureRuleDropdownOptions();
         chooseRule.onValueChanged.AddListener(OnRuleDropdownChanged);
         closeButton.onClick.AddListener(ClosePanel);
         createButton.onClick.AddListener(CreateRoom);
         addRuleButton.onClick.AddListener(OnAddRuleClick);
+        BindRuleSupportTable();
         if (DetailedConfigButton != null) {
             DetailedConfigButton.onClick.AddListener(
                 () => ShowDetailedConfigPanel(_ruleState));
@@ -193,16 +311,23 @@ public partial class CreatePanel : MonoBehaviour {
         RefreshSubRuleDescription();
         InitializeRoomPresentation();
         ApplyDefaultRoomPreset();
+        CacheBasicDraftControls();
+        PrewarmSelectedDetails();
     }
 
     private void OnEnable() {
+        ConfigManager.OnLanguageChanged += ApplyDefaultRoomNameForCurrentUser;
         ApplyDefaultRoomNameForCurrentUser();
         ShowRoomHelp("");
         WindowsManager.Instance?.ApplyStreamerModePanels();
+        if (initialized) PrewarmSelectedDetails();
     }
 
     private void OnDisable() {
+        ConfigManager.OnLanguageChanged -= ApplyDefaultRoomNameForCurrentUser;
+        if (ruleSupportPanel) ruleSupportPanel.SetActive(false);
         CancelDetailedConfigChanges();
+        ReleaseDeferredPanels();
         WindowsManager.Instance?.ApplyStreamerModePanels();
     }
 
@@ -219,20 +344,24 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     public void ResetSessionCaches() {
+        contextDrafts.Clear();
+        ResetSichuanWallSource();
         _roomNameBoundUserId = int.MinValue;
+        _lastDefaultRoomName = null;
         if (roomNameInput != null) roomNameInput.text = "";
         if (DuplicateWallToggle != null) DuplicateWallToggle.isOn = false;
         if (DuplicateKeyInput != null) DuplicateKeyInput.text = "";
     }
 
-    /// <summary>账号变了或输入为空时，用「用户名的游戏」填默认房间名；同一账号下保留用户改过的草稿。</summary>
+    /// <summary>自动房间名跟随账号和语言；保留用户自己输入的草稿。</summary>
     private void ApplyDefaultRoomNameForCurrentUser() {
         if (roomNameInput == null) return;
         int userId = UserDataManager.Instance != null ? UserDataManager.Instance.UserId : 0;
         bool userChanged = userId != _roomNameBoundUserId;
         _roomNameBoundUserId = userId;
-        if (userChanged || string.IsNullOrWhiteSpace(roomNameInput.text)) {
-            roomNameInput.text = GetDefaultRoomName();
+        if (userChanged || string.IsNullOrWhiteSpace(roomNameInput.text) || roomNameInput.text == _lastDefaultRoomName) {
+            _lastDefaultRoomName = GetDefaultRoomName();
+            roomNameInput.SetTextWithoutNotify(_lastDefaultRoomName);
         }
     }
 
@@ -249,6 +378,8 @@ public partial class CreatePanel : MonoBehaviour {
         RefreshSubRuleDescription();
         ApplyDefaultRoomPreset();
         ShowRoomHelp("");
+        deferredOpenVersion++;
+        PrewarmSelectedDetails();
     }
 
     /// <summary>虹雀只开放“多家和 / 头跳”两项，日麻额外提供三家和了流局。</summary>
@@ -274,11 +405,23 @@ public partial class CreatePanel : MonoBehaviour {
     private void SetConfigValue(string key, object value) {
         switch (key) {
             case GuangdongMilRules.MinimumScoreKey: if (GuangdongMinimumScoreToggle) GuangdongMinimumScoreToggle.isOn = (bool)value; break;
+            case TuidaoRuleBootstrap.PingjiZimoNoChowKey: if (TuidaoPingjiZimoNoChowToggle) TuidaoPingjiZimoNoChowToggle.isOn = (bool)value; break;
+            case TuidaoRuleBootstrap.DisableDiscardWinKey: if (guangdongDisableDiscardWin) guangdongDisableDiscardWin.isOn = (bool)value; break;
+            case TuidaoRuleBootstrap.DisableReadyKey: if (tuidaoDisableReady) tuidaoDisableReady.isOn = (bool)value; break;
             case YixingRuleBootstrap.SevenPairsKey: if (YixingSevenPairsToggle) YixingSevenPairsToggle.isOn = (bool)value; break;
+            case ShanghaiHandCalculator.Qing3Hun2Peng2Key: if (ShanghaiQing3Hun2Peng2Toggle) ShanghaiQing3Hun2Peng2Toggle.isOn = (bool)value; break;
+            case ShanghaiHandCalculator.EnableTianQiaoKey: if (ShanghaiTianQiaoToggle) ShanghaiTianQiaoToggle.isOn = (bool)value; break;
+            case ShanghaiHandCalculator.ForbidLajiheDadiaoKey: if (ShanghaiLajiheDadiaoToggle) ShanghaiLajiheDadiaoToggle.isOn = (bool)value; break;
+            case LajiheHandCalculator.SelfDrawExtraBaseKey: if (ShanghaiSelfDrawExtraBaseToggle) ShanghaiSelfDrawExtraBaseToggle.isOn = (bool)value; break;
             case CreateRoomKeys.GameRound:      SelectGameTime((int)value); break;
             case CreateRoomKeys.RoundTimer:     roundTimer.value = (int)value; break;
             case CreateRoomKeys.StepTimer:      stepTimer.value = (int)value; break;
             case CreateRoomKeys.PointerTips: pointerTipsToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.DoraTips:    if (doraTipsToggle != null) doraTipsToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.ShowMoqieHint: if (showMoqieHintToggle != null) showMoqieHintToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.HideMoqie:
+                if (SichuanHideMoqieToggle != null) SichuanHideMoqieToggle.SetIsOnWithoutNotify((bool)value);
+                break;
             case CreateRoomKeys.CountTips:      countTipsToggle.isOn = (bool)value; break;
             case CreateRoomKeys.Tips:           tipsToggle.isOn = (bool)value; break;
             case CreateRoomKeys.Password:       passwordToggle.isOn = (bool)value; break;
@@ -308,13 +451,36 @@ public partial class CreatePanel : MonoBehaviour {
                 break;
             case CreateRoomKeys.ClaimProtection: ClaimProtectionToggle.isOn = (bool)value; break;
             case CreateRoomKeys.TacticalCall:   TacticalCallToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.RealTime:
+                if (SichuanRealTimeToggle) SichuanRealTimeToggle.SetIsOnWithoutNotify((bool)value);
+                break;
+            case CreateRoomKeys.TacticalGraceSeconds:
+                if (SichuanSecondWaitDropdown) SichuanSecondWaitDropdown.SetValueWithoutNotify(Math.Max(0, Array.IndexOf(SichuanLobby.SecondWaitSeconds, (int)value)));
+                break;
             case CreateRoomKeys.UseFlowers:
                 if (GuobiaoFlowersToggle != null) GuobiaoFlowersToggle.SetIsOnWithoutNotify((bool)value);
+                break;
+            case CreateRoomKeys.JinluoMode:
+                if (JinluoModeToggle) JinluoModeToggle.SetIsOnWithoutNotify((bool)value);
+                break;
+            case CreateRoomKeys.JinluoWeather:
+                if (JinluoWeatherDropdown) JinluoWeatherDropdown.SetValueWithoutNotify(Math.Max(0, Array.IndexOf(JinluoRules.WeatherKeys, (string)value)));
+                break;
+            case CreateRoomKeys.NoJokerBonus:
+                if (HuahunBonusDropdown) HuahunBonusDropdown.SetValueWithoutNotify(HuahunRules.BonusIndex((string)value));
+                break;
+            case CreateRoomKeys.BlackFlowerProgressive:
+                if (BlackFlowerProgressiveToggle) BlackFlowerProgressiveToggle.SetIsOnWithoutNotify((bool)value);
+                break;
+            case CreateRoomKeys.JokerMultiWait:
+                if (JokerMultiWaitToggle != null) JokerMultiWaitToggle.SetIsOnWithoutNotify((bool)value);
                 break;
             case CreateRoomKeys.TianDiRenHe:
                 if (TianDiRenHeToggle != null) TianDiRenHeToggle.SetIsOnWithoutNotify((bool)value);
                 break;
             case CreateRoomKeys.BloodBattle:    if (BloodBattleToggle != null) BloodBattleToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.ExchangeThree:  newChineseExchangeThreeToggle.isOn = (bool)value; break;
+            case CreateRoomKeys.Showdown:        newChineseShowdownToggle.isOn = (bool)value; break;
             case CreateRoomKeys.CsOpenKongCount: SetChangshaOpenKongCount((int)value); break;
             case CreateRoomKeys.CsInitialSiXi:   if (ChangshaInitialSiXiToggle != null) ChangshaInitialSiXiToggle.isOn = (bool)value; break;
             case CreateRoomKeys.CsInitialBanBanHu: if (ChangshaInitialBanBanHuToggle != null) ChangshaInitialBanBanHuToggle.isOn = (bool)value; break;
@@ -349,6 +515,7 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private void SelectGameTime(int value) {
+        if (unlimitedRoundsToggle) unlimitedRoundsToggle.SetIsOnWithoutNotify(false);
         gameTime1Button.isOn = value == 1;
         gameTime2Button.isOn = value == 2;
         gameTime3Button.isOn = value == 3;
@@ -361,41 +528,65 @@ public partial class CreatePanel : MonoBehaviour {
     /// </summary>
     private void RefreshVisibility() {
         Dictionary<string, object> visible = DefaultsOf(_ruleState);
-        if (RiichiStartingScorePanel != null) RiichiStartingScorePanel.SetActive(visible.ContainsKey(CreateRoomKeys.StartingScore));
+        bool kansai = _ruleState == "riichi" && GetSelectedRiichiSubRule() == "riichi/kansai";
+        if (RiichiStartingScorePanel != null) {
+            bool showScore = !kansai && visible.ContainsKey(CreateRoomKeys.StartingScore);
+            RiichiStartingScorePanel.SetActive(showScore);
+            if (showScore && RiichiStartingScoreInput != null) RefreshRiichiStartingScoreRange();
+        }
 
         bool isBloodBattle = _ruleState == "guobiao" && GetSelectedSubRule() == GuobiaoGameState.BloodBattleSubRule;
         bool isSichuanXueLiu = _ruleState == "sichuan" && SichuanLobby.IsXueliu(GetSelectedSubRule());
+        bool isSichuanDoubles = _ruleState == "sichuan" && SichuanLobby.IsTeamMode(GetSelectedSubRule());
         bool isXiaolin = _ruleState == "guobiao" && SubRuleDropdown.value == 1;
         bool isLanshi  = _ruleState == "guobiao" && SubRuleDropdown.value == 3;
         bool isLangyong = _ruleState == "riichi" && SubRuleDropdown.value == 1;
 
         // 蓝十改固定启用“错和扣 40 分”，不暴露可变开关。
-        bool showCuohe = visible.ContainsKey(CreateRoomKeys.Cuohe) && !isXiaolin && !isLanshi && !isBloodBattle;
+        bool showCuohe = !kansai && visible.ContainsKey(CreateRoomKeys.Cuohe) && !isXiaolin && !isLanshi && !isBloodBattle;
         CuoHeheToggle.gameObject.SetActive(showCuohe);
 
         // 蓝十仍隐藏起和番自定义；标准/小林/K神均可改
-        bool showHepaiLimit = visible.ContainsKey(CreateRoomKeys.HepaiLimit) && !isLanshi && !isBloodBattle
+        bool showHepaiLimit = GetSelectedSubRule() != SanhuaGameState.SubRule && GetSelectedSubRule() != RegionalTurnGameState.FourSeas && !kansai && visible.ContainsKey(CreateRoomKeys.HepaiLimit) && !IsJinluoEnabled && !isLanshi && !isBloodBattle
             && (_ruleState != "shanghai" || IsShanghaiQiaoma);
         RefreshHepaiLimitCaption();
         InputHepaiLimitToggle.gameObject.SetActive(showHepaiLimit);
         InputHepaiLimitPlane.SetActive(showHepaiLimit && InputHepaiLimitToggle.isOn && !IsShanghaiQiaoma);
 
-        RedDoraToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.RedDora));
-        if (KuikaeToggle != null) KuikaeToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.AllowKuikae) && !isLangyong);
-        if (XiruToggle != null) XiruToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.OpenXiru));
-        if (TobiToggle != null) TobiToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.OpenTobi));
-        HepaiWayPanel.SetActive(visible.ContainsKey(CreateRoomKeys.HepaiWay));
+        bool isCaptain = _ruleState == "riichi" && WashizuDoubles.IsEnabled(GetSelectedRiichiSubRule());
+        if (isCaptain) TobiToggle?.SetIsOnWithoutNotify(true);
+        bool isWashizu = _ruleState == "riichi" && WashizuTile.IsWashizu(GetSelectedRiichiSubRule());
+        if (isWashizu) {
+            RedDoraToggle.SetIsOnWithoutNotify(false);
+            XiruToggle?.SetIsOnWithoutNotify(false);
+            HepaiWayDropdown.SetValueWithoutNotify(2);
+        }
+        RedDoraToggle.gameObject.SetActive(!kansai && visible.ContainsKey(CreateRoomKeys.RedDora) && !isWashizu);
+        if (KuikaeToggle != null) KuikaeToggle.gameObject.SetActive(!kansai && visible.ContainsKey(CreateRoomKeys.AllowKuikae) && !isLangyong);
+        if (XiruToggle != null) XiruToggle.gameObject.SetActive(!kansai && visible.ContainsKey(CreateRoomKeys.OpenXiru) && !isWashizu);
+        if (TobiToggle != null) TobiToggle.gameObject.SetActive(!kansai && visible.ContainsKey(CreateRoomKeys.OpenTobi) && !isCaptain);
+        HepaiWayPanel.SetActive(!kansai && visible.ContainsKey(CreateRoomKeys.HepaiWay) && !isWashizu);
         ClaimProtectionToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.ClaimProtection));
-        TacticalCallToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.TacticalCall) && !isBloodBattle);
+        TacticalCallToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.TacticalCall) && !isBloodBattle && !IsChangshaExchangeSix);
         if (BloodBattleToggle != null) {
             BloodBattleToggle.gameObject.SetActive(
-                visible.ContainsKey(CreateRoomKeys.BloodBattle) && !isSichuanXueLiu);
+                visible.ContainsKey(CreateRoomKeys.BloodBattle) && !isSichuanXueLiu && !isSichuanDoubles && GetSelectedSubRule() != SichuanLobby.SbrExchange);
         }
-        SetChangshaOptionsVisible(DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.CsBirdCount));
+        SetChangshaOptionsVisible(DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.CsBirdCount) && !IsChangshaExchangeSix);
+        bool fourSeas = GetSelectedSubRule() == RegionalTurnGameState.FourSeas;
+        newChineseExchangeThreeToggle.gameObject.SetActive(GetSelectedSubRule() == NewChineseGameState.SubRule && visible.ContainsKey(CreateRoomKeys.ExchangeThree));
+        newChineseShowdownToggle.gameObject.SetActive(fourSeas || GetSelectedSubRule() == NewChineseGameState.SubRule && visible.ContainsKey(CreateRoomKeys.Showdown));
+        SetToggleLabel(newChineseShowdownToggle, fourSeas ? "高起和" : "摊牌");
+        newChineseShowdownToggle.GetComponent<CreateRoomHelpTrigger>()?.Configure(this, fourSeas
+            ? "自摸20分、点和40分起和，取消14张王牌。海底捞月、河底摸鱼、金鸡夺食、岭上开花不受起和限制。"
+            : "开启后，荒庄时展示四家手牌");
         SetWallOptionsVisible(visible.ContainsKey(CreateRoomKeys.WallWan));
         if (YixingSevenPairsToggle) YixingSevenPairsToggle.gameObject.SetActive(visible.ContainsKey(YixingRuleBootstrap.SevenPairsKey));
         RefreshGuangdongControls();
+        RefreshShanghaiControls();
+        RefreshFuzhouControls();
         SetCommonCreateControlsVisible(visible);
+        RefreshJinluoControls();
         ApplyGameRoundDisplayForRule();
         RefreshCuoheTypePanelVisibility();
         RefreshDetailedConfigEntry();
@@ -440,17 +631,33 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private void OnSubRuleChanged(int index) {
+        if (_ruleState == NanchangGameState.RuleId) {
+            if (GetSelectedSubRule() == NanchangGameState.StandardSubRule) SelectGameTime(4);
+            RefreshVisibility();
+        }
+        if (_ruleState == "guangdong" && GuangdongMilRules.IsMil(GetSelectedSubRule()))
+            SelectGameTime(2);
         RefreshHongKongMainControls();
         RefreshGuangdongControls();
         RefreshSubRuleDescription();
+        ApplySichuanSubRuleDefaults();
         if (_ruleState == "riichi" && RiichiStartingScoreInput != null) {
             string selectedSubRule = GetSelectedRiichiSubRule();
-            if (selectedSubRule == "riichi/sanma") ApplyRiichiPreset(5);
-            else if (selectedRiichiPresetIndex >= 4) {
-                ApplyRiichiPreset(1);
+            if (selectedSubRule == "riichi/sanma") ApplyRiichiPreset(DefaultSanmaPresetIndex);
+            else if (selectedSubRule == "riichi/aotenjou") {
+                int konamiIdx = Array.FindIndex(RiichiRoomRules.Presets, p => p.Id == "aotenjou_konami");
+                if (konamiIdx >= 0) ApplyRiichiPreset(konamiIdx);
                 SubRuleDropdown.SetValueWithoutNotify(index);
             }
-            RiichiStartingScoreInput.text = selectedSubRule == "riichi/sanma" ? "35000" : selectedSubRule == "riichi/langyong" ? "50000" : "25000";
+            else if (RiichiRoomRules.Presets[selectedRiichiPresetIndex].SubRule == "riichi/sanma"
+                || RiichiRoomRules.Presets[selectedRiichiPresetIndex].SubRule == "riichi/aotenjou") {
+                ApplyRiichiPreset(Array.FindIndex(RiichiRoomRules.Presets, p => p.Id == "majsoul"));
+                SubRuleDropdown.SetValueWithoutNotify(index);
+            }
+            if (selectedSubRule == "riichi/kansai" || WashizuDoubles.IsEnabled(selectedSubRule)) SelectGameTime(2);
+            RiichiStartingScoreInput.text = (selectedSubRule == "riichi/sanma" || selectedSubRule == "riichi/kansai") ? "35000"
+                : selectedSubRule == "riichi/langyong" ? "50000"
+                : selectedSubRule == "riichi/aotenjou" ? "120000" : "25000";
         }
         // 日麻子规则（标准 / 浪涌）不涉及起和番/错和的二次收窄，仅国标需处理。
         if (_ruleState == "guobiao") {
@@ -472,9 +679,21 @@ public partial class CreatePanel : MonoBehaviour {
                 CuoHeheToggle.onValueChanged.AddListener(ToggleCuoHehe);
             } else {
                 HepaiLimitInput.text = "8";
+                if (GetSelectedSubRule() == GuobiaoGameState.BloodBattleSubRule)
+                    CuoHeheToggle.SetIsOnWithoutNotify(false);
             }
         }
         RefreshVisibility();
+    }
+
+    private void ApplySichuanSubRuleDefaults() {
+        if (_ruleState != "sichuan") return;
+        string subRule = GetSelectedSubRule();
+        bool duplicate = SichuanLobby.IsDuplicate(subRule);
+        bool doubles = subRule == SichuanLobby.DoublesSubRule || subRule == SichuanLobby.XueliuDoublesSubRule;
+        if (roundTimer != null) roundTimer.SetValueWithoutNotify(duplicate ? 7 : doubles ? 6 : 3);
+        if (stepTimer != null) stepTimer.SetValueWithoutNotify(doubles || duplicate ? 3 : 1);
+        if (pointerTipsToggle != null) pointerTipsToggle.SetIsOnWithoutNotify(!duplicate);
     }
 
     private string GetSelectedSubRule() {
@@ -495,47 +714,84 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private void SetCommonCreateControlsVisible(Dictionary<string, object> visible) {
+        bool huahun = _ruleState == "guobiao" && GetSelectedSubRule() == GuobiaoGameState.HuahunSubRule;
+        if (HuahunBonusPanel) HuahunBonusPanel.SetActive(huahun);
+        if (BlackFlowerProgressiveToggle) BlackFlowerProgressiveToggle.gameObject.SetActive(huahun);
+        if (huahun) { InputHepaiLimitToggle.gameObject.SetActive(false); InputHepaiLimitToggle.SetIsOnWithoutNotify(false); }
+        if (JokerMultiWaitToggle != null) {
+            bool fourJokers = _ruleState == "guobiao" && GuobiaoGameState.IsJokerSubRule(GetSelectedSubRule());
+            JokerMultiWaitToggle.gameObject.SetActive(fourJokers);
+            if (!fourJokers) JokerMultiWaitToggle.SetIsOnWithoutNotify(false);
+        }
         if (TianDiRenHeToggle != null) {
             string subRule = GetSelectedSubRule();
-            bool supported = _ruleState == "guobiao" && (subRule == "guobiao/standard" || subRule == GuobiaoGameState.SanmaSubRule || subRule == GuobiaoGameState.BloodBattleSubRule);
+            bool supported = _ruleState == "guobiao" && (subRule == "guobiao/standard" || subRule == GuobiaoGameState.SanmaSubRule || subRule == GuobiaoGameState.BloodBattleSubRule || GuobiaoGameState.IsTransparentSubRule(subRule) || GuobiaoGameState.UsesAsyncLocalTips(subRule));
             TianDiRenHeToggle.gameObject.SetActive(supported);
             if (!supported) TianDiRenHeToggle.SetIsOnWithoutNotify(false);
         }
         if (DuplicateWallToggle != null) {
-            bool supported = _ruleState == "guobiao" && GetSelectedSubRule() != GuobiaoGameState.SanmaSubRule;
+            bool supported = SupportsDuplicateWall;
             DuplicateWallToggle.gameObject.SetActive(supported);
-            if (!supported) {
+            if (!supported && !IsSichuanDuplicate) {
                 DuplicateWallToggle.isOn = false;
                 if (DuplicateKeyInput != null) DuplicateKeyInput.text = "";
                 if (DuplicateWallPanel != null) DuplicateWallPanel.SetActive(false);
             }
         }
-        bool showRound = visible.ContainsKey(CreateRoomKeys.GameRound);
+        bool showRound = GetSelectedSubRule() != "riichi/kansai" && visible.ContainsKey(CreateRoomKeys.GameRound) && GetSelectedSubRule() != NanchangGameState.StandardSubRule;
         if (gameTime1Button != null) gameTime1Button.gameObject.SetActive(showRound);
         if (gameTime2Button != null) gameTime2Button.gameObject.SetActive(showRound);
         if (gameTime3Button != null) gameTime3Button.gameObject.SetActive(showRound && _ruleState != "changsha");
         if (gameTime4Button != null) gameTime4Button.gameObject.SetActive(showRound);
+        if (unlimitedRoundsToggle) {
+            bool supported = _ruleState == "qingque" && string.IsNullOrEmpty(_venueEventId);
+            unlimitedRoundsToggle.gameObject.SetActive(supported);
+            if (!supported && unlimitedRoundsToggle.isOn) SelectGameTime(4);
+        }
         if (roundTimer != null) roundTimer.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.RoundTimer));
         if (stepTimer != null) stepTimer.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.StepTimer));
         if (tipsToggle != null) tipsToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.Tips));
         if (pointerTipsToggle != null) pointerTipsToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.PointerTips));
+        if (doraTipsToggle != null) {
+            bool showDoraTips = visible.ContainsKey(CreateRoomKeys.DoraTips)
+                && (_ruleState != DuocaiGameState.RuleId || GetSelectedSubRule() == "duocai/riichi");
+            doraTipsToggle.gameObject.SetActive(showDoraTips);
+        }
+        if (showMoqieHintToggle != null) {
+            bool showMoqie = visible.ContainsKey(CreateRoomKeys.ShowMoqieHint)
+                && _ruleState == "sichuan" && SichuanLobby.IsDoubles(GetSelectedSubRule());
+            showMoqieHintToggle.gameObject.SetActive(showMoqie);
+            if (!showMoqie) showMoqieHintToggle.SetIsOnWithoutNotify(false);
+        }
         if (countTipsToggle != null) countTipsToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.CountTips));
         if (AllowSpectatorToggle != null) AllowSpectatorToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.AllowSpectator));
         if (TouristLimitToggle != null) TouristLimitToggle.gameObject.SetActive(visible.ContainsKey(CreateRoomKeys.TouristLimit));
+        bool nanchangJingRule = _ruleState == NanchangGameState.RuleId
+            && GetSelectedSubRule() != NanchangGameState.NewSubRule;
+        foreach (var toggle in new[]{NanchangUpperLowerJingToggle,NanchangBuriedMineToggle,NanchangSameSongToggle}) {
+            if (toggle) toggle.gameObject.SetActive(nanchangJingRule);
+        }
+        if (!nanchangJingRule) {
+            NanchangUpperLowerJingToggle?.SetIsOnWithoutNotify(false);
+            NanchangBuriedMineToggle?.SetIsOnWithoutNotify(false);
+            NanchangSameSongToggle?.SetIsOnWithoutNotify(false);
+        }
         RefreshDuplicateWallOptions();
     }
 
     private void RefreshDuplicateWallOptions() {
-        bool enabled = _ruleState == "guobiao" && DuplicateWallToggle != null && DuplicateWallToggle.isOn;
+        bool enabled = IsSichuanDuplicate || (SupportsDuplicateWall && DuplicateWallToggle != null && DuplicateWallToggle.isOn);
         if (AllowSpectatorToggle != null) {
             if (enabled && !_duplicateWasEnabled) _spectatorBeforeDuplicate = AllowSpectatorToggle.isOn;
-            if (!enabled && _duplicateWasEnabled && _ruleState == "guobiao") AllowSpectatorToggle.isOn = _spectatorBeforeDuplicate;
+            if (!enabled && _duplicateWasEnabled && SupportsDuplicateWall) AllowSpectatorToggle.isOn = _spectatorBeforeDuplicate;
         }
         _duplicateWasEnabled = enabled;
         if (GuobiaoFlowersToggle != null) {
             bool isLanshi = _ruleState == "guobiao" && GetSelectedSubRule() == "guobiao/lanshi";
             GuobiaoFlowersToggle.gameObject.SetActive(_ruleState == "guobiao");
-            GuobiaoFlowersToggle.interactable = !enabled && !isLanshi;
+            bool huahun = GetSelectedSubRule() == GuobiaoGameState.HuahunSubRule;
+            GuobiaoFlowersToggle.interactable = !enabled && !isLanshi && !huahun;
+            if (huahun) GuobiaoFlowersToggle.SetIsOnWithoutNotify(true);
             if (isLanshi) GuobiaoFlowersToggle.SetIsOnWithoutNotify(false);
             if (GuobiaoFlowersLabel != null) {
                 GuobiaoFlowersLabel.text = enabled ? "花牌\n<size=65%>跟随复式设置</size>"
@@ -543,8 +799,8 @@ public partial class CreatePanel : MonoBehaviour {
             }
         }
         if (AllowSpectatorToggle != null) {
-            AllowSpectatorToggle.interactable = !enabled;
-            if (enabled) AllowSpectatorToggle.isOn = false;
+            AllowSpectatorToggle.interactable = !enabled || IsSichuanTraining;
+            if (enabled && !IsSichuanTraining) AllowSpectatorToggle.isOn = false;
         }
         foreach (Toggle round in new[] { gameTime1Button, gameTime2Button, gameTime3Button, gameTime4Button }) {
             if (round != null) round.interactable = !enabled;
@@ -557,6 +813,7 @@ public partial class CreatePanel : MonoBehaviour {
 
     private void RefreshChangshaScoreInputVisibility() {
         bool visible = _ruleState == "changsha"
+            && !IsChangshaExchangeSix
             && ChangshaBaseScoreNoDealerToggle != null
             && ChangshaBaseScoreNoDealerToggle.isOn;
         if (ChangshaSmallHuScorePanel != null) ChangshaSmallHuScorePanel.SetActive(visible);
@@ -625,16 +882,50 @@ public partial class CreatePanel : MonoBehaviour {
         CacheDefaultGameRoundLabels();
         bool showRound = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.GameRound);
         bool isChangsha = _ruleState == "changsha";
-        bool usesFixedHandCount = _ruleState == "shanghai" || _ruleState == "zhongyong" || _ruleState == "guangdong" || _ruleState == GuizhouGameState.RuleId || _ruleState == HongzhongGameState.RuleId || _ruleState == HangzhouGameState.RuleId;
+        bool usesFixedHandCount = _ruleState == "shanghai" || _ruleState == "zhongyong" || _ruleState == "guangdong" || _ruleState == GuizhouGameState.RuleId || _ruleState == JiujiangGameState.RuleId || _ruleState == HongzhongGameState.RuleId || _ruleState == HangzhouGameState.RuleId || _ruleState == ShangraoGameState.RuleId;
         if (!showRound) return;
+        bool guangdongDoubles = _ruleState == "guangdong" && GetSelectedSubRule() == GuangdongMilRules.Doubles;
+        if (GetSelectedSubRule() == RegionalTurnGameState.FourSeas) {
+            gameTime1Button.gameObject.SetActive(false);
+            gameTime3Button.gameObject.SetActive(false);
+            SetToggleLabel(gameTime2Button, "半庄");
+            SetToggleLabel(gameTime4Button, "全庄");
+            if (!gameTime2Button.isOn && !gameTime4Button.isOn) SelectGameTime(2);
+            return;
+        }
+        if (GetSelectedSubRule() == SanhuaGameState.SubRule) {
+            SetToggleLabel(gameTime1Button,"四副"); SetToggleLabel(gameTime2Button,"八副");
+            SetToggleLabel(gameTime3Button,"十二副"); SetToggleLabel(gameTime4Button,"十六副");
+            gameTime3Button.gameObject.SetActive(true);
+            return;
+        }
+        if (_ruleState == NewChineseGameState.RuleId) {
+            SetToggleLabel(gameTime1Button,"四圈"); SetToggleLabel(gameTime2Button,"八圈");
+            SetToggleLabel(gameTime3Button,"十二圈"); SetToggleLabel(gameTime4Button,"十六圈");
+            gameTime3Button.gameObject.SetActive(true);
+            return;
+        }
+        if (_ruleState == FuzhouGameState.RuleId) {
+            SetToggleLabel(gameTime1Button,"一圈 4局");SetToggleLabel(gameTime2Button,"半庄 8局");
+            SetToggleLabel(gameTime4Button,"一雀 16局");
+            if(gameTime3Button.isOn) SelectGameTime(4);
+            gameTime3Button.gameObject.SetActive(false);return;
+        }
+        if (_ruleState == MalaysiaGameState.RuleId) {
+            SetToggleLabel(gameTime1Button,"3局"); SetToggleLabel(gameTime2Button,"6局");
+            SetToggleLabel(gameTime3Button,"9局"); SetToggleLabel(gameTime4Button,"12局");
+            gameTime3Button.gameObject.SetActive(true); return;
+        }
+
         if (isChangsha && gameTime3Button != null && gameTime3Button.isOn) {
             SelectGameTime(4);
         }
 
-        SetToggleLabel(gameTime1Button, (isChangsha || usesFixedHandCount) ? "4局" : _defaultGameRoundLabels[0]);
-        SetToggleLabel(gameTime2Button, (isChangsha || usesFixedHandCount) ? "8局" : _defaultGameRoundLabels[1]);
-        SetToggleLabel(gameTime3Button, usesFixedHandCount ? "12局" : _defaultGameRoundLabels[2]);
-        SetToggleLabel(gameTime4Button, (isChangsha || usesFixedHandCount) ? "16局" : _defaultGameRoundLabels[3]);
+        string handUnit = guangdongDoubles || _ruleState == ShangraoGameState.RuleId ? "副" : "局";
+        SetToggleLabel(gameTime1Button, (isChangsha || usesFixedHandCount) ? "4" + handUnit : _defaultGameRoundLabels[0]);
+        SetToggleLabel(gameTime2Button, (isChangsha || usesFixedHandCount) ? "8" + handUnit : _defaultGameRoundLabels[1]);
+        SetToggleLabel(gameTime3Button, usesFixedHandCount ? "12" + handUnit : _defaultGameRoundLabels[2]);
+        SetToggleLabel(gameTime4Button, (isChangsha || usesFixedHandCount) ? "16" + handUnit : _defaultGameRoundLabels[3]);
         if (gameTime3Button != null) gameTime3Button.gameObject.SetActive(!isChangsha);
     }
 
@@ -655,17 +946,21 @@ public partial class CreatePanel : MonoBehaviour {
     public bool IsVenueMode => !string.IsNullOrEmpty(_venueEventId);
 
     public void OpenForVenue(string eventId) {
-        _venueEventId = string.IsNullOrEmpty(eventId) ? null : eventId;
-        ApplyDefaultRoomNameForCurrentUser();
+        PrepareContext(CreationContext.Venue, eventId);
     }
 
     public void CloseVenueMode() {
-        _venueEventId = null;
-        if (gameObject.activeSelf) gameObject.SetActive(false);
+        if (!IsVenueMode && context == CreationContext.Room) return;
+        gameObject.SetActive(false);
+        PrepareContext(CreationContext.Room, null);
         WindowFadeTransition.Normalize(gameObject);
     }
 
     private void ClosePanel() {
+        if (IsEventPresetMode) {
+            CloseEventPreset();
+            return;
+        }
         if (IsVenueMode) {
             if (EventDetailPanel.Instance != null) {
                 EventDetailPanel.Instance.CloseVenueCreateFaded();
@@ -682,158 +977,29 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private void CreateRoom() {
-        if (_ruleState == HangzhouGameState.RuleId) { CreateHangzhouRoom(); return; }
-        if (_ruleState == "guangdong") { CreateTuidaoRoom(); return; }
-        if (_ruleState == "shanghai" && GetSelectedSubRule() != "shanghai/qiaoma" && GetSelectedSubRule() != "shanghai/qinghunpeng") {
-            NotificationManager.Instance.ShowTip("create_room", false, "不支持的上海麻将子规则");
+        RoomCreationRequest request = BuildRoomRequest();
+        if (!request.IsValid) {
+            if (request.FocusHepaiLimit) InputFieldFeedback.ActivateIfDesktop(HepaiLimitInput);
+            NotificationManager.Instance.ShowTip("create_room", false, request.Error, -1f, _ruleState);
             return;
         }
-        if (_ruleState == "changchun") { CreateChangchunRoom(); return; }
-        if (_ruleState == "shanxi") {
-            CreateShanxiRoom();
-            return;
-        }
-        if (_ruleState == "shanghai") {
-            CreateShanghaiRoom();
-            return;
-        }
-        int minimumLimit = _ruleState == "sichuan" ? 0 : 1;
-        if (InputHepaiLimitToggle.gameObject.activeSelf && InputHepaiLimitToggle.isOn
-            && (!int.TryParse(HepaiLimitInput.text.Trim(), out int limit) || limit < minimumLimit || limit > 64)) {
-            HepaiLimitInput.ActivateInputField();
-            NotificationManager.Instance.ShowTip("create_room", false, $"起和番须为{minimumLimit}–64的整数");
-            return;
-        }
-        if (_ruleState == "guobiao" && DuplicateWallToggle != null && DuplicateWallToggle.isOn && string.IsNullOrEmpty(SelectedDuplicateKey)) {
-            NotificationManager.Instance.ShowTip("create_room", false, "请填写在网站账户面板创建的复式密钥");
-            return;
-        }
-        if (_ruleState == "riichi") {
-            CreateRiichiRoom();
-            return;
-        }
-
-        if (_ruleState == "guobiao") {
-            CreateGBRoom();
-            return;
-        }
-
-        if (_ruleState == "qingque") {
-            CreateQingqueRoom();
-            return;
-        }
-
-        if (_ruleState == "classical") {
-            CreateClassicalRoom();
-            return;
-        }
-
-        if (_ruleState == "sichuan") {
-            CreateSichuanRoom();
-            return;
-        }
-
-        if (_ruleState == "jiandan" || _ruleState == "zhongyong") {
-            CreateJiandanRoom();
-            return;
-        }
-
-        if (_ruleState == "changsha") {
-            CreateChangshaRoom();
-            return;
-        }
-
-        if (_ruleState == WenzhouGameState.RuleId) {
-            CreateWenzhouRoom(); return;
-        }
-        if (_ruleState == HongzhongGameState.RuleId) {
-            CreateHongzhongRoom(); return;
-        }
-        if (_ruleState == YixingGameState.RuleId) {
-            CreateYixingRoom(); return;
-        }
-        if (_ruleState == GuizhouGameState.RuleId) {
-            CreateGuizhouRoom();
-            return;
-        }
-
-        if (_ruleState == "hongkong") {
-            CreateHongKongRoom();
-            return;
-        }
-
-        if (_ruleState == "taiwan") {
-            CreateTaiwanRoom();
-            return;
-        }
-
-        if (_ruleState == "hongque") {
-            CreateHongqueRoom();
-            return;
-        }
-
-        if (_ruleState == "free") {
-            CreateFreeRoom();
-            return;
-        }
+        if (TrySubmitEventPreset(request)) return;
+        request.Send(RoomNetworkManager.Instance);
     }
 
-    private void CreateRiichiRoom() {
-        if (RiichiStartingScoreInput == null || !int.TryParse(RiichiStartingScoreInput.text.Trim(), out int startingScore)) {
-            NotificationManager.Instance.ShowTip("create_room", false, "请填写有效的起始点数");
-            return;
-        }
-        // HepaiWayDropdown 选项顺序：0=多家和，1=三家和了流局，2=头跳
-        string hepaiWay = HepaiWayDropdown.value switch {
-            0 => "multi_ron",
-            1 => "three_ron_abort",
-            2 => "head_bump",
-            _ => "multi_ron",
-        };
-
-        int hepaiLimit = (int)DefaultsOf("riichi")[CreateRoomKeys.HepaiLimit];
-        if (InputHepaiLimitToggle.isOn && int.TryParse(HepaiLimitInput.text.Trim(), out int parsed)) {
-            hepaiLimit = Mathf.Clamp(parsed, 1, 64);
-        }
-
-        var config = new Riichi_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            DetailedConfig = BuildDetailedConfigValues("riichi"),
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "riichi",
-            SubRule = GetSelectedRiichiSubRule(),
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            CuoHe = CuoHeheToggle.isOn,
-            HepaiLimit = hepaiLimit,
-            RedDora = RedDoraToggle.isOn,
-            StartingScore = startingScore,
-            AllowKuikae = KuikaeToggle != null && !KuikaeToggle.isOn,
-            OpenXiru = XiruToggle != null ? XiruToggle.isOn : (bool)DefaultsOf("riichi")[CreateRoomKeys.OpenXiru],
-            OpenTobi = TobiToggle != null ? TobiToggle.isOn : (bool)DefaultsOf("riichi")[CreateRoomKeys.OpenTobi],
-            HepaiWay = hepaiWay,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Riichi_Room(config);
+    internal RoomCreationRequest BuildRoomRequest() {
+        RuleManifest manifest = RuleRegistry.Resolve(_ruleState);
+        return manifest?.BuildRoom == null
+            ? RoomCreationRequest.Invalid("该规则尚未注册建房模块")
+            : manifest.BuildRoom(CaptureRoomCreationInput());
     }
 
     private static string GetDefaultRoomName() {
-        string name = UserDataManager.Instance.Username;
-        return (string.IsNullOrEmpty(name) ? "未知用户" : name) + "的游戏";
+        string name = UserDataManager.Instance ? UserDataManager.Instance.Username : null;
+        if (string.IsNullOrEmpty(name)) name = PlatformText.Get("未知用户");
+        if (PlatformText.HasLocaleCatalog(ConfigManager.CurrentLanguage)) return PlatformText.Format("{0}的游戏", name);
+        return ConfigManager.CurrentLanguage == AppLanguage.English ? name + "'s game"
+            : name + (ConfigManager.CurrentLanguage == AppLanguage.TraditionalChinese ? "的遊戲" : "的游戏");
     }
 
     private int GetGuobiaoSubRuleDefaultHepaiLimit(string subRule) {
@@ -845,354 +1011,7 @@ public partial class CreatePanel : MonoBehaviour {
         };
     }
 
-    private int ResolveGuobiaoHepaiLimit(string subRule) {
-        if (subRule == "guobiao/lanshi") return 5;
-        int hepaiLimit = GetGuobiaoSubRuleDefaultHepaiLimit(subRule);
-        if (InputHepaiLimitToggle.isOn && int.TryParse(HepaiLimitInput.text.Trim(), out int inputLimit))
-            hepaiLimit = Mathf.Clamp(inputLimit, 1, 64);
-        return hepaiLimit;
-    }
-
-    private void CreateGBRoom() {
-        string subRule = GetSelectedSubRule();
-        int hepaiLimit = ResolveGuobiaoHepaiLimit(subRule);
-
-        var config = new GB_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            DuplicateKey = SelectedDuplicateKey,
-            UseFlowers = subRule != "guobiao/lanshi" && (GuobiaoFlowersToggle == null || GuobiaoFlowersToggle.isOn),
-            TianDiRenHe = (subRule == "guobiao/standard" || subRule == GuobiaoGameState.SanmaSubRule || subRule == GuobiaoGameState.BloodBattleSubRule) && TianDiRenHeToggle != null && TianDiRenHeToggle.isOn,
-            Rule = "guobiao",
-            SubRule = subRule,
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            CuoHe = subRule != "guobiao/blood_battle" && (subRule == "guobiao/lanshi" || CuoHeheToggle.isOn),
-            CuoheType = subRule == "guobiao/lanshi" ? 1 : GetSelectedCuoheType(),
-            HepaiLimit = subRule == "guobiao/blood_battle" ? 8 : hepaiLimit,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            TacticalCall = subRule != "guobiao/blood_battle" && TacticalCallToggle.isOn,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_GB_Room(config);
-    }
-
-    private void CreateQingqueRoom() {
-        var config = new Qingque_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "qingque",
-            SubRule = "qingque/standard",
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            TacticalCall = TacticalCallToggle.isOn,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Qingque_Room(config);
-    }
-
-    private void CreateTaiwanRoom() {
-        var config = new Taiwan_Create_RoomConfig {
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "taiwan",
-            SubRule = "taiwan/standard",
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            CuoHe = CuoHeheToggle.isOn,
-            CuoheType = GetSelectedCuoheType(),
-            DetailedConfig = BuildDetailedConfigValues("taiwan"),
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Taiwan_Room(config);
-    }
-
-    private void CreateClassicalRoom() {
-        var config = new Qingque_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "classical",
-            SubRule = "classical/standard",
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Classical_Room(config);
-    }
-
     private bool IsShanghaiQiaoma => _ruleState == "shanghai" && GetSelectedSubRule() == "shanghai/qiaoma";
-
-    private void CreateTuidaoRoom() {
-        var config = new Qingque_Create_RoomConfig {
-            TacticalCall = TacticalCallToggle != null && TacticalCallToggle.isOn,
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "guangdong",
-            SubRule = GetSelectedSubRule(),
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Guangdong_Room(config, GuangdongMinimumScoreToggle == null || GuangdongMinimumScoreToggle.isOn);
-    }
-
-    private void CreateShanghaiRoom() {
-        var config = new Qingque_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "shanghai",
-            SubRule = GetSelectedSubRule(),
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Shanghai_Room(config, IsShanghaiQiaoma && InputHepaiLimitToggle.isOn);
-    }
-
-    private void CreateSichuanRoom() {
-        string subRule = GetSelectedSubRule();
-        int hepaiLimit = (int)DefaultsOf("sichuan")[CreateRoomKeys.HepaiLimit];
-        if (InputHepaiLimitToggle.isOn && int.TryParse(HepaiLimitInput.text.Trim(), out int parsed)) {
-            hepaiLimit = parsed;
-        }
-        bool bloodBattle = SichuanLobby.IsXueliu(subRule) ? false : BloodBattleToggle != null
-            ? BloodBattleToggle.isOn
-            : (bool)DefaultsOf("sichuan")[CreateRoomKeys.BloodBattle];
-
-        var config = new Sichuan_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "sichuan",
-            SubRule = subRule,
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            TacticalCall = TacticalCallToggle.isOn,
-            BloodBattle = bloodBattle,
-            HepaiLimit = hepaiLimit,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Sichuan_Room(config);
-    }
-
-    private void CreateJiandanRoom() {
-        var config = new Jiandan_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = _ruleState,
-            SubRule = GetSelectedSubRule(),
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            TacticalCall = false,
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Jiandan_Room(config);
-    }
-
-    private void CreateHongqueRoom() {
-        // 虹雀和牌方式：0=允许多家和（multi_ron），1=头跳（head_bump）
-        string hepaiWay = HepaiWayDropdown.value switch {
-            1 => "head_bump",
-            _ => "multi_ron",
-        };
-        var config = new Jiandan_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "hongque",
-            SubRule = "hongque/v1.6",
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = false,
-            TacticalCall = false,
-            HepaiWay = hepaiWay,
-            EventId = _venueEventId,
-        };
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Hongque_Room(config);
-    }
-
-    private void CreateChangshaRoom() {
-        var config = new Changsha_Create_RoomConfig {
-            ClaimProtection = DefaultsOf(_ruleState).ContainsKey(CreateRoomKeys.ClaimProtection) && ClaimProtectionToggle.isOn,
-            RoomName = roomNameInput.text.Trim(),
-            GameRound = GetSelectedGameTime(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            Rule = "changsha",
-            SubRule = "changsha/classic_double_bird",
-            RoundTimer = GetSelectedRoundTimer(),
-            StepTimer = GetSelectedStepTimer(),
-            Tips = tipsToggle.isOn,
-            CountTips = countTipsToggle.isOn,
-            PointerTips = pointerTipsToggle.isOn,
-            TouristLimit = TouristLimitToggle.isOn,
-            AllowSpectator = AllowSpectatorToggle.isOn,
-            TacticalCall = TacticalCallToggle.isOn,
-            OpenKongReplacementCount = GetChangshaOpenKongCount(),
-            InitialHuSiXi = ChangshaInitialSiXiToggle == null || ChangshaInitialSiXiToggle.isOn,
-            InitialHuBanBanHu = ChangshaInitialBanBanHuToggle == null || ChangshaInitialBanBanHuToggle.isOn,
-            InitialHuQueYiSe = ChangshaInitialQueYiSeToggle == null || ChangshaInitialQueYiSeToggle.isOn,
-            InitialHuLiuLiuShun = ChangshaInitialLiuLiuShunToggle == null || ChangshaInitialLiuLiuShunToggle.isOn,
-            InitialHuSanTong = ChangshaInitialSanTongToggle == null || ChangshaInitialSanTongToggle.isOn,
-            BirdCount = GetChangshaBirdCount(),
-            DealerBird = ChangshaDealerBirdToggle == null || ChangshaDealerBirdToggle.isOn,
-            BaseScoreNoDealer = ChangshaBaseScoreNoDealerToggle != null && ChangshaBaseScoreNoDealerToggle.isOn,
-            SmallHuScore = ReadChangshaScore(ChangshaSmallHuScoreInput, 2),
-            BigHuScore = ReadChangshaScore(ChangshaBigHuScoreInput, 8),
-            SmallHuSelfDrawOnly = ChangshaKamoToggle != null && ChangshaKamoToggle.isOn,
-            ScoreCapType = GetChangshaScoreCapType(),
-            ScoreCapValue = GetChangshaScoreCapValue(),
-            EventId = _venueEventId,
-        };
-
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Changsha_Room(config);
-    }
-
-    private void CreateFreeRoom() {
-        var config = new Free_Create_RoomConfig {
-            RoomName = roomNameInput.text.Trim(),
-            Password = passwordToggle.isOn ? passwordInput.text.Trim() : "",
-            RandomSeed = SetRandomSeedToggle.isOn ? randomSeedInput.text.Trim() : "",
-            TouristLimit = false,
-            PointerTips = pointerTipsToggle.isOn,
-            WallWan = WallWanToggle == null || WallWanToggle.isOn,
-            WallTong = WallTongToggle == null || WallTongToggle.isOn,
-            WallSuo = WallSuoToggle == null || WallSuoToggle.isOn,
-            WallWinds = WallWindsToggle == null || WallWindsToggle.isOn,
-            WallDragons = WallDragonsToggle == null || WallDragonsToggle.isOn,
-            WallFlowers = WallFlowersToggle == null || WallFlowersToggle.isOn,
-        };
-        if (!config.Validate(out string error, passwordToggle.isOn, SetRandomSeedToggle.isOn)) {
-            Debug.LogWarning(error);
-            NotificationManager.Instance.ShowTip("create_room", false, $"创建房间失败: {error}");
-            return;
-        }
-        RoomNetworkManager.Instance.Create_Free_Room(config);
-    }
 
     private static int ReadChangshaScore(TMP_InputField input, int fallback) {
         if (input == null) return fallback;
@@ -1200,6 +1019,7 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private int GetSelectedGameTime() {
+        if (_ruleState == "qingque" && unlimitedRoundsToggle && unlimitedRoundsToggle.isOn) return 4;
         if (_ruleState == "changsha") {
             if (gameTime1Button.isOn) return 1;
             if (gameTime2Button.isOn) return 2;
@@ -1218,8 +1038,10 @@ public partial class CreatePanel : MonoBehaviour {
             1 => 5,
             2 => 10,
             3 => 20,
-            4 => 40,
-            5 => 60,
+            4 => 30,
+            5 => 40,
+            6 => 60,
+            7 => 120,
             _ => 20
         };
     }
@@ -1246,6 +1068,7 @@ public partial class CreatePanel : MonoBehaviour {
     }
 
     private void ToggleInputHepaiLimit(bool isOn) {
+        RefreshShanghaiControls();
         InputHepaiLimitPlane.SetActive(isOn && _ruleState != "shanghai");
         if (!isOn) {
             if (_ruleState == "guobiao")
@@ -1285,14 +1108,14 @@ public partial class CreatePanel : MonoBehaviour {
 
     private void ToggleCuoHehe(bool isOn) {
         RefreshCuoheTypePanelVisibility();
-        if (!isOn) return;
+        if (!isOn || IsJinluoEnabled) return;
         tipsToggle.onValueChanged.RemoveListener(ToggleTips);
         tipsToggle.isOn = false;
         tipsToggle.onValueChanged.AddListener(ToggleTips);
     }
 
     private void ToggleTips(bool isOn) {
-        if (!isOn) return;
+        if (!isOn || IsJinluoEnabled) return;
         CuoHeheToggle.onValueChanged.RemoveListener(ToggleCuoHehe);
         CuoHeheToggle.isOn = false;
         CuoHeheToggle.onValueChanged.AddListener(ToggleCuoHehe);

@@ -52,14 +52,34 @@ public sealed class TableMirror {
         return duplicateRemainingTiles[originalPlayerIndex];
     }
 
+    private int[] sichuanWallMasks;
+
+    /// <summary>川麻复式四面实体墙占位，按原始座位；血流含摆在该侧的公共墙。</summary>
+    public void SetSichuanWallMasks(int[] masks) {
+        sichuanWallMasks = null;
+        if (masks == null || masks.Length != 4) return;
+        foreach (int mask in masks) if (mask < 0 || (mask & ~0x3fff) != 0) return;
+        sichuanWallMasks = (int[])masks.Clone();
+    }
+
+    public int? GetSichuanWallRemainingTiles(int originalPlayerIndex) {
+        if (sichuanWallMasks == null || originalPlayerIndex < 0 || originalPlayerIndex >= 4) return null;
+        int mask = sichuanWallMasks[originalPlayerIndex], count = 0;
+        while (mask != 0) { mask &= mask - 1; count++; }
+        return count;
+    }
+
     public int CurrentRound;
     /// <summary>最大风圈数（1=东风 2=半庄 3=东西 4=全庄）。</summary>
     public int MaxRound;
+    public bool UnlimitedRounds;
 
     /// <summary>上一张切牌的 id。</summary>
     public int LastCutCardID;
     /// <summary>上一张切牌玩家座位（荣和倒牌从河牌抓取时使用）。</summary>
     public string LastDiscardPlayerPosition;
+    /// <summary>服务端明确标记的海底弃牌（长沙翻海底不经过普通摸牌计数）。</summary>
+    public bool LastDiscardWasSeaBottom;
     /// <summary>本次鸣牌真正认走的打牌者座位（由 cut_from_player 得到）。</summary>
     public string CurrentMeldDiscarderPos;
     /// <summary>本次鸣牌真正认走的被鸣牌张 id。</summary>
@@ -91,26 +111,28 @@ public sealed class TableMirror {
 
     // ---- 变更 ----
 
-    /// <summary>按自家座位号建立 player_index → 座位映射（自家为 self，逆时针 right/top/left）。</summary>
+    /// <summary>三人固定为本家下、下家右、上家左；轮庄编号变化不移动玩家或空席。</summary>
+    public static string RelativeSeat(int selfIndex, int otherIndex, int playerCount = 4) {
+        if (playerCount == 3) {
+            int threeOffset = ((otherIndex - selfIndex) % 3 + 3) % 3;
+            return threeOffset == 0 ? "self" : threeOffset == 1 ? "right" : "left";
+        }
+        int offset = ((otherIndex - selfIndex) % 4 + 4) % 4;
+        return offset == 0 ? "self" : offset == 1 ? "right" : offset == 2 ? "top" : "left";
+    }
+
+    /// <summary>按自家座位号建立 player_index → 四边桌面方位映射，仅包含实际玩家。</summary>
     public void BuildSeatMap(int selfIndex, IReadOnlyList<int> playerIndexes = null) {
         IndexToPosition.Clear();
-        string[] relativeSeats = { "self", "right", "top", "left" };
-        if (MahjongPlayerCount.ForSubRule(GameSession.Current.SubRule) == 3 && playerIndexes != null && playerIndexes.Count == 3) {
-            string[] sanmaSeats = { "self", "right", "left" };
-            foreach (int index in playerIndexes) IndexToPosition[index] = sanmaSeats[(index - selfIndex + 3) % 3];
-            return;
-        }
         if (playerIndexes == null || playerIndexes.Count == 0) {
-            for (int i = 0; i < 4; i++) {
-                IndexToPosition[(selfIndex + i) % 4] = relativeSeats[i];
+            for (int i = 0; i < MahjongPlayerCount.ForSubRule(GameSession.Current.SubRule); i++) {
+                IndexToPosition[i] = RelativeSeat(selfIndex, i, MahjongPlayerCount.ForSubRule(GameSession.Current.SubRule));
             }
             return;
         }
         for (int i = 0; i < playerIndexes.Count; i++) {
             int index = playerIndexes[i];
-            int relative = (index - selfIndex) % 4;
-            if (relative < 0) relative += 4;
-            IndexToPosition[index] = relativeSeats[relative];
+            IndexToPosition[index] = RelativeSeat(selfIndex, index, playerIndexes.Count);
         }
     }
 
@@ -124,6 +146,7 @@ public sealed class TableMirror {
 
     /// <summary>开局：清空四家河/花/副露与本家手牌相关的列表（不动用户名/分数/头像）。</summary>
     public void ClearRoundLists() {
+        LastDiscardWasSeaBottom = false;
         foreach (PlayerInfoClass info in PlayerToInfo.Values) {
             info.discard_tiles = new List<int>();
             info.discard_riichi_flags = new List<bool>();
@@ -259,9 +282,11 @@ public sealed class TableMirror {
 
     /// <summary>退出对局时清空本局游标（座位映射与四家资料保留给表现层做善后）。</summary>
     public void ResetForExit() {
+        UnlimitedRounds = false;
         SelfHandTiles.Clear();
         LastCutCardID = 0;
         LastDiscardPlayerPosition = null;
+        LastDiscardWasSeaBottom = false;
         CurrentMeldDiscarderPos = null;
         CurrentMeldClaimedTileId = 0;
         LastDealTileId = 0;

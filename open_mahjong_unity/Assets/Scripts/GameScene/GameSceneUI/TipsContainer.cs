@@ -4,11 +4,19 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.UI;
-using Riichi;
 
 public partial class TipsContainer : MonoBehaviour
 {
-    private float HintWidth => GuangdongMilRules.IsMil(_recordTipsContext?.SubRule ?? GameSession.Current.SubRule) ? 100f : 84f;
+    private float HintWidth {
+        get {
+            string roomRule = _recordTipsContext?.RoomRule ?? GameSession.Current.RoomRule;
+            string subRule = _recordTipsContext?.SubRule ?? GameSession.Current.SubRule;
+            RuleRegistry.TryResolve(roomRule, subRule, out RuleManifest manifest);
+            float custom = manifest?.HintCellWidth?.Invoke(subRule) ?? 0f;
+            return custom > 0f ? custom : 84f;
+        }
+    }
+
     [SerializeField] private GameObject TileContainer;
     [SerializeField] private StaticCard TilePrefab;
     [SerializeField] private GameObject FanPrefab;
@@ -21,8 +29,6 @@ public partial class TipsContainer : MonoBehaviour
     private readonly List<int> _cachedHandTiles = new List<int>();
     private readonly List<int> _cachedWaitingTiles = new List<int>();
     private bool _hasCachedTenpaiTips;
-    private HongqueScoreHintInfo[] _cachedHongqueWaitHints = Array.Empty<HongqueScoreHintInfo>();
-    private HongqueScoreHintInfo _cachedHongqueWinHint;
     private RecordTipsContext _recordTipsContext;
     public bool hasTips = false; // 是否有提示
     public List<int> waitingTiles = new List<int>();
@@ -32,6 +38,7 @@ public partial class TipsContainer : MonoBehaviour
         public WaitHintQuery Query;
         public TipsFanCount View;
         public int Remaining;
+        public bool ShowFan;
         public bool ShowCount;
     }
     private readonly Queue<PendingFanHint> _pendingFanHints = new Queue<PendingFanHint>();
@@ -83,20 +90,28 @@ public partial class TipsContainer : MonoBehaviour
             }
             PendingFanHint pending = _pendingFanHints.Dequeue();
             if (pending.View == null) continue;
-            bool cached = GuobiaoTips.TryDescribeCached(pending.Query, out WaitTileHint hint);
-            if (!cached) hint = RuleTips.DescribeWaitingTile(pending.Manifest, pending.Query);
+            // Large joker hands can need multiple pages. Resolve only visible cells.
+            if (pending.Manifest?.DeferInvisibleHintCells?.Invoke(pending.Query.SubRule) == true
+                && !pending.View.gameObject.activeInHierarchy) {
+                _pendingFanHints.Enqueue(pending);
+                yield return null;
+                continue;
+            }
+            WaitTileHint hint = null;
+            IEnumerator resolver = RuleTips.ResolveDescription(pending.Manifest, pending.Query, result => hint = result);
+            if (resolver != null) yield return resolver;
             if (generation != _fanHintGeneration) yield break;
+            if (hint == null && pending.Manifest?.RetryNullDeferredHint == true) {
+                _pendingFanHints.Enqueue(pending);
+                yield return null;
+                continue;
+            }
             if (pending.View != null) {
-                string label = hint?.Label ?? "";
-                if (pending.ShowCount) {
-                    if (label.Length > 0) label += "\n";
-                    label += $"{pending.Remaining}枚";
-                }
-                string kind = pending.Remaining <= 0 ? "exhausted" : hint?.Kind ?? "dianhe";
-                pending.View.SetTipsFanCount(label, kind);
+                pending.View.SetHint(hint, pending.Remaining, pending.ShowFan, pending.ShowCount);
+                UpdateContainerSize();
             }
             // A scoring call itself is synchronous. Limit each frame to one uncached call.
-            if (!cached) yield return null;
+            if (resolver != null) yield return null;
         }
         _fanHintRoutine = null;
         _fanHintHost = null;
@@ -118,59 +133,72 @@ public partial class TipsContainer : MonoBehaviour
         _hasCachedTenpaiTips = false;
         _cachedHandTiles.Clear();
         _cachedWaitingTiles.Clear();
-        _cachedHongqueWaitHints = Array.Empty<HongqueScoreHintInfo>();
-        _cachedHongqueWinHint = null;
         waitingTiles.Clear();
+        visibleHintSubRule = null;
+        if (TileContainer != null && FanContainer != null && Destroyer.Instance != null) {
+            ClearHintRows();
+        }
+        RuleRegistry.ActiveGameState?.ClearProvidedTenpaiTips();
     }
 
-    public bool HasCachedTenpaiTips => _hasCachedTenpaiTips
-        && (_cachedWaitingTiles.Count > 0 || _cachedHongqueWinHint != null);
+    public bool HasCachedTenpaiTips => RuleRegistry.Current?.TipsProvidedByGameState == true
+        ? RuleRegistry.ActiveGameState?.HasProvidedTenpaiTips == true
+        : _hasCachedTenpaiTips && _cachedWaitingTiles.Count > 0;
 
-    /// <summary>缓存虹雀提示：稳定听牌由 C# 本地计算，即时可和提示沿用服务端动作结果。</summary>
-    public void CacheHongqueTips(HongqueScoreHintInfo[] waitHints, HongqueScoreHintInfo winHint) {
-        _cachedHongqueWaitHints = waitHints ?? Array.Empty<HongqueScoreHintInfo>();
-        _cachedHongqueWinHint = winHint;
+    /// <summary>供自绘提示的规则同步当前听牌张集合。</summary>
+    public void SetCustomWaitingTiles(IReadOnlyList<int> tiles) {
         _cachedHandTiles.Clear();
         _cachedWaitingTiles.Clear();
-        foreach (HongqueScoreHintInfo hint in _cachedHongqueWaitHints) {
-            if (hint == null || string.IsNullOrEmpty(hint.tile)) continue;
-            int tileId = HongqueTileVisual.FromCode(hint.tile);
-            if (tileId != 0) _cachedWaitingTiles.Add(tileId);
+        waitingTiles.Clear();
+        if (tiles != null) {
+            _cachedWaitingTiles.AddRange(tiles);
+            waitingTiles.AddRange(tiles);
         }
-        if (winHint != null && !string.IsNullOrEmpty(winHint.tile)) {
-            int tileId = HongqueTileVisual.FromCode(winHint.tile);
-            if (tileId != 0 && !_cachedWaitingTiles.Contains(tileId)) {
-                _cachedWaitingTiles.Add(tileId);
+        _hasCachedTenpaiTips = _cachedWaitingTiles.Count > 0;
+    }
+
+    /// <summary>通用自绘提示行渲染原语，供 TipsProvidedByGameState 规则渲染听牌/切牌预览。</summary>
+    public void RenderCustomHints(IReadOnlyList<(int tileId, WaitTileHint hint, int remaining)> rows, string subRule, int? pendingCutTileId = null) {
+        visibleHintSubRule = subRule;
+        CancelPendingFanHints();
+        _pendingCutTileId = pendingCutTileId;
+        ClearHintRows();
+        if (rows != null) {
+            foreach (var row in rows) {
+                if (!ShowFanTips && !ShowCountTips) continue;
+                if (row.tileId != 0) {
+                    InstantiateTipsTile(row.tileId);
+                }
+                GameObject fanObject = InstantiateTipsFan();
+                fanObject.GetComponent<TipsFanCount>().SetHint(row.hint, row.remaining, ShowFanTips, ShowCountTips);
             }
         }
-        waitingTiles.Clear();
-        waitingTiles.AddRange(_cachedWaitingTiles);
-        _hasCachedTenpaiTips = _cachedHongqueWaitHints.Length > 0 || winHint != null;
+        UpdateContainerSize();
     }
 
     /// <summary>牌桌弃牌/副露变化后重算听牌提示 UI（完整手牌、无切牌预览），不重跑听牌检测。</summary>
     /// <param name="syncHandFromLiveState">为 true 时用当前 selfHandTiles 覆盖缓存，避免鸣牌后余张多算。</param>
-    public void RefreshTenpaiTipsIfCached(bool syncHandFromLiveState = false) {
+    public void RefreshTenpaiTipsIfCached(bool syncHandFromLiveState = false, bool forceWhenHidden = false) {
         if (!HasCachedTenpaiTips) return;
         NormalGameStateManager gameManager = NormalGameStateManager.Instance;
         if (gameManager == null || !gameManager.tips) return;
         _pendingCutTileId = null;
         if (RuleRegistry.Current != null && RuleRegistry.Current.TipsProvidedByGameState) {
-            // 族自绘的稳定提示按缓存重绘
-            SetHongqueTips(_cachedHongqueWaitHints, _cachedHongqueWinHint);
+            RuleRegistry.ActiveGameState?.RefreshProvidedTenpaiTips();
             return;
         }
         if (syncHandFromLiveState) {
             _cachedHandTiles.Clear();
             _cachedHandTiles.AddRange(gameManager.selfHandTiles);
         }
+        if (!forceWhenHidden && !gameObject.activeInHierarchy) return;
         SetTipsWithHand(_cachedHandTiles, _cachedWaitingTiles);
     }
 
     /// <summary>听牌菱形展开：用缓存完整手牌重算后再显示，避免切牌预览状态泄漏。</summary>
     public void ShowCachedTenpaiTipsFromBlock() {
         if (!HasCachedTenpaiTips) return;
-        RefreshTenpaiTipsIfCached();
+        RefreshTenpaiTipsIfCached(forceWhenHidden: true);
         ShowTips();
     }
 
@@ -184,6 +212,8 @@ public partial class TipsContainer : MonoBehaviour
             RefreshTenpaiTipsIfCached();
         }
     }
+
+    internal int HintGeneration => _fanHintGeneration;
 
     /// <summary>牌谱/观战：牌桌可见信息变化后重算已缓存的听牌提示 UI。</summary>
     public void RefreshRecordTenpaiTipsIfCached(RecordTipsContext ctx) {
@@ -209,93 +239,19 @@ public partial class TipsContainer : MonoBehaviour
         SetTipsWithHand(gameManager.selfHandTiles, waitingTiles);
     }
 
-    /// <summary>
-    /// 虹雀提示使用 C# 本地牌型与计分；实际和牌仍由 Python 服务端权威结算。
-    /// 结果渲染进与其他规则相同的 TileContainer/FanContainer。
-    /// </summary>
-    public void SetHongqueTips(HongqueScoreHintInfo[] waitHints, HongqueScoreHintInfo winHint) {
-        CancelPendingFanHints();
-        List<Transform> toDestroy = new List<Transform>();
-        foreach (Transform child in TileContainer.transform) toDestroy.Add(child);
-        foreach (Transform child in FanContainer.transform) toDestroy.Add(child);
-        foreach (Transform child in toDestroy) Destroyer.Instance.AddToDestroyer(child);
-
-        HongqueScoreHintInfo[] hints = winHint != null
-            ? new[] { winHint }
-            : (waitHints ?? Array.Empty<HongqueScoreHintInfo>());
-        // 虹雀每张牌唯一：听牌等待张若已在任一玩家牌河或副露，则永远无法再摸到/点和，按灰色显示；
-        // 当前可直接和（含刚打出可点和的 win_hint）不受影响。
-        HashSet<int> unavailableTiles = winHint == null ? CollectHongqueUnavailableTiles() : null;
-        foreach (HongqueScoreHintInfo hint in hints) {
-            if (hint == null) continue;
-            if (!ShowFanTips && !ShowCountTips) continue;
-            int tileId = string.IsNullOrEmpty(hint.tile) ? 0 : HongqueTileVisual.FromCode(hint.tile);
-            if (tileId != 0) {
-                InstantiateTipsTile(tileId);
-            }
-            GameObject fanObject = InstantiateTipsFan();
-            // 只显示直接分值，不展示底/番公式。
-            string label = $"{hint.points}分";
-            string colorType = unavailableTiles != null && unavailableTiles.Contains(tileId) ? "exhausted"
-                : (hint.self_draw_only ? "zimo" : "dianhe");
-            // 已公开为灰色；仅自摸（杠和听牌）叠黄色底；可点和为绿色。
-            fanObject.GetComponent<TipsFanCount>().SetTipsFanCount(
-                FormatHintLabel(label, unavailableTiles != null && unavailableTiles.Contains(tileId) ? 0 : 1), colorType);
+    private static int[] SelectDisplayTiles(RuleManifest manifest, List<int> waitingTiles, int actualDraw, out List<int> filteredWaiting) {
+        if (manifest?.SelectDisplayWaitingTiles != null) {
+            filteredWaiting = actualDraw > 0 ? waitingTiles.Where(tile => tile == actualDraw).ToList() : waitingTiles;
+            return manifest.SelectDisplayWaitingTiles(waitingTiles, actualDraw);
         }
-        UpdateContainerSize();
-    }
-
-    /// <summary>
-    /// 虹雀假想弃牌预览：渲染统一 C# 计分入口的结果，和实际弃牌后的右侧听牌共用同一路径。
-    /// </summary>
-    public void SetHongqueCutPreviewHints(HongqueScoreHintInfo[] waitHints, int pendingCutTileId) {
-        CancelPendingFanHints();
-        _pendingCutTileId = pendingCutTileId;
-        List<Transform> toDestroy = new List<Transform>();
-        foreach (Transform child in TileContainer.transform) toDestroy.Add(child);
-        foreach (Transform child in FanContainer.transform) toDestroy.Add(child);
-        foreach (Transform child in toDestroy) Destroyer.Instance.AddToDestroyer(child);
-
-        HashSet<int> unavailableTiles = CollectHongqueUnavailableTiles();
-        unavailableTiles.Add(pendingCutTileId);
-        foreach (HongqueScoreHintInfo hint in waitHints ?? Array.Empty<HongqueScoreHintInfo>()) {
-            if (hint == null || string.IsNullOrEmpty(hint.tile)) continue;
-            if (!ShowFanTips && !ShowCountTips) continue;
-            int tileId = HongqueTileVisual.FromCode(hint.tile);
-            if (tileId == 0) continue;
-            InstantiateTipsTile(tileId);
-            GameObject fanObject = InstantiateTipsFan();
-            string colorType = unavailableTiles.Contains(tileId) ? "exhausted"
-                : (hint.self_draw_only ? "zimo" : "dianhe");
-            fanObject.GetComponent<TipsFanCount>().SetTipsFanCount(
-                FormatHintLabel($"{hint.points}分", unavailableTiles.Contains(tileId) ? 0 : 1), colorType);
+        if (actualDraw > 0) {
+            int normalizedDraw = manifest?.NormalizeTileId != null ? manifest.NormalizeTileId(actualDraw) : actualDraw;
+            filteredWaiting = waitingTiles.Where(tile =>
+                (manifest?.NormalizeTileId != null ? manifest.NormalizeTileId(tile) : tile) == normalizedDraw).ToList();
+        } else {
+            filteredWaiting = waitingTiles;
         }
-        UpdateContainerSize();
-    }
-
-    /// <summary>收集全部玩家牌河与副露中的牌（虹雀每张唯一，已公开的听牌张无法再获得）。</summary>
-    private static HashSet<int> CollectHongqueUnavailableTiles() {
-        HashSet<int> unavailable = new HashSet<int>();
-        NormalGameStateManager gsm = NormalGameStateManager.Instance;
-        if (gsm == null || gsm.player_to_info == null) return unavailable;
-        foreach (KeyValuePair<string, PlayerInfoClass> kv in gsm.player_to_info) {
-            PlayerInfoClass info = kv.Value;
-            if (info == null) continue;
-            if (info.discard_tiles != null) {
-                foreach (int tileId in info.discard_tiles) {
-                    if (tileId > 0) unavailable.Add(tileId);
-                }
-            }
-            if (info.combination_masks == null) continue;
-            foreach (int[] meldMask in info.combination_masks) {
-                if (meldMask == null) continue;
-                // 副露掩码按 [flag, tileId] 成对保存；虹雀的竖立标记 flag=0 也必须计入。
-                for (int i = 1; i < meldMask.Length; i += 2) {
-                    if (meldMask[i] > 0) unavailable.Add(meldMask[i]);
-                }
-            }
-        }
-        return unavailable;
+        return filteredWaiting.OrderBy(tile => tile).ToArray();
     }
 
     /// <summary>
@@ -317,19 +273,15 @@ public partial class TipsContainer : MonoBehaviour
             return;
         }
 
-        List<Transform> toDestroy = new List<Transform>();
-        foreach (Transform child in TileContainer.transform){
-            toDestroy.Add(child);
-        }
-        foreach (Transform child in FanContainer.transform){
-            toDestroy.Add(child);
-        }
-        foreach (Transform child in toDestroy){
-            Destroyer.Instance.AddToDestroyer(child);
-        }
-
         NormalGameStateManager gameManager = NormalGameStateManager.Instance;
-        BuildVisibleTileCounts(gameManager, handTiles);
+        RuleManifest manifest = RuleRegistry.Current;
+        waitingTiles.Sort();
+        int actualDraw = RuleRegistry.ActiveGameState?.GetCurrentHintDrawTile(pendingCutTileId) ?? 0;
+        int[] displayTiles = SelectDisplayTiles(manifest, waitingTiles, actualDraw, out List<int> displayedWaiting);
+        PrepareHintRows(gameManager.subRule, displayTiles);
+        var visibleHand = new List<int>(handTiles);
+        if (actualDraw > 0) visibleHand.Add(actualDraw);
+        BuildVisibleTileCounts(gameManager, visibleHand);
 
         // 构建和牌条件
         List<string> wayToHepai = new List<string>();
@@ -360,11 +312,9 @@ public partial class TipsContainer : MonoBehaviour
         if (waitingTiles.Count == 1) {
             wayToHepai.Add("和单张");
         }
-        // 排序
-        waitingTiles.Sort();
         var (allDiscards, allCombinations) = CollectTableFromLiveGame(gameManager);
         // 遍历每一张和牌张
-        foreach (int hepaiTile in waitingTiles) {
+        foreach (int hepaiTile in displayTiles) {
             int showTilesCount = HeJuezhangTableCounter.CountShowTilesOnTable(
                 hepaiTile, allDiscards, allCombinations, _pendingCutTileId, strictCombinationMatch: false);
             List<string> singleTilewayToHepai = BuildHeJuezhangSingleTileList(showTilesCount);
@@ -379,8 +329,10 @@ public partial class TipsContainer : MonoBehaviour
             PlayerInfoClass selfInfo = gameManager.player_to_info["self"];
             List<string> combinationList = new List<string>(selfInfo.combination_tiles ?? new List<string>());
 
-            RenderWaitingTile(RuleRegistry.Current, new WaitHintQuery {
+            var query = new WaitHintQuery {
                 HepaiTile = hepaiTile,
+                PendingCutTileId = pendingCutTileId,
+                WaitingVariants = manifest?.ResolveWaitingVariants?.Invoke(displayedWaiting, hepaiTile),
                 HandWithWin = handList,
                 Melds = combinationList,
                 MeldMasks = selfInfo.combination_masks,
@@ -390,34 +342,41 @@ public partial class TipsContainer : MonoBehaviour
                 HuapaiCount = selfInfo.huapai_list?.Count ?? 0,
                 SubRule = gameManager.subRule,
                 HepaiLimit = gameManager.hepaiLimit,
+                JinluoMode = GameSession.Current.JinluoMode,
+                JinluoWeather = GameSession.Current.JinluoWeather,
+                JokerMultiWait = GameSession.Current.JokerMultiWait,
+                NoJokerBonus = GameSession.Current.NoJokerBonus,
+                BlackFlowerProgressive = GameSession.Current.BlackFlowerProgressive,
                 SelfIndex = gameManager.selfIndex,
                 CurrentRound = gameManager.currentRound,
                 SelfFlowers = selfInfo.huapai_list != null ? new List<int>(selfInfo.huapai_list) : new List<int>(),
                 DetailedConfig = gameManager.detailedConfig,
                 ExcludedSuit = RuleRegistry.ActiveGameState?.ExcludedSuit ?? 0,
                 Record = null,
-            });
+            };
+            RuleRegistry.ActiveGameState?.PopulateLiveWaitHintQuery(query, pendingCutTileId);
+            RenderWaitingTile(manifest, query);
         }
         UpdateContainerSize();
     }
 
     /// <summary>问族这张和牌张该怎么标，然后摆牌 + 写标签。族未声明时只摆牌。</summary>
     private void RenderWaitingTile(RuleManifest manifest, WaitHintQuery query) {
+        visibleHintSubRule = query.SubRule;
         WaitTileHint hint = null;
-        // Guobiao uses only the copied hand/meld/way lists in this query. Other rules keep their
-        // synchronous path because they may depend on live rule state or replay context.
-        bool defer = ShowFanTips && manifest?.RuleId == "guobiao"
+        bool needsHint = ShowFanTips || ShowCountTips;
+        bool defer = needsHint && manifest?.DeferWaitingTileHints == true
             && WindowsManager.Instance != null && WindowsManager.Instance.isActiveAndEnabled
-            && !GuobiaoTips.TryDescribeCached(query, out hint);
-        if (ShowFanTips && !defer && hint == null) hint = RuleTips.DescribeWaitingTile(manifest, query);
+            && (hint = manifest.TryDescribeWaitingTileCached?.Invoke(query)) == null;
+        if (needsHint && !defer && hint == null) hint = RuleTips.DescribeWaitingTile(manifest, query);
         InstantiateTipsTile(query.HepaiTile);
         if (hint == null && !ShowCountTips && !defer) return;
         GameObject fanObject = InstantiateTipsFan();
         if (defer) {
-            SetTipsFanCount(fanObject, "…", "pending", query.HepaiTile);
+            fanObject.GetComponent<TipsFanCount>().SetHint(null, GetWaitingQueryRemaining(query), ShowFanTips, ShowCountTips);
             _pendingFanHints.Enqueue(new PendingFanHint {
                 Manifest = manifest, Query = query, View = fanObject.GetComponent<TipsFanCount>(),
-                Remaining = GetWaitingTileRemaining(query.HepaiTile), ShowCount = ShowCountTips,
+                Remaining = GetWaitingQueryRemaining(query), ShowFan = ShowFanTips, ShowCount = ShowCountTips,
             });
             if (_fanHintRoutine == null) {
                 _fanHintHost = WindowsManager.Instance;
@@ -425,7 +384,7 @@ public partial class TipsContainer : MonoBehaviour
             }
             return;
         }
-        SetTipsFanCount(fanObject, hint?.Label, hint?.Kind ?? "dianhe", query.HepaiTile);
+        fanObject.GetComponent<TipsFanCount>().SetHint(hint, GetWaitingQueryRemaining(query), ShowFanTips, ShowCountTips);
     }
 
     /// <summary>牌谱/延时观战：基于 RecordTipsContext 展示听牌与番数提示。</summary>
@@ -435,21 +394,20 @@ public partial class TipsContainer : MonoBehaviour
         _recordTipsContext = ctx;
         _pendingCutTileId = pendingCutTileId;
 
-        List<Transform> toDestroy = new List<Transform>();
-        foreach (Transform child in TileContainer.transform) {
-            toDestroy.Add(child);
-        }
-        foreach (Transform child in FanContainer.transform) {
-            toDestroy.Add(child);
-        }
-        foreach (Transform child in toDestroy) {
-            Destroyer.Instance.AddToDestroyer(child);
-        }
-
-        BuildVisibleTileCountsFromRecord(ctx, handTiles);
-
         RuleRegistry.TryResolve(ctx.RoomRule, ctx.SubRule, out RuleManifest manifest);
-        foreach (WaitHintQuery query in RecordWaitHintCalculator.BuildQueries(ctx, handTiles, waitingTiles, _pendingCutTileId)) {
+        int actualDraw = !pendingCutTileId.HasValue
+            ? GameRecordManager.Instance?.GetRecordCurrentDrawTile(ctx.SelfPlayerIndex) ?? 0
+            : 0;
+        int[] displayTiles = SelectDisplayTiles(manifest, waitingTiles, actualDraw, out List<int> physicalWaiting);
+        PrepareHintRows(ctx.SubRule, displayTiles);
+
+        var visibleHand = new List<int>(handTiles);
+        if (actualDraw > 0) visibleHand.Add(actualDraw);
+        BuildVisibleTileCountsFromRecord(ctx, visibleHand);
+
+        foreach (WaitHintQuery query in RecordWaitHintCalculator.BuildQueries(ctx, handTiles, displayTiles.ToList(), _pendingCutTileId)) {
+            query.PendingCutTileId = pendingCutTileId;
+            query.WaitingVariants = manifest?.ResolveWaitingVariants?.Invoke(physicalWaiting, query.HepaiTile);
             RenderWaitingTile(manifest, query);
         }
 
@@ -489,13 +447,7 @@ public partial class TipsContainer : MonoBehaviour
         _visibleTileCounts.Clear();
         string roomRule = gameManager.roomRule;
         RuleRegistry.TryResolve(roomRule, out RuleManifest visibleManifest);
-        foreach (int tile in visibleManifest?.LiveVisibleIndicators?.Invoke() ?? System.Array.Empty<int>()) AddVisibleTile(tile, roomRule);
-        if (WenzhouGameState.Active?.Info != null) AddVisibleTile(WenzhouGameState.Active.Info.indicator, roomRule);
-        RiichiGameState riichi = RiichiGameState.Active;
-        if (riichi != null) {
-            foreach (int tile in riichi.DoraIndicators) AddVisibleTile(tile, roomRule);
-            foreach (int tile in riichi.KanDoraIndicators) AddVisibleTile(tile, roomRule);
-        }
+        foreach (int tile in visibleManifest?.LiveVisibleIndicators?.Invoke() ?? Array.Empty<int>()) AddVisibleTile(tile, roomRule);
         if (gameManager.player_to_info.TryGetValue("self", out var selfInfo))
             foreach (int tile in selfInfo.known_concealed_discards) AddVisibleTile(tile, roomRule);
         foreach (int tile in selfHandTiles) {
@@ -504,19 +456,20 @@ public partial class TipsContainer : MonoBehaviour
         if (_pendingCutTileId.HasValue) {
             AddVisibleTile(_pendingCutTileId.Value, roomRule);
         }
+        Action<int> addVisible = tile => AddVisibleTile(tile, roomRule);
         foreach (var playerInfo in gameManager.player_to_info.Values) {
+            bool isSelf = playerInfo == selfInfo;
             if (playerInfo.discard_tiles != null) {
                 foreach (int tile in playerInfo.discard_tiles) {
                     AddVisibleTile(tile, roomRule);
                 }
             }
-            if (roomRule == WenzhouGameState.RuleId && playerInfo.combination_masks != null) {
-                foreach (var mask in playerInfo.combination_masks) for (int i = 1; mask != null && i < mask.Length; i += 2) AddVisibleTile(mask[i], roomRule);
+            if (visibleManifest?.CollectLivePlayerVisibleTiles?.Invoke(playerInfo, isSelf, addVisible) == true) {
                 continue;
             }
             if (playerInfo.combination_tiles == null) continue;
             foreach (string combination in playerInfo.combination_tiles) {
-                int[] explicitTiles = visibleManifest?.VisibleMeldTiles?.Invoke(combination, playerInfo == gameManager.player_to_info["self"]);
+                int[] explicitTiles = visibleManifest?.VisibleMeldTiles?.Invoke(combination, isSelf);
                 if (explicitTiles != null) foreach (int tile in explicitTiles) AddVisibleTile(tile, roomRule);
                 else AddVisibleTilesFromCombination(combination, roomRule);
             }
@@ -562,48 +515,47 @@ public partial class TipsContainer : MonoBehaviour
         }
     }
 
+    private int GetWaitingQueryRemaining(WaitHintQuery query) => (query.WaitingVariants ?? new[] { query.HepaiTile }).Sum(GetWaitingTileRemaining);
+
     private int GetWaitingTileRemaining(int waitingTile) {
-        int key = GetVisibleCountKey(waitingTile, _recordTipsContext?.RoomRule ?? GameSession.Current.RoomRule);
+        string roomRule = _recordTipsContext?.RoomRule ?? GameSession.Current.RoomRule;
+        string subRule = _recordTipsContext?.SubRule ?? GameSession.Current.SubRule;
+        int key = GetVisibleCountKey(waitingTile, roomRule);
         int used = _visibleTileCounts.TryGetValue(key, out int count) ? count : 0;
-        int supply = GuangdongMilRules.IsMil(_recordTipsContext?.SubRule ?? GameSession.Current.SubRule) && GuangdongMilRules.IsGhost(waitingTile) ? 1 : 4;
+        RuleRegistry.TryResolve(roomRule, subRule, out RuleManifest manifest);
+        int supply = manifest?.TileCopiesForSubRule != null
+            ? Mathf.Max(0, manifest.TileCopiesForSubRule(subRule, waitingTile))
+            : manifest?.TileCopies != null
+                ? Mathf.Max(0, manifest.TileCopies(waitingTile))
+                : 4;
         return Mathf.Clamp(supply - used, 0, supply);
     }
 
     private void InstantiateTipsTile(int hepaiTile) {
-        GameObject tileObject = Instantiate(TilePrefab.gameObject, TileContainer.transform);
+        GameObject tileObject = reuseHintRows ? TileContainer.transform.GetChild(nextHintTile).gameObject
+            : Instantiate(TilePrefab.gameObject, TileContainer.transform);
+        nextHintTile++;
         // Fit the artwork at its final width immediately, including refreshes of an already visible panel.
         ((RectTransform)tileObject.transform).SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, HintWidth);
         StaticCard card = tileObject.GetComponent<StaticCard>();
-        card.SetTileOnlyImage(hepaiTile);
+        if (!reuseHintRows) card.SetTileOnlyImage(hepaiTile);
     }
 
     private GameObject InstantiateTipsFan() {
-        GameObject fanObject = Instantiate(FanPrefab, FanContainer.transform);
+        GameObject fanObject = reuseHintRows ? FanContainer.transform.GetChild(nextHintFan).gameObject
+            : Instantiate(FanPrefab, FanContainer.transform);
+        nextHintFan++;
         ((RectTransform)fanObject.transform).SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, HintWidth);
         return fanObject;
     }
 
-    private void SetTipsFanCount(GameObject fanObject, string fanLabel, string kindTag, int hepaiTile) {
-        string colorType = GetWaitingTileRemaining(hepaiTile) <= 0 ? "exhausted" : kindTag;
-        fanObject.GetComponent<TipsFanCount>().SetTipsFanCount(FormatTipsFanLabel(fanLabel, hepaiTile), colorType);
+    private void SetTipsFanCount(GameObject fanObject, WaitTileHint hint, int hepaiTile) {
+        fanObject.GetComponent<TipsFanCount>().SetHint(hint, GetWaitingTileRemaining(hepaiTile), ShowFanTips, ShowCountTips);
     }
 
     // Replay analysis keeps its existing fan hints independently of room restrictions.
     private bool ShowFanTips => _recordTipsContext != null || GameSession.Current.FanTips;
     private bool ShowCountTips => _recordTipsContext == null && GameSession.Current.CountTips;
-
-    private string FormatHintLabel(string fanLabel, int remaining) {
-        string label = ShowFanTips ? fanLabel ?? "" : "";
-        if (ShowCountTips) {
-            if (label.Length > 0) label += "\n";
-            label += $"{remaining}枚";
-        }
-        return label;
-    }
-
-    private string FormatTipsFanLabel(string fanLabel, int hepaiTile) {
-        return FormatHintLabel(fanLabel, GetWaitingTileRemaining(hepaiTile));
-    }
 
     public void HideTips(){
         CancelPendingFanHints();
@@ -612,6 +564,7 @@ public partial class TipsContainer : MonoBehaviour
     }
 
     public void ShowTips(){
+        tipOpeningVersion++;
         gameObject.SetActive(true);
         UpdateContainerSize();
     }
@@ -645,50 +598,11 @@ public partial class TipsContainer : MonoBehaviour
             : null;
     }
 
-    /// <summary>
-    /// 手动计算并设置 TipsContainer 的大小
-    /// 内边距：上 10、下 13，左右沿用场景设置。
-    /// </summary>
-    private void UpdateContainerSize()
-    {
-        RectTransform containerRect = transform as RectTransform;
-        if (containerRect == null || TileContainer == null || FanContainer == null) return;
-        UpdateGuangdongHintPages();
-
-        // The original scene stacks the tile row ABOVE the hint row.
-        // The outer ContentSizeFitter owns the panel dimensions; do not also size it as a horizontal row.
-        RectTransform tileRect = TileContainer.transform as RectTransform;
-        RectTransform fanRect = FanContainer.transform as RectTransform;
-        float tileHeight = 0f;
-        foreach (RectTransform child in tileRect) {
-            if (!child.gameObject.activeSelf) continue;
-            tileHeight = Mathf.Max(tileHeight, child.rect.height);
-        }
-        // Tile packs have different aspect ratios. Reserve their real height before placing labels.
-        tileRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, tileHeight);
-        var outerLayout = GetComponent<VerticalLayoutGroup>();
-        if (outerLayout != null) {
-            outerLayout.spacing = 13f;
-            outerLayout.padding = new RectOffset(outerLayout.padding.left, outerLayout.padding.right, 10, 13);
-        }
-        foreach (var row in new[] { tileRect, fanRect }) {
-            var layout = row.GetComponent<HorizontalLayoutGroup>();
-            if (layout != null) {
-                layout.childControlHeight = false;
-                layout.childForceExpandHeight = false;
-                layout.childAlignment = TextAnchor.UpperCenter;
-            }
-        }
-        float hintHeight = 33f;
-        foreach (RectTransform child in fanRect) {
-            if (child.gameObject.activeSelf) {
-                hintHeight = Mathf.Max(hintHeight, child.rect.height);
-            }
-        }
-        fanRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, hintHeight);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(tileRect);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(fanRect);
-        LayoutRebuilder.ForceRebuildLayoutImmediate(containerRect);
+    // Cards and their fan/count labels form indivisible cells in a shared bounded popup.
+    private void UpdateContainerSize() {
+        if (TileContainer == null || FanContainer == null) return;
+        hintPopupLayout = GetComponent<UpwardPopupLayout>() ?? gameObject.AddComponent<UpwardPopupLayout>();
+        hintPopupLayout.SetHintRows((RectTransform)TileContainer.transform, (RectTransform)FanContainer.transform);
     }
 
 #if UNITY_EDITOR

@@ -31,6 +31,9 @@ public partial class AutoAction : MonoBehaviour{
 
     [Header("自动操作配置")]
     private bool isAutoArrangeHandCards = true; // 是否自动排列手牌
+    private string arrangeRealtimeGame;
+    private int arrangeRealtimeRound = -1;
+    private int arrangeRealtimeSeat = -1;
     private bool isAutoBuhua = true; // 是否自动补花
     private bool isAutoHepai = false; // 是否自动胡牌
     private bool isAutoCut = false; // 是否自动出牌
@@ -55,6 +58,7 @@ public partial class AutoAction : MonoBehaviour{
     public bool IsNoRon => GetTilePassPanel()?.NoRon ?? false;
     public bool IsNoTsumo => GetTilePassPanel()?.NoTsumo ?? false;
     public bool IsNoRobKong => GetTilePassPanel()?.NoRobKong ?? false;
+    public bool KeepSpecialWinAsk => GetTilePassPanel()?.KeepSpecialWinAsk ?? true;
 
     // 是否应当自动荣和：自动胡牌开启，且牌张设置未勾选「不点和」
     public bool ShouldAutoWinRon() {
@@ -91,7 +95,7 @@ public partial class AutoAction : MonoBehaviour{
     }
 
     // 初始化自动行为配置（由 GameSceneUIManager 调用）
-    public void Initialize() {
+    public void Initialize(bool isNewMatch = false, bool hasFlowers = true) {
         gameObject.SetActive(true); // 显示自动行为组件
         DismissTimeoutReturnDialog();
         AutoActionPolicy.Current.ResetTimeoutAutoMoqieTracking();
@@ -102,7 +106,8 @@ public partial class AutoAction : MonoBehaviour{
         isAutoCut = false;
         isAutoCutLocked = false;
         isAutoBuhua = GameSettings.Current.OpeningAutoBuhuaEnabled;
-        // 自动理牌保留 current 值；自动补花按设置在每局开局时重置
+        // 普通对局恢复自动理牌；实时手牌开局默认关闭，随后允许玩家自行开启。
+        if (isNewMatch) isAutoArrangeHandCards = !WashizuTile.IsRealtimeHandOrder;
 
         // 鸣牌/牌张面板初始隐藏
         if (mingPaiPanel != null) mingPaiPanel.SetActive(false);
@@ -114,9 +119,8 @@ public partial class AutoAction : MonoBehaviour{
         }
         isMingPaiPanelExpanded = false;
 
-        SetSpectatorOnlyLayout(false);
+        SetAvailableActions(true, hasFlowers);
         ApplyCompactButtonLabels();
-        ApplyBuhuaButtonVisibility();
         ResetSidebar();
 
         // 更新显示
@@ -126,7 +130,7 @@ public partial class AutoAction : MonoBehaviour{
     }
 
     /// <summary>实时观战：仅保留自动排列手牌，其余自动操作与鸣牌展开隐藏且不起效。</summary>
-    public void InitializeForSpectator() {
+    public void InitializeForSpectator(bool isNewMatch = false) {
         gameObject.SetActive(true);
         DismissTimeoutReturnDialog();
         AutoActionPolicy.Current.ResetTimeoutAutoMoqieTracking();
@@ -136,12 +140,13 @@ public partial class AutoAction : MonoBehaviour{
         isAutoCut = false;
         isAutoCutLocked = false;
         isAutoBuhua = false;
+        if (isNewMatch) isAutoArrangeHandCards = !WashizuTile.IsRealtimeHandOrder;
 
         if (mingPaiPanel != null) mingPaiPanel.SetActive(false);
         if (tilePassSettingPanel != null) tilePassSettingPanel.SetPanelVisible(false);
         isMingPaiPanelExpanded = false;
 
-        SetSpectatorOnlyLayout(true);
+        SetAvailableActions(false, false);
         ApplyCompactButtonLabels();
         ResetSidebar();
 
@@ -149,29 +154,13 @@ public partial class AutoAction : MonoBehaviour{
         AddClickListeners();
     }
 
-    private void SetSpectatorOnlyLayout(bool spectatorOnly) {
-        SetGameplayAutoActionsVisible(!spectatorOnly);
-        SetOtherActionPanelVisible(!spectatorOnly);
-        if (arrangeHandCardsText != null) {
-            arrangeHandCardsText.gameObject.SetActive(true);
-        }
-    }
-
-    private void SetGameplayAutoActionsVisible(bool visible) {
-        SetTextActive(autoHepaiText, visible);
-        SetTextActive(autoCutCardText, visible);
-        SetTextActive(autoPassText, visible);
-        SetTextActive(autoBuhuaText, visible && ShouldShowBuhuaAutoActionButton());
-    }
-
-    private void ApplyBuhuaButtonVisibility() {
-        SetTextActive(autoBuhuaText, ShouldShowBuhuaAutoActionButton());
-    }
-
-    /// <summary>无补花流程的规则（RuleManifest.HasFlowerReplacement=false）隐藏自动补花按钮。</summary>
-    private static bool ShouldShowBuhuaAutoActionButton() {
-        RuleManifest manifest = RuleRegistry.Current;
-        return manifest == null || manifest.HasFlowerReplacement;
+    private void SetAvailableActions(bool playing, bool hasFlowers) {
+        SetTextActive(arrangeHandCardsText, true);
+        SetTextActive(autoHepaiText, playing);
+        SetTextActive(autoCutCardText, playing);
+        SetTextActive(autoPassText, playing);
+        SetTextActive(autoBuhuaText, playing && hasFlowers && RuleRegistry.Current?.HasFlowerReplacement != false);
+        SetOtherActionPanelVisible(playing);
     }
 
     private void SetOtherActionPanelVisible(bool visible) {
@@ -210,12 +199,12 @@ public partial class AutoAction : MonoBehaviour{
     }
 
     private void ApplyCompactButtonLabels() {
-        if (expandButtonText != null) expandButtonText.text = "展";
-        if (arrangeHandCardsText != null) arrangeHandCardsText.text = "理";
-        if (autoHepaiText != null) autoHepaiText.text = "和";
-        if (autoBuhuaText != null) autoBuhuaText.text = "补";
-        if (autoPassText != null) autoPassText.text = "鸣";
-        if (autoCutCardText != null) autoCutCardText.text = "切";
+        if (expandButtonText != null) TableText.Set(expandButtonText, TableText.CompactActionKey("展"));
+        if (arrangeHandCardsText != null) TableText.Set(arrangeHandCardsText, TableText.CompactActionKey("理"));
+        if (autoHepaiText != null) TableText.Set(autoHepaiText, TableText.CompactActionKey("和"));
+        if (autoBuhuaText != null) TableText.Set(autoBuhuaText, TableText.CompactActionKey("补"));
+        if (autoPassText != null) TableText.Set(autoPassText, TableText.CompactActionKey("鸣"));
+        if (autoCutCardText != null) TableText.Set(autoCutCardText, TableText.CompactActionKey("切"));
     }
 
     // 为TMP_Text添加点击监听器
@@ -243,13 +232,37 @@ public partial class AutoAction : MonoBehaviour{
         bool enabling = !isAutoArrangeHandCards;
         ToggleAutoOption(ref isAutoArrangeHandCards, arrangeHandCardsText);
         if (enabling && isAutoArrangeHandCards) {
-            GameCanvas.Instance.SortMainHandByTileIdIfNeeded();
+            if (WashizuTile.IsRealtimeHandOrder) GameCanvas.Instance.RequestWashizuAutoArrange();
+            else GameCanvas.Instance.SortMainHandByTileIdIfNeeded();
         }
     }
 
     public void SetAutoArrangeHandCards(bool value) {
         isAutoArrangeHandCards = value;
-        UpdateTextColor(arrangeHandCardsText, isAutoArrangeHandCards);
+        UpdateTextColor(arrangeHandCardsText, IsAutoArrangeHandCards);
+    }
+
+    /// <summary>每局保留发牌乱序；同一局重连保留玩家已经选择的理牌开关。</summary>
+    public void PrepareRealtimeHandOrder(GameInfo info) {
+        if (info == null || !WashizuTile.IsRealtimeSubRule(info.sub_rule)) return;
+        int seat = GameSession.Current.SelfIndex;
+        int round = info.washizu_layouts != null && info.washizu_layouts.TryGetValue(seat, out var layout)
+            ? layout.round_index : info.current_round;
+        if (arrangeRealtimeGame != info.gamestate_id || arrangeRealtimeRound != round || arrangeRealtimeSeat != seat)
+            isAutoArrangeHandCards = false;
+        arrangeRealtimeGame = info.gamestate_id;
+        arrangeRealtimeRound = round;
+        arrangeRealtimeSeat = seat;
+        RefreshArrangeRule();
+    }
+
+    public void RefreshArrangeRule() {
+        if (arrangeHandCardsText == null) return;
+        // 文字统一由侧栏负责，展开显示“自动理牌”、收起显示“理”。
+        RefreshSidebarPresentation();
+        var button = arrangeHandCardsText.GetComponent<Button>();
+        if (button != null) button.interactable = true;
+        UpdateTextColor(arrangeHandCardsText, IsAutoArrangeHandCards);
     }
 
     // 切换自动胡牌
@@ -266,6 +279,24 @@ public partial class AutoAction : MonoBehaviour{
             AutoActionPolicy.Current.Cancel("关闭自动出牌");
             AutoActionPolicy.Current.ResetTimeoutAutoMoqieTracking();
             DismissTimeoutReturnDialog();
+            NetworkManager.Instance?.SendCancelTimeoutAutoMoqie(GameSession.Current.GamestateId);
+        }
+    }
+
+    /// <summary>服务端权威状态投影：true 显示唯一回归弹窗并点亮自动切牌；false 收起弹窗。</summary>
+    public void SyncTimeoutAutoMoqieFromServer(bool active) {
+        if (active) {
+            if (!isAutoCutLocked) {
+                isAutoCut = true;
+                UpdateTextColor(autoCutCardText, true);
+            }
+            ShowTimeoutReturnDialog();
+            return;
+        }
+        DismissTimeoutReturnDialog();
+        if (!isAutoCutLocked && isAutoCut) {
+            isAutoCut = false;
+            UpdateTextColor(autoCutCardText, false);
         }
     }
 
@@ -280,7 +311,7 @@ public partial class AutoAction : MonoBehaviour{
         }
     }
 
-    /// <summary>玩家点「我已回归」：关掉超时摸切并恢复手动出牌。</summary>
+    /// <summary>玩家点「我已回归」：通知服务端解除超时托管并恢复手动出牌。</summary>
     public void RestoreManualPlayFromTimeout() {
         timeoutReturnDialog = null;
         if (isAutoCutLocked) return;
@@ -288,6 +319,7 @@ public partial class AutoAction : MonoBehaviour{
         AutoActionPolicy.Current.ResetTimeoutAutoMoqieTracking();
         isAutoCut = false;
         UpdateTextColor(autoCutCardText, false);
+        NetworkManager.Instance?.SendCancelTimeoutAutoMoqie(GameSession.Current.GamestateId);
     }
 
     private void ShowTimeoutReturnDialog() {
@@ -362,7 +394,7 @@ public partial class AutoAction : MonoBehaviour{
 
     /// <summary>
     /// 当前河牌/加杠牌是否命中牌张设置的跳过列表。
-    /// 命中时不询问该牌的任何操作（含荣和/抢杠），与「自动过牌」不同。
+    /// 这里只判断是否命中；抢杠/海底的保留询问由 AutoActionPolicy 优先处理。
     /// </summary>
     public bool ShouldAutoPassForCurrentDiscard() {
         return tilePassSettingPanel != null && tilePassSettingPanel.ShouldAutoPassForCurrentDiscard();
@@ -400,7 +432,7 @@ public partial class AutoAction : MonoBehaviour{
 
     // 更新所有文本颜色
     private void UpdateAllTextColors(){
-        UpdateTextColor(arrangeHandCardsText, isAutoArrangeHandCards);
+        RefreshArrangeRule();
         UpdateTextColor(autoHepaiText, isAutoHepai);
         UpdateTextColor(autoCutCardText, IsAutoCut);
         UpdateTextColor(autoPassText, isAutoPass);

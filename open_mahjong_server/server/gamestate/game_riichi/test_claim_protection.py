@@ -2,10 +2,11 @@
 import asyncio
 import time
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 import pytest
+from .action_check import check_action_after_cut
 from .test_double_riichi import make_game
-from . import boardcast as b
+from . import broadcast as b
 from .wait_action import _execute_cut, wait_action
 from ..public.claim_protection import finalize_claim_protection,end_claim_protection_interval
 from ..public.outbound_pipe import drain_viewer,close_outbound_pipes
@@ -24,12 +25,14 @@ def test_actual_cut_flow_keeps_declaration_dora_and_tags_in_order(monkeypatch,en
         actions={0:[],1:['hu_first','pass'] if outcome=='ron' else ([] if outcome=='none' else ['peng','pass']),2:[],3:[]}
         g.player_list[1].hand_tiles=[47,47]+[11]*11
         g.send_to_realtime_spectators=AsyncMock()
-        monkeypatch.setattr('server.gamestate.game_riichi.wait_action.check_action_after_cut',lambda *_:{k:list(v) for k,v in actions.items()})
+        check_after_cut = create_autospec(check_action_after_cut, return_value=actions)
+        monkeypatch.setattr('server.gamestate.game_riichi.wait_action.check_action_after_cut', check_after_cut)
         g._pending_kan_dora_count=1
         # Real reveal implementation must finish updating scoring inputs before action eligibility.
         g.dead_wall_count=14;g.rinshan_count=1
         try:
             await _execute_cut(g,0,47,True,None,riichi)
+            check_after_cut.assert_called_once_with(g, 47, is_riichi_declaration=riichi, is_post_kan_discard=False)
             protected=enabled and outcome in ('pass','timeout','peng')
             if protected: assert not any('do_action_info' in p for p in wire[2])
             if outcome in ('pass','timeout','peng'):
@@ -66,6 +69,7 @@ def test_hidden_observer_does_not_receive_other_action_ask(monkeypatch):
         sockets={p.user_id:NS(websocket=NS(send_json=AsyncMock())) for p in g.player_list}
         g.game_server.user_id_to_connection=sockets;g.send_to_realtime_spectators=AsyncMock()
         await b.broadcast_ask_other_action(g)
+        await asyncio.gather(*(drain_viewer(g, i) for i in range(4)))
         assert sockets[101].websocket.send_json.await_count==1
         assert sockets[102].websocket.send_json.await_count==0
         close_outbound_pipes(g)
@@ -123,11 +127,12 @@ def test_each_real_meld_releases_cut_before_meld_and_continues(monkeypatch, enab
             async def send(payload, seat=i): wire[seat].append(payload)
             g.game_server.user_id_to_connection[player.user_id] = NS(websocket=NS(send_json=send))
         g.send_to_realtime_spectators = AsyncMock()
-        monkeypatch.setattr('server.gamestate.game_riichi.wait_action.check_action_after_cut',
-                            lambda *_: {0: [], 1: [action, 'pass'], 2: [], 3: []})
+        check_after_cut = create_autospec(check_action_after_cut, return_value={0: [], 1: [action, 'pass'], 2: [], 3: []})
+        monkeypatch.setattr('server.gamestate.game_riichi.wait_action.check_action_after_cut', check_after_cut)
         response_task = None
         try:
             assert await _execute_cut(g, 0, 15, True, None, False)
+            check_after_cut.assert_called_once_with(g, 15, is_riichi_declaration=False, is_post_kan_discard=False)
             if enabled: assert not any('do_action_info' in p for p in wire[2])
             async def respond():
                 await asyncio.sleep(.001)

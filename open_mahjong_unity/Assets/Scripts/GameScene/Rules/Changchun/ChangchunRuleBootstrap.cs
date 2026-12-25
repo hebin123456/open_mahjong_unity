@@ -11,28 +11,35 @@ internal static class ChangchunRuleBootstrap {
         RuleNameDictionary.WholeName["changchun/mil2024"] = "长春麻将（MIL 2024）";
         RuleNameDictionary.ShortName[RuleId] = "长春";
         RuleNameDictionary.ShortName["changchun/mil2024"] = "长春";
+        ChangchunRecordSettlementCodec.RegisterRecordCodecs();
         RuleRegistry.Register(new RuleManifest {
+            ReplayFactory = record => record.CreateChangchunReplayModule(),
+            CreateSettlementCodec = () => new ChangchunRecordSettlementCodec(),
+            BuildRoom = ChangchunRoomBuilder.Build,
             RuleId = RuleId, DefaultSubRule = "changchun/mil2024", DisplayName = "长春麻将", LobbyOrder = 16, OutboundChannel="changchun",
             LobbySubRules = new[] { new RuleLobbySubRule("changchun/mil2024", "MIL 2024",
-                "MIL《长春麻将（推广）竞赛规则（试行2024版）》：136张、十三张手牌，须有三门与幺九。首个出牌回合可亮幺九杠、旋风杠、喜杠，一条只在这些特殊杠中替牌。报听后下次轮到自己看宝，支持冲宝、摸宝；6番封顶，未听或未合理看宝放铳包三家。末四张只和不打。") },
+                "长春麻将（MIL 2024）是国际麻将联盟规则委员会于 2024 年审定试行的《长春麻将（推广）竞赛规则》，属于麻将运动技术等级评定体系中的地方推广项目。规则使用 136 张无花无癞子牌，要求和牌具备三门与幺九，以首巡可亮幺九杠、旋风杠、喜杠以及报听后看宝、冲宝、摸宝为主要特点。") },
             CreateRoomDefaults = new Dictionary<string, object> {
                 {CreateRoomKeys.SubRule,0},{CreateRoomKeys.GameRound,4},{CreateRoomKeys.RoundTimer,3},{CreateRoomKeys.StepTimer,1},
                 {CreateRoomKeys.Tips,true},{CreateRoomKeys.CountTips,false},{CreateRoomKeys.PointerTips,true},{CreateRoomKeys.TacticalCall,true},
                 {CreateRoomKeys.Password,false},{CreateRoomKeys.RandomSeed,false},{CreateRoomKeys.TouristLimit,false},{CreateRoomKeys.AllowSpectator,true}
             },
             GameStateFactory = () => new ChangchunGameState(),
+            OpeningHandHasDrawSlot = info => info?.changchun?.self_has_draw_slot == true,
             Tingpai = q => ChangchunHandCalculator.BasicWaits(q.Hand,q.Melds),
             VisibleMeldTiles = (code,self) => !self && code?.StartsWith("G")==true ? Array.Empty<int>() : code?.StartsWith("C")==true ? ChangchunHandCalculator.MeldTiles(code) : null,
             LiveVisibleIndicators = VisibleBaoTiles,
+            RoundIndicators = info => PublicWinningIndicator(info?.changchun),
             DescribeWaitingTile = q => ChangchunHandCalculator.IsQualified(q.HandWithWin,q.Melds)
                 ? WaitTileHint.Ron($"基础{ChangchunHandCalculator.Score(q.HandWithWin,q.Melds,q.HepaiTile)}番，另计庄及和法")
                 : WaitTileHint.None("未满足"),
             RoundName = r => $"第{r}副", RoundStatusText = q => $"第{q.current_round}副", MaxRoundText = r => $"{r*4}副",
             FanValueText = (r,n) => FanValue(n), ScoreboardFanText = q => $"基础{q.HuScore}番",
             SettlementTotal = q => new SettlementTotalDisplay {FanText=$"基础{q.HuScore}番",ScoreText="6番封顶"},
-            SettlementFootnote = q => "逐家结算，杠分另计；庄家、和法加番后每家6番封顶。",
             AdjustHepaiPresentation = AdjustRobbedKongPresentation,
-            ActionCaption = a => a == "riichi" || a == "riichi_cut" ? "报听" : a=="riichi_cut_cancel" ? "取消报听" : null,
+            SpecialWinTileSource = labels => labels?.Contains("冲宝") == true
+                ? RuleManifest.WinTileSource.Indicator : RuleManifest.WinTileSource.Ordinary,
+            ActionCaption = a => a == "riichi" || a == "riichi_cut" ? "报听" : null,
             // MIL 2024 三-23、六-2：声明报“听”；自摸也报“和”。
             ActionVoice = a => a == "riichi" || a == "riichi_cut" ? "ting" : a == "hu_self" ? "hu" : null,
             HasFlowerReplacement=false,RonWinTileTravelsFromRiver=true,FaceDownAnkan=true,PublicReadyStateReplay=true,DefaultHepaiLimit=0,
@@ -48,8 +55,14 @@ internal static class ChangchunRuleBootstrap {
         var active=RuleRegistry.ActiveGameState as ChangchunGameState;
         var options=added ? active?.Info?.added_candidates : active?.Info?.special_candidates;
         return (options ?? Array.Empty<ChangchunCandidate>()).Select(c=>new ActionCandidate(added?"cc_added":"cc_special",
-            c.physical,c.token,c.label+"："+string.Join("",(c.logical??Array.Empty<int>()).Select(TileName)))).ToArray();
+            c.physical,c.token)).ToArray();
     }
+    internal static RoundIndicatorDisplay PublicWinningIndicator(ChangchunInfo info) =>
+        info?.bao == "chong" && info.bao_visible ? PublicWinningIndicator(info.bao_tile) : null;
+
+    internal static RoundIndicatorDisplay PublicWinningIndicator(int tile) => tile > 0
+        ? new RoundIndicatorDisplay(new[] { new RoundIndicatorTile(tile, "宝") }) : null;
+
     private static IEnumerable<int> VisibleBaoTiles() {
         var info=(RuleRegistry.ActiveGameState as ChangchunGameState)?.Info;
         return info?.bao_visible==true && info.bao_tile>0 ? new[]{info.bao_tile} : Array.Empty<int>();
@@ -70,7 +83,7 @@ internal static class ChangchunRuleBootstrap {
     }
     private static string FanValue(string name) {
         switch(name) {
-            case "门清":case "夹/单吊/单和":case "摸宝":return "1番";
+            case "门清":case "夹/单吊/单和":case "摸宝":case "庄（各家）":case "庄（庄家份）":return "1番";
             case "飘和":case "冲宝":return "2番";
             case "七对":return "3番";case "豪华七对":return "4番";default:return "";
         }

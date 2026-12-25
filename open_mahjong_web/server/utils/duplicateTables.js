@@ -27,6 +27,9 @@ ALTER TABLE duplicate_walls ALTER COLUMN use_flowers SET DEFAULT TRUE;
 ALTER TABLE duplicate_walls ALTER COLUMN use_flowers SET NOT NULL;
 ALTER TABLE duplicate_walls ADD COLUMN IF NOT EXISTS round_count INTEGER NOT NULL DEFAULT 1
   CHECK (round_count IN (1, 4, 8, 12, 16));
+ALTER TABLE duplicate_walls DROP CONSTRAINT IF EXISTS duplicate_walls_round_count_check;
+ALTER TABLE duplicate_walls ADD CONSTRAINT duplicate_walls_round_count_check CHECK (
+  round_count IN (1, 4, 8, 12, 16) OR (rule = 'sichuan/xueliu_doubles_duplicate' AND round_count > 0));
 ALTER TABLE duplicate_walls ADD COLUMN IF NOT EXISTS round_tiles JSONB
   CHECK (round_tiles IS NULL OR (jsonb_typeof(round_tiles) = 'array' AND jsonb_array_length(round_tiles) = round_count));
 CREATE INDEX IF NOT EXISTS idx_duplicate_walls_owner ON duplicate_walls(owner_user_id, scope, created_at);
@@ -36,7 +39,22 @@ CREATE TABLE IF NOT EXISTS duplicate_games (
   wall_id BIGINT NOT NULL REFERENCES duplicate_walls(id),
   ended_at TIMESTAMPTZ NULL
 );
+ALTER TABLE duplicate_games ADD COLUMN IF NOT EXISTS paired_match_id UUID;
+CREATE INDEX IF NOT EXISTS idx_duplicate_games_paired ON duplicate_games(paired_match_id) WHERE paired_match_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_duplicate_games_wall ON duplicate_games(wall_id);
+ALTER TABLE IF EXISTS game_record_tables ADD COLUMN IF NOT EXISTS training_match_id UUID;
+-- Record visibility also verifies legacy training against the authoritative paired match.
+-- Older published records still use this relation for their paired identity.
+CREATE TABLE IF NOT EXISTS sichuan_duplicate_matches (
+  id UUID PRIMARY KEY, wall_id BIGINT NULL REFERENCES duplicate_walls(id),
+  event_id VARCHAR(32) NULL, status VARCHAR(20) NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0, data JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sichuan_duplicate_event ON sichuan_duplicate_matches(event_id);
+CREATE INDEX IF NOT EXISTS idx_sichuan_duplicate_wall ON sichuan_duplicate_matches(wall_id);
+ALTER TABLE sichuan_duplicate_matches ALTER COLUMN event_id DROP NOT NULL;
+ALTER TABLE sichuan_duplicate_matches ALTER COLUMN wall_id DROP NOT NULL;
 `;
 
 async function ensureDuplicateTables(db = require('../config/database')) {

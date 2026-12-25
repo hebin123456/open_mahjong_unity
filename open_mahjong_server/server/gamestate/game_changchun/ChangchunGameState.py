@@ -9,7 +9,7 @@ from ...game_calculation.changchun import rules as book
 from ..game_taiwan.TaiwanGameState import TaiwanGameState
 from ..game_taiwan import action_check as actions
 from ..game_taiwan.wait_action import _collect_responses
-from ..game_taiwan.boardcast import broadcast_do_action
+from ..game_taiwan.broadcast import broadcast_do_action
 from ..public.game_record_manager import append_action_tick
 from .bao import BaoFlow
 from .special_kongs import SpecialKongFlow
@@ -67,6 +67,7 @@ class ChangchunGameState(ChangchunTacticalFlow, BaoFlow, SpecialKongFlow, Changc
         self.cc_bao_revision = 0
         self.cc_bao_used_slots = set()
         self.cc_bao_exhausted = False
+        self.cc_wall_size = 0
         self.cc_wall_ids = []
         self.cc_pending_special = None
         self.cc_event = None
@@ -299,7 +300,7 @@ class ChangchunGameState(ChangchunTacticalFlow, BaoFlow, SpecialKongFlow, Changc
         return {"detailed_config": self.rules_dict}
 
     def build_record_title_fields(self):
-        return {"detailed_config": self.rules_dict, "rule_version": book.EDITION}
+        return {"detailed_config": self.rules_dict, "rule_version": book.EDITION, "tail_draw_order": "upper_first"}
 
     def build_record_round_fields(self):
         return self.build_record_title_fields()

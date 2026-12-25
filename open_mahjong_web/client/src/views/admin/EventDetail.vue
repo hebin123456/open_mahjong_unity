@@ -1,6 +1,6 @@
 <template>
   <div v-loading="loading">
-    <el-page-header @back="$router.push(listPath)" :content="isBase ? '基地详情' : '赛事详情'" />
+    <el-page-header @back="returnToAdminList(router, listPath)" :content="isBase ? '基地详情' : '赛事详情'" />
 
     <template v-if="detail">
       <el-card class="block">
@@ -27,6 +27,7 @@
         </el-descriptions>
 
         <div class="actions">
+          <el-button type="primary" plain @click="profileDialogVisible = true">修改资料</el-button>
           <el-button
             v-if="detail.status === 'registered'"
             type="primary"
@@ -148,39 +149,12 @@
           >刷新</el-button>
         </template>
 
-        <el-table
-          :data="rooms"
-          size="small"
-          style="margin-top: 12px"
-          v-loading="loadingRooms"
-          empty-text="暂无房间"
-        >
-          <el-table-column prop="room_id" label="房间 ID" min-width="120" />
-          <el-table-column prop="room_name" label="名称" min-width="120" />
-          <el-table-column prop="room_rule" label="规则" width="100" />
-          <el-table-column label="人数" width="80">
-            <template #default="{ row }">
-              {{ (row.player_list || []).length }} / {{ row.max_player || 4 }}
-            </template>
-          </el-table-column>
-          <el-table-column label="对局中" width="80">
-            <template #default="{ row }">
-              <el-tag :type="row.is_game_running ? 'warning' : 'info'" size="small">
-                {{ row.is_game_running ? '是' : '否' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="100">
-            <template #default="{ row }">
-              <el-button
-                link
-                type="danger"
-                :disabled="!!row.is_game_running"
-                @click="deleteRoom(row)"
-              >删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+        <EventRoomCards :rooms="rooms" :loading="loadingRooms" :rule-labels="RULE_LABELS" :allow-bots="detail?.status === 'active'" :busy-room-id="addingBotRoomId" @add-bot="addRoomBot" @delete="deleteRoom" />
+      </el-card>
+
+      <el-card class="block">
+        <template #header><span class="game-control-title">对局管理</span></template>
+        <EventGameControl :key="detail.event_id" :event-id="detail.event_id" :kind="detail.kind" platform-admin @ended="loadRooms" />
       </el-card>
 
       <el-card class="block">
@@ -312,14 +286,18 @@
         </div>
       </el-card>
 
+      <VenueProfileDialog v-model="profileDialogVisible" :venue="detail" admin @updated="onProfileUpdated" />
+
       <VenueRoomDialog
         v-model="roomDialogVisible"
         :form="roomForm"
         :title="isBase ? '创建基地房间' : '创建赛事房间'"
         confirm-text="创建房间"
         :loading="creatingRoom"
-        :show-auto-duplicate="!isBase"
+        show-auto-duplicate
+        allow-paired
         :load-duplicate-quota="loadDuplicateQuota"
+        :generate-duplicate-key="generateDuplicateKey"
         show-reason
         :room-rule-options="roomRuleOptions"
         @confirm="createRoom"
@@ -329,12 +307,18 @@
 </template>
 
 <script setup>
+import { eventRoomRuleOptions } from "@/utils/eventRoomExtensions.js"
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { returnToAdminList } from '@/composables/useAdminListState'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import adminApi from '@/api/adminClient'
 import VenueRoomDialog from '@/components/VenueRoomDialog.vue'
-import { buildEventRoomCreation, createEventRoomCreationForm, eventRoomCreationError } from '@/utils/eventRoomCreation'
+import VenueProfileDialog from '@/components/VenueProfileDialog.vue'
+import { useAdminNotificationsStore } from '@/stores/adminNotifications'
+import EventRoomCards from '@/components/EventRoomCards.vue'
+import EventGameControl from '@/components/EventGameControl.vue'
+import { createEventRoomCreationForm, eventRoomCreationError } from '@/utils/eventRoomCreation'
 import { eventStatusLabel, eventStatusTagType, parseVenueKind, venueAdminListPath } from '@/utils/eventMeta'
 import { avgRank, buildPlayerStatsRows, dateRangeToQueryParams, rankRate, STATS_DATE_SHORTCUTS } from '@/utils/statsDisplay'
 
@@ -345,10 +329,20 @@ const RULE_LABELS = {
   classical: '古典',
   sichuan: '四川',
   changsha: '长沙',
-  jiandan: '南雀',
   zhongyong: '中庸麻将',
   guizhou: '贵州麻将',
   yixing: '宜兴麻将',
+  malaysia: '马来西亚三人麻将',
+  shenyang: '沈阳麻将',
+  nanjing: '南京麻将',
+  fuzhou: '福州麻将',
+  wuhan: '武汉麻将',
+  nanchang: '南昌麻将',
+  shangrao: '上饶麻将',
+  hongque: '虹雀',
+  new_chinese: '自定义规则',
+  beijing: '北京麻将（吃碰提）',
+  duocai: '夺彩麻将',
 }
 const GAME_TYPE_OPTIONS = [
   { value: 'quanzhuang', label: '全庄战' },
@@ -375,6 +369,8 @@ const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
 const detail = ref(null)
+const profileDialogVisible = ref(false)
+const notifications = useAdminNotificationsStore()
 const savingOwner = ref(false)
 const savingAdmin = ref(false)
 const ownerForm = reactive({ user_id: '', reason: '' })
@@ -384,16 +380,7 @@ const rooms = ref([])
 const loadingRooms = ref(false)
 const creatingRoom = ref(false)
 const roomDialogVisible = ref(false)
-const roomRuleOptions = [
-  { value: 'guizhou', label: '贵州麻将' },
-  { value: 'yixing', label: '宜兴麻将' },
-  { value: 'guobiao', label: '国标' },
-  { value: 'riichi', label: '立直' },
-  { value: 'qingque', label: '青雀' },
-  { value: 'classical', label: '古典' },
-  { value: 'sichuan', label: '四川' },
-  { value: 'changsha', label: '长沙麻将' },
-]
+const roomRuleOptions = eventRoomRuleOptions
 const roomForm = reactive({
   room_rule: 'guobiao',
   reason: '',
@@ -447,9 +434,15 @@ async function loadPendingProfile() {
   try {
     const res = await adminApi.get(`/event-profile-changes/by-event/${route.params.eventId}`)
     pendingProfile.value = res.data.data?.pending || null
+    notifications.refresh()
   } catch {
     pendingProfile.value = null
   }
+}
+
+function onProfileUpdated(data) {
+  Object.assign(detail.value, data.event)
+  loadPendingProfile()
 }
 
 async function loadRooms() {
@@ -539,7 +532,7 @@ async function promptReason(title) {
   return value.trim()
 }
 
-async function createRoom() {
+async function createRoom(payload) {
   if (creatingRoom.value) return
   if (!roomForm.reason.trim()) {
     ElMessage.warning('请填写操作原因')
@@ -552,7 +545,7 @@ async function createRoom() {
   creatingRoom.value = true
   try {
     const res = await adminApi.post(`/events/${route.params.eventId}/rooms`, {
-      ...buildEventRoomCreation(roomForm),
+      ...payload,
       reason: roomForm.reason.trim(),
     }, { timeout: 120000 })
     const created = res.data.data?.created_count || 1
@@ -563,7 +556,7 @@ async function createRoom() {
     roomForm.room_count = 1
     roomForm.auto_duplicate = false
     roomDialogVisible.value = false
-    ElMessage.success(`已创建 ${created} 个房间${keys ? `及 ${keys} 个复式密钥` : ''}`)
+    ElMessage.success(res.data.data?.paired ? `已创建 ${created} 个八人复式房间` : `已创建 ${created} 个房间${keys ? `及 ${keys} 个复式密钥` : ''}`)
     await loadRooms()
   } catch (e) {
     ElMessage.error({ message: eventRoomCreationError(e), duration: 8000 })
@@ -584,6 +577,11 @@ function openRoomDialog() {
   roomDialogVisible.value = true
 }
 
+async function generateDuplicateKey(payload) {
+  const res = await adminApi.post(`/events/${encodeURIComponent(route.params.eventId)}/duplicate-walls`, { ...payload, reason: roomForm.reason.trim() })
+  return { ...res.data.data.wall, quota: res.data.data.quota }
+}
+
 async function loadDuplicateQuota() {
   const res = await adminApi.get(`/events/${route.params.eventId}/duplicate-quota`)
   return res.data.data
@@ -591,7 +589,7 @@ async function loadDuplicateQuota() {
 
 async function deleteRoom(row) {
   try {
-    const reason = await promptReason('删除房间')
+    const reason = await promptReason(row.duplicate_match_id ? '删除整组开闭室' : '删除房间')
     await adminApi.delete(`/events/${route.params.eventId}/rooms/${row.room_id}`, {
       data: { reason },
     })
@@ -602,6 +600,26 @@ async function deleteRoom(row) {
     ElMessage.error(e.response?.data?.message || '删除失败')
   }
 }
+
+const addingBotRoomId = ref('')
+async function addRoomBot({ room, seatIndex, botType }) {
+  if (addingBotRoomId.value) return
+  const eventId = route.params.eventId
+  addingBotRoomId.value = String(room.room_id)
+  try {
+    const reason = await promptReason('添加机器人')
+    const res = await adminApi.post(`/events/${eventId}/rooms/${room.room_id}/bots`, {
+      instance_id: room.instance_id, seat_index: seatIndex, bot_type: botType, reason,
+    })
+    ElMessage.success(res.data.message || '机器人已入座')
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.response?.data?.message || '操作未确认，请刷新房间列表核对')
+  } finally {
+    addingBotRoomId.value = ''
+    if (eventId === route.params.eventId) await loadRooms()
+  }
+}
+
 
 async function setOwner() {
   if (!ownerForm.user_id.trim()) {
@@ -768,7 +786,7 @@ async function deleteEvent() {
       data: { reason, confirm_name: confirmName.trim() },
     })
     ElMessage.success(res.data.message || `${venueNoun.value}已删除`)
-    router.push(listPath.value)
+    returnToAdminList(router, listPath.value)
   } catch (e) {
     if (e === 'cancel' || e === 'close') return
     ElMessage.error(e.response?.data?.message || '删除失败')
@@ -779,6 +797,10 @@ onMounted(load)
 </script>
 
 <style scoped>
+.game-control-title {
+  font-weight: 400;
+  font-synthesis: none;
+}
 .block {
   margin-top: 16px;
 }

@@ -7,40 +7,40 @@ using UnityEngine;
 
 public partial class GameCanvas{
 
-    // 手牌处理
+    // 手牌处理：数据增删当帧同步完成，位置移动交由独立目标追踪补间动画，彻底消除出牌延迟、队列竞态与动画打断。
     public void ChangeHandCards(string ChangeType,int tileId,int[] TilesList,int? cut_tile_index){
-        // 空闲时立即接受自由摸牌；视觉收拢在后台追随最新布局，不积压后续摸牌。
-        if (IsFreeDrawChange(ChangeType) && !isChangeHandCardProcessing) {
-            StartCoroutine(ChangeHandCardsCoroutine(ChangeType, tileId, TilesList, cut_tile_index));
-            return;
-        }
-        // 将手牌处理任务加入队列
-        changeHandCardQueue.Enqueue(() => {
-            return StartCoroutine(ChangeHandCardsCoroutine(ChangeType,tileId,TilesList,cut_tile_index));
-        });
-        // 未启动执行队列则启动
-        if (!isChangeHandCardProcessing){
-            _processChangeHandCardQueueCoroutine = StartCoroutine(ProcessChangeHandCardQueue());
+        isChangeHandCardProcessing = true;
+        try {
+            ApplyHandChangeImmediate(ChangeType, tileId, TilesList, cut_tile_index);
+        } catch (Exception ex) {
+            Debug.LogError($"[GameCanvas] ChangeHandCards({ChangeType}) failed: {ex}");
+        } finally {
+            isChangeHandCardProcessing = false;
         }
     }
 
-    // 处理手牌队列
-    private IEnumerator ProcessChangeHandCardQueue(){
-        // 手牌处理运行
+    /// <summary>Explicit phase boundary: merge the visual draw slot, independently of its discard source.</summary>
+    public void ConsolidateHand(bool preserveDrawSource) {
         isChangeHandCardProcessing = true;
-        // 不在此无条件 Abort：空跑的 ReSetHandCards（他家换人且已理牌）不应打断进行中的拖拽。
-        // 真正增删/重排由 ChangeHandCardsCoroutine 按类型调用 AbortForHandChange。
-        while (changeHandCardQueue.Count > 0){
-            // 拿取下一个任务
-            System.Func<Coroutine> changeHandCardAction = changeHandCardQueue.Dequeue();
-            // 执行任务
-            Coroutine changeHandCardCoroutine = changeHandCardAction.Invoke();
-            // 等待任务完成
-            yield return changeHandCardCoroutine;
+        try {
+            handCardDragController?.AbortForHandChange("阶段结束收拢手牌");
+            StopDrawReflowAnimation(finish: true);
+            ConsolidateWashizuDrawSlot(preserveDrawSource);
+            isArranged = true;
+            StartRearrangeHandCards(clearMoqieMark: !preserveDrawSource);
+        } catch (Exception ex) {
+            Debug.LogError($"[GameCanvas] ConsolidateHand failed: {ex}");
+        } finally {
+            isChangeHandCardProcessing = false;
         }
-        // 手牌处理结束
-        _processChangeHandCardQueueCoroutine = null;
-        isChangeHandCardProcessing = false;
+    }
+
+    private void StartSortMainHandAnimation() {
+        if (_sortMainHandCoroutine != null) {
+            StopCoroutine(_sortMainHandCoroutine);
+            _sortMainHandCoroutine = null;
+        }
+        _sortMainHandCoroutine = StartCoroutine(SortMainHandByTileIdWrapped());
     }
 
     /// <summary>
@@ -54,6 +54,7 @@ public partial class GameCanvas{
         // 摸牌只新增独立摸牌张的规则（RuleManifest.PreserveDragOnDraw）允许继续抓着原手牌：
         // 不应把玩家正在进行的拖拽当成需要强制提交的冲突变更。
         if (changeType == "GetCard"
+                && !ShouldUseDrawReflow(changeType)
                 && RuleRegistry.Current != null
                 && RuleRegistry.Current.PreserveDragOnDraw
                 && handCardDragController != null
@@ -63,90 +64,100 @@ public partial class GameCanvas{
         return true;
     }
 
-    // 手牌处理
-    public IEnumerator ChangeHandCardsCoroutine(string ChangeType,int tileId,int[] TilesList,int? cut_tile_index){
+    /// <summary>兼容旧协程签名（供测试脚本调用）：数据已当帧同步落地。</summary>
+    public IEnumerator ChangeHandCardsCoroutine(string ChangeType, int tileId, int[] TilesList, int? cut_tile_index) {
+        ChangeHandCards(ChangeType, tileId, TilesList, cut_tile_index);
+        yield break;
+    }
 
+    // 手牌同步变更（不阻塞后续协议）
+    private void ApplyHandChangeImmediate(string ChangeType,int tileId,int[] TilesList,int? cut_tile_index){
+
+        if (ChangeType == "InitHandCardsFromRecord") {
+            ReplayFrameLoader.Finish(BuildRecordSelfHand(TilesList));
+            return;
+        }
+        // 已整理状态下换人收拢为空跑，直接返回，绝不打断正在播放的出牌排序动画或拖拽。
+        if (ChangeType == "ReSetHandCards" && isArranged) {
+            return;
+        }
         Debug.Log($"手牌处理: {ChangeType}");
+
+        // 续打广播并不代表本家手牌发生了变化，在中止拖拽/理牌动画之前返回。
+        if (ChangeType == "SyncHandCardsPreservingOrder") {
+            if (TilesList == null || HandCardsMatchSnapshot(TilesList)) return;
+            handCardDragController?.AbortForHandChange("续打手牌内容校正");
+            StopDrawReflowAnimation(finish: true);
+            ReconcileHandCardsPreservingOrder(TilesList);
+            return;
+        }
 
         if (ShouldAbortDragForHandChange(ChangeType)) {
             handCardDragController?.AbortForHandChange($"手牌变更:{ChangeType}");
         }
 
-        if (IsFreeDrawChange(ChangeType)) {
-            ApplyFreeDraw(tileId, ChangeType == "GetCard");
-            yield break;
+        if (ShouldUseDrawReflow(ChangeType)) {
+            ApplyDrawReflow(tileId, ChangeType == "GetCard");
+            return;
         }
         // 删牌/重建等结构变更先结束这段短动画，不能让旧动画继续写新手牌的位置。
-        StopFreeDrawAnimation(finish: true);
+        StopDrawReflowAnimation(finish: true);
 
-        // 续打快照与后续摸牌沿用同一队列，避免旧和牌张残留或覆盖新摸牌。
-        if (ChangeType == "SyncHandCards") {
+        if (ChangeType == "SyncHandCards" || ChangeType == "SyncHandCardsWithDrawSlot") {
             for (int i = handCardsContainer.childCount - 1; i >= 0; i--) {
                 Destroyer.Instance.AddToDestroyer(handCardsContainer.GetChild(i));
             }
-            ChangeType = "InitHandCards";
+            ChangeType = ChangeType == "SyncHandCardsWithDrawSlot" ? "InitHandCardsWithDrawSlot" : "InitHandCards";
+        }
+
+        if (ChangeType == "SortMainHandCards") {
+            StartSortMainHandAnimation();
+            return;
         }
 
         // 初始化手牌（全部直接创建）
-        if (ChangeType == "InitHandCards"){
+        if (ChangeType == "InitHandCards" || ChangeType == "InitHandCardsWithDrawSlot"){
             if (TilesList == null){
-                yield break;
+                return;
             }
             for (int i = 0; i < TilesList.Length; i++){
                 GameObject cardObj = Instantiate(tileCardPrefab, handCardsContainer);
                 TileCard tileCard = cardObj.GetComponent<TileCard>();
-                tileCard.SetTile(TilesList[i], false);
+                tileCard.SetTile(TilesList[i], ChangeType == "InitHandCardsWithDrawSlot" && i == TilesList.Length - 1);
+                tileCard.InitialHandIndex = i;
                 tileCard.handSortIndex = i;
             }
             LayoutHandCardsFromCurrentOrder();
+            RefreshHandTileSelectability();
+            if (WashizuTile.IsRealtimeHandOrder && TryApplyWashizuSelfLayout()) {
+                washizuApplySelfLayout = false;
+                return;
+            }
+            if (ChangeType == "InitHandCardsWithDrawSlot") {
+                // 独立摸牌区在首次建手牌时就确定，不先整手排序再删牌/重建。
+                if (AutoAction.Instance.IsAutoArrangeHandCards) StartSortMainHandAnimation();
+                isArranged = true;
+                RefreshHandTileSelectability();
+                return;
+            }
         }
 
-        else if (ChangeType == "InitHandCardsFromRecord"){
-            if (TilesList == null){
-                Debug.LogWarning("ChangeHandCards InitHandCardsFromRecord: TilesList 为空，跳过初始化。");
-                yield break;
-            }
-            // 对齐 LayRecordShowHandTiles：d/gd/bd 后末张为摸入张（含普通摸/杠摸/补摸），不可整手排序后误钉
-            bool pinDraw = GameRecordManager.Instance != null
-                && GameRecordManager.Instance.recordPlayer_to_info.TryGetValue("self", out GameRecordManager.RecordPlayer selfPlayer)
-                && selfPlayer.showHandDrawSlotActive
-                && TilesList.Length > 0;
-            int drawTileId = pinDraw ? TilesList[TilesList.Length - 1] : 0;
-            int mainCount = pinDraw ? TilesList.Length - 1 : TilesList.Length;
-            int[] mainTiles = new int[mainCount];
-            Array.Copy(TilesList, 0, mainTiles, 0, mainCount);
-            Array.Sort(mainTiles, TileIdOrder.Comparer);
-
-            for (int i = handCardsContainer.childCount - 1; i >= 0; i--){
-                Transform child = handCardsContainer.GetChild(i);
-                Destroyer.Instance.AddToDestroyer(child);
-            }
-            for (int i = 0; i < mainTiles.Length; i++){
-                GameObject cardObj = Instantiate(tileCardPrefab, handCardsContainer);
-                TileCard tileCard = cardObj.GetComponent<TileCard>();
-                tileCard.SetTile(mainTiles[i], false);
-                tileCard.handSortIndex = i;
-            }
-            if (pinDraw){
-                GameObject drawObj = Instantiate(tileCardPrefab, handCardsContainer);
-                TileCard drawCard = drawObj.GetComponent<TileCard>();
-                drawCard.SetTile(drawTileId, true);
-                drawCard.handSortIndex = mainTiles.Length;
-            }
+        // 起手补花后仍未取得行牌张：补回主列，不冒充独立摸牌张。
+        else if (ChangeType == "GetCardIntoMainHand") {
+            GameObject cardObj = Instantiate(tileCardPrefab, handCardsContainer);
+            TileCard tileCard = cardObj.GetComponent<TileCard>();
+            tileCard.SetTile(tileId, false);
+            tileCard.handSortIndex = handCardsContainer.childCount - 1;
             LayoutHandCardsFromCurrentOrder();
-            // 重建后补涂铳张遮罩：RefreshRecordChongHint 在入队前同步执行，此时新牌尚未创建
-            GameRecordManager.Instance?.ReapplySelf2DHandChongOverlay();
+            RefreshHandTileSelectability();
+            if (AutoAction.Instance.IsAutoArrangeHandCards) StartSortMainHandAnimation();
+            isArranged = true;
+            RefreshHandTileSelectability();
+            return;
         }
 
-        // 摸牌 添加摸牌区手牌
+        // 摸牌 添加摸牌区手牌（数据当帧同步落地，入场动画独立播放不阻塞后续补花/出牌）
         else if (ChangeType == "GetCard"){
-            // 牌谱跳转可能停在开局补花的最后一张补牌上，此时该牌仍固定在摸牌区。
-            // 下一次正常摸牌前先将旧摸牌收拢进主列，否则新旧两张会落在同一个摸牌位置，
-            // 视觉上像是补牌被新摸牌顶掉、手牌少一张。
-            if (IsHandRecordPlayback() && GetPinnedDrawTile() != null){
-                yield return StartCoroutine(RearrangeHandCardsWithAnimation());
-            }
-
             GameObject cardObj = Instantiate(tileCardPrefab, handCardsContainer);
             TileCard tileCard = cardObj.GetComponent<TileCard>();
             // 同一时刻最多一张摸切语义牌：先清旧标再给新张打标
@@ -154,7 +165,8 @@ public partial class GameCanvas{
             tileCard.SetTile(tileId, true);
             int handCardCount = handCardsContainer.childCount - 1;
             tileCard.handSortIndex = handCardCount;
-            // 新张创建后立即补涂铳张遮罩，避免 AnimateGetCard 动画期间提示缺失
+            // 新张创建后立即同步可点遮罩与铳张遮罩，避免 AnimateGetCard 动画期间遮罩缺失
+            RefreshHandTileSelectability();
             GameRecordManager.Instance?.ReapplySelf2DHandChongOverlay();
             List<TileCard> main = GetMainHandCardsOrdered(tileCard);
             RectTransform cardRect = cardObj.GetComponent<RectTransform>();
@@ -162,10 +174,7 @@ public partial class GameCanvas{
             // 若国标摸牌到达时玩家仍抓着旧牌，把新摸牌补入按下快照；
             // 这样松手复位/换位时仍会保留这张摸牌及其独立摸牌区位置。
             handCardDragController?.RegisterIncomingDrawDuringActivePress(tileCard, targetPosition.x);
-            yield return StartCoroutine(AnimateGetCard(cardRect, targetPosition));
-            if (NormalGameStateManager.Instance.IsSelfActionRequired) {
-                RefreshHandTileSelectability();
-            }
+            StartCoroutine(AnimateGetCard(cardRect, targetPosition));
         }
 
             // 摸牌 添加摸牌区手牌
@@ -178,9 +187,7 @@ public partial class GameCanvas{
             tileCard.handSortIndex = handCardCount;
             LayoutHandCardsFromCurrentOrder();
             GameRecordManager.Instance?.ReapplySelf2DHandChongOverlay();
-            if (NormalGameStateManager.Instance.IsSelfActionRequired) {
-                RefreshHandTileSelectability();
-            }
+            RefreshHandTileSelectability();
         }
 
         else if (ChangeType == "GetGangReplacementCardNoLayout"){
@@ -203,6 +210,7 @@ public partial class GameCanvas{
             }
             cardRect.anchoredPosition = GetHandCardPosition(cardRect, rightEdge);
             GameRecordManager.Instance?.ReapplySelf2DHandChongOverlay();
+            RefreshHandTileSelectability();
         }
 
         // 摸切 删除摸牌区手牌
@@ -212,7 +220,7 @@ public partial class GameCanvas{
 
         else if (ChangeType == "RemoveGetCards"){
             if (TilesList == null){
-                yield break;
+                return;
             }
             foreach (int tileToRemove in TilesList){
                 TryRemoveCutHandCard(tileToRemove, isMoqie: true, cutTileIndex: null);
@@ -223,12 +231,12 @@ public partial class GameCanvas{
         else if (ChangeType == "RemoveHuWinTile"){
             TryRemoveCutHandCard(tileId, isMoqie: true, cutTileIndex: null);
             isArranged = true;
-            yield break;
+            return;
         }
 
         // 牌谱/观战手切：按 tileId 删一张，摸切区/主列兜底与对局 RemoveHandCard 相同
         else if (ChangeType == "RemoveHandCardRecord"){
-            TryRemoveCutHandCard(tileId, isMoqie: false, cutTileIndex: null);
+            TryRemoveCutHandCard(tileId, isMoqie: false, cutTileIndex: cut_tile_index);
         }
 
         // 手切 删除手牌区手牌（对局模式用 cut_tile_index）
@@ -256,6 +264,13 @@ public partial class GameCanvas{
                     }
                 }
             }
+            if (TilesList != null && !HandCardsMatchSnapshot(TilesList)) {
+                ReconcileHandCardsPreservingOrder(TilesList);
+                if (ChangeType == "RemoveBuhuaGetCard") {
+                    isArranged = true;
+                    return;
+                }
+            }
         }
 
         // 加杠 删除手牌区手牌（只删一张：判空 + 命中即停，避免理牌期间非 TileCard 子物体触发空引用中断、或边遍历边 SetParent 改集合漏删）
@@ -267,7 +282,7 @@ public partial class GameCanvas{
         else if (ChangeType == "RemoveCombinationCard"){
             if (TilesList == null){
                 Debug.LogWarning("ChangeHandCards RemoveCombinationCard: TilesList 为空，跳过处理。");
-                yield break;
+                return;
             }
             foreach (int tileToRemove in TilesList){
                 for (int i = 0; i < handCardsContainer.childCount; i++){
@@ -281,32 +296,110 @@ public partial class GameCanvas{
         }
 
         else if (ChangeType == "ReSetHandCards"){
-            // 标志回合结束 只在自己其他人回合开始时调用 用以在未排序的情况下排序手牌
-            if (isArranged){yield break;} // 如果手牌已经排序过 则不进行排序
+            if (isArranged) return;
         }
-
-        // isArrangeed 用于监测玩家这次行为是否已经排序 例如补花和摸牌以后还可以执行操作,但是摸切和手切以后就不能执行操作了
 
         // 初始化庄家手牌、摸牌、补花以后 均执行GetCard 重置排序状态
         if (ChangeType == "GetCard" ){
             isArranged = false;
         }
 
-        // 如果切牌是摸切或者补花摸牌张 则不需要排序
-        else if (ChangeType == "RemoveBuhuaGetCard" || ChangeType == "InitHandCardsFromRecord"){
+        // 摸补花/摸拔北（只移除最右边摸牌位）不触发整手自动排序，保留主列原状
+        else if (ChangeType == "RemoveBuhuaGetCard"){
             isArranged = true;
-            yield break;
+            return;
         }
 
-        // 初始化卡牌、摸切、手切、单次补花、吃碰杠以后 进行卡牌排序
+        // 初始化卡牌、摸切、手切、手补花/手拔北、吃碰杠以后 进行卡牌排序（同步计算目标位 + 异步平滑滑动，腾出最右边独立摸牌位）
         else if (ChangeType == "RemoveHandCard" || ChangeType == "RemoveHandCardRecord" || ChangeType == "RemoveCombinationCard" || ChangeType == "RemoveBuhuaCard" ||
-         ChangeType == "RemoveJiagangCard" || ChangeType == "InitHandCards" || ChangeType == "InitHandCardsFromRecord" || ChangeType == "ReSetHandCards" || ChangeType == "RemoveGetCard" || ChangeType == "RemoveGetCards"){
+         ChangeType == "RemoveJiagangCard" || ChangeType == "InitHandCards" || ChangeType == "ReSetHandCards" || ChangeType == "RemoveGetCard" || ChangeType == "RemoveGetCards"){
             isArranged = true;
-            // ReSetHandCards：换人收拢只取消独立摸牌区外观，保留 currentGetTile（开局补花后仍可能打出该摸张）
-            // 其余路径：摸牌区已消费或即将由后续 GetCard 接管，清除摸切语义标记
             bool clearMoqieMark = ChangeType != "ReSetHandCards";
-            yield return StartCoroutine(RearrangeHandCardsWithAnimation(clearMoqieMark));
+            StartRearrangeHandCards(clearMoqieMark);
         }
+    }
+
+    internal bool TryGetHandScreenBounds(int expectedCount, out Rect bounds) {
+        var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        var max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        bounds = default;
+        if (handCardsContainer == null || !handCardsContainer.gameObject.activeInHierarchy) return false;
+        var layouts = handCardsContainer.GetComponentsInParent<CanvasReferenceLayout>();
+        for (int i = layouts.Length - 1; i >= 0; i--) layouts[i].Apply();
+        Canvas.ForceUpdateCanvases();
+        var corners = new Vector3[4];
+        var canvas = handCardsContainer.GetComponentInParent<Canvas>()?.rootCanvas;
+        if (canvas == null) return false;
+        Camera uiCamera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
+        int count = 0;
+        foreach (Transform child in handCardsContainer) {
+            var tile = child.GetComponent<TileCard>();
+            if (tile == null || tile.isDrawSlotPinned || !tile.isActiveAndEnabled) continue;
+            ((RectTransform)child).GetWorldCorners(corners);
+            foreach (Vector3 corner in corners) {
+                var point = RectTransformUtility.WorldToScreenPoint(uiCamera, corner);
+                min = Vector2.Min(min, point);
+                max = Vector2.Max(max, point);
+            }
+            count++;
+        }
+        if (count != expectedCount || min.x >= max.x) return false;
+        bounds = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+        return true;
+    }
+
+    internal IEnumerable BuildRecordSelfHand(int[] tiles) {
+        Debug.Log("手牌处理: InitHandCardsFromRecord");
+        handCardDragController?.AbortForHandChange("手牌变更:InitHandCardsFromRecord");
+        StopDrawReflowAnimation(finish: true);
+        if (tiles == null){
+            Debug.LogWarning("ChangeHandCards InitHandCardsFromRecord: tiles 为空，跳过初始化。");
+            yield break;
+        }
+        // 对齐 LayRecordShowHandTiles：d/gd/bd 后末张为摸入张（含普通摸/杠摸/补摸），不可整手排序后误钉
+        GameRecordManager.RecordPlayer selfPlayer = null;
+        bool pinDraw = GameRecordManager.Instance != null
+            && GameRecordManager.Instance.recordPlayer_to_info.TryGetValue("self", out selfPlayer)
+            && selfPlayer.showHandDrawSlotActive
+            && tiles.Length > 0;
+        int drawTileId = pinDraw ? tiles[tiles.Length - 1] : 0;
+        int mainCount = pinDraw ? tiles.Length - 1 : tiles.Length;
+        int[] mainTiles = new int[mainCount];
+        Array.Copy(tiles, 0, mainTiles, 0, mainCount);
+        TileIdOrder.SortHand(mainTiles);
+
+        for (int i = handCardsContainer.childCount - 1; i >= 0; i--){
+            Transform child = handCardsContainer.GetChild(i);
+            Destroyer.Instance.AddToDestroyer(child);
+        }
+        for (int i = 0; i < mainTiles.Length; i++){
+            GameObject cardObj = Instantiate(tileCardPrefab, handCardsContainer);
+            TileCard tileCard = cardObj.GetComponent<TileCard>();
+            tileCard.SetTile(mainTiles[i], false);
+            tileCard.handSortIndex = i;
+            yield return null;
+        }
+        if (pinDraw){
+            GameObject drawObj = Instantiate(tileCardPrefab, handCardsContainer);
+            TileCard drawCard = drawObj.GetComponent<TileCard>();
+            drawCard.SetTile(drawTileId, true);
+            drawCard.isDrawSlotPinned = selfPlayer.HasSeparateDrawSlot;
+            drawCard.handSortIndex = mainTiles.Length;
+        }
+        // Seeking restores a snapshot immediately, including a draw tile already merged into the hand.
+        // Keep its currentGetTile marker for discard semantics without replaying the merge animation.
+        var main = GetMainHandCardsOrdered();
+        var draw = GetPinnedDrawTile();
+        if (selfPlayer?.DrawSlotIsMerged == true && !WashizuTile.IsRealtimeHandOrder)
+            TileIdOrder.SortHand(main, card => card.tileId);
+        ApplyHandLayoutPositions(BuildHandLayoutPositions(main, draw), main, draw);
+        // 重建后补涂铳张遮罩：RefreshRecordChongHint 在入队前同步执行，此时新牌尚未创建
+        GameRecordManager.Instance?.ReapplySelf2DHandChongOverlay();
+        if (WashizuTile.IsRealtimeHandOrder) {
+            TryApplyWashizuSelfLayout(GameRecordManager.Instance.GetWashizuRecordLayout("self", true));
+            yield break;
+        }
+        isArranged = true;
     }
 
     /// <summary>
@@ -323,13 +416,9 @@ public partial class GameCanvas{
         }
     }
 
-    // 带动画的手牌重新排列
-    private IEnumerator RearrangeHandCardsWithAnimation(bool clearMoqieMark = true){
+    // 带动画的手牌重新排列：当帧同步完成逻辑排序与索引更新，视觉位移动画独立异步播放。
+    private void StartRearrangeHandCards(bool clearMoqieMark = true){
         CancelCompetingHandReflowAnimations("出牌重排");
-        yield return RunHandReflowAnim(RearrangeHandCardsWithAnimationCore(clearMoqieMark));
-    }
-
-    private IEnumerator RearrangeHandCardsWithAnimationCore(bool clearMoqieMark = true){
 
         Debug.Log($"[HandLayout] 手牌重新排列 clearMoqieMark={clearMoqieMark}");
 
@@ -345,6 +434,8 @@ public partial class GameCanvas{
                 tileCard.isDrawSlotPinned = false;
             }
         }
+        // 清除摸牌标记后立即同步可点遮罩，避免重排移动动画期间（如立直加杠/暗杠/收拢）遮罩丢失
+        RefreshHandTileSelectability();
 
         // 创建字典：手牌物体 -> 当前位置
         Dictionary<RectTransform, Vector2> currentPositions = new Dictionary<RectTransform, Vector2>();
@@ -367,8 +458,8 @@ public partial class GameCanvas{
         // 牌谱回放/观战回放依赖 cut_tile_index，不能在客户端额外重排顺序
         bool isRecordPlayback = GameRecordManager.Instance.gameObject.activeSelf;
         // 牌谱模式始终按牌值排序；对局模式在勾选自动排序时排序
-        if (isRecordPlayback || ( AutoAction.Instance.IsAutoArrangeHandCards)){
-            tileCards.Sort((a, b) => TileIdOrder.Compare(a.tileId, b.tileId));
+        if (isRecordPlayback ? !WashizuTile.IsRealtimeHandOrder : AutoAction.Instance.IsAutoArrangeHandCards){
+            TileIdOrder.SortHand(tileCards, card => card.tileId);
         }
         // 对局且不勾选自动排序时保持原有顺序
 
@@ -379,6 +470,8 @@ public partial class GameCanvas{
             tileCards[i].transform.SetSiblingIndex(i);
             targetPositions[cardRect] = layoutPositions[cardRect];
         }
+
+        if (!isRecordPlayback && AutoAction.Instance.IsAutoArrangeHandCards) PublishWashizuHandOrder();
 
         // 检查是否需要动画：比较每个手牌的当前位置和目标位置
         bool needsAnimation = false;
@@ -395,19 +488,18 @@ public partial class GameCanvas{
 
         if (!needsAnimation){
             Debug.Log($"手牌位置无需调整，跳过动画");
-            yield break;
-        } else {
-            // 执行动画
-            List<RectTransform> cards = new List<RectTransform>(currentPositions.Keys);
-            List<Vector2> targetPosList = new List<Vector2>();
-            foreach (RectTransform card in cards){
-                targetPosList.Add(targetPositions[card]);
-            }
-            yield return StartCoroutine(AnimateCardsToPositions(cards, targetPosList));
+            return;
         }
+        List<RectTransform> cards = new List<RectTransform>(currentPositions.Keys);
+        List<Vector2> targetPosList = new List<Vector2>();
+        foreach (RectTransform card in cards){
+            targetPosList.Add(targetPositions[card]);
+        }
+        _discardLayoutCoroutine = StartCoroutine(RunHandReflowAnim(AnimateCardsToPositions(cards, targetPosList)));
     }
 
     // 卡牌移动动画协程
+    // 国标首问会等待本家 2D 手牌收拢，调整默认时长时同步服务端 OpeningFlowerTiming。
     public System.Collections.IEnumerator AnimateCardsToPositions(List<RectTransform> cards, List<Vector2> targetPositions, float animationDuration = 0.3f){
         int epoch = _handLayoutAnimEpoch;
         float elapsedTime = 0f;
@@ -419,13 +511,18 @@ public partial class GameCanvas{
             startPositions.Add(cards[i].anchoredPosition);
         }
 
-        // 动画循环
+        // 动画循环（完全独立于数据变更；若有新变更会递增 _handLayoutAnimEpoch 平滑重定向）
         while (elapsedTime < animationDuration){
+            // StartCoroutine 会在发牌/重建手牌的这一帧立即执行。该帧的 deltaTime
+            // 属于动画启动前的工作，不能让开局一次耗时直接吃完整段理牌动画。
+            yield return null;
             if (epoch != _handLayoutAnimEpoch) {
                 yield break;
             }
-            elapsedTime += Time.deltaTime;
-            float progress = elapsedTime / animationDuration;
+            // 网络入站、开局资源加载或后台恢复的长帧也不能把牌一帧闪到终点。
+            // 与游戏 timeScale 无关；至少提供完整的可见过渡帧。
+            elapsedTime += Mathf.Min(Time.unscaledDeltaTime, 1f / 30f);
+            float progress = Mathf.Clamp01(elapsedTime / animationDuration);
 
             // 使用平滑插值函数（easeOutCubic）
             float smoothProgress = 1f - Mathf.Pow(1f - progress, 3f);
@@ -437,8 +534,6 @@ public partial class GameCanvas{
                     cards[i].anchoredPosition = currentPos;
                 }
             }
-
-            yield return null; // 等待下一帧
         }
 
         if (epoch != _handLayoutAnimEpoch) {
@@ -475,30 +570,44 @@ public partial class GameCanvas{
         }
         canvasGroup.alpha = 0.0f; // 初始透明度100%
 
-        // 动画参数
+        // 动画参数（独立于数据层；若期间发生手牌重排递增 _handLayoutAnimEpoch，则立刻显形并让位给重排动画）
+        int epoch = _handLayoutAnimEpoch;
+        int entryVersion = ++_drawEntryAnimVersion;
+        _isDrawEntryAnimating = true;
         float animationDuration = 0.2f;
         float elapsedTime = 0f;
+        try {
+            // 动画循环
+            while (elapsedTime < animationDuration)
+            {
+                if (cardRect == null) yield break; // 手牌容器被清空（重连/下一局）时安全退出
+                if (epoch != _handLayoutAnimEpoch) {
+                    canvasGroup.alpha = 1.0f;
+                    yield break;
+                }
+                elapsedTime += Time.deltaTime;
+                float progress = Mathf.Clamp01(elapsedTime / animationDuration);
 
-        // 动画循环
-        while (elapsedTime < animationDuration)
-        {
-            if (cardRect == null) yield break; // 手牌容器被清空（重连/下一局）时安全退出
-            elapsedTime += Time.deltaTime;
-            float progress = Mathf.Clamp01(elapsedTime / animationDuration);
+                // 位置插值：从上方滑动到目标位置
+                cardRect.anchoredPosition = Vector2.Lerp(startPosition, targetPosition, progress);
 
-            // 位置插值：从上方滑动到目标位置
-            cardRect.anchoredPosition = Vector2.Lerp(startPosition, targetPosition, progress);
+                // 透明度插值：从100%到0%
+                canvasGroup.alpha = Mathf.Lerp(0.0f, 1.0f, progress);
 
-            // 透明度插值：从100%到0%
-            canvasGroup.alpha = Mathf.Lerp(0.0f, 1.0f, progress);
+                yield return null; // 等待下一帧
+            }
+            if (epoch != _handLayoutAnimEpoch) {
+                if (canvasGroup != null) canvasGroup.alpha = 1.0f;
+                yield break;
+            }
 
-            yield return null; // 等待下一帧
+            // 确保最终位置和透明度准确
+            if (cardRect == null) yield break;
+            cardRect.anchoredPosition = targetPosition;
+            canvasGroup.alpha = 1.0f;
+        } finally {
+            if (entryVersion == _drawEntryAnimVersion) _isDrawEntryAnimating = false;
         }
-
-        // 确保最终位置和透明度准确
-        if (cardRect == null) yield break;
-        cardRect.anchoredPosition = targetPosition;
-        canvasGroup.alpha = 1.0f;
     }
 
     /// <summary>

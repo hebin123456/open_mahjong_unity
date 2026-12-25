@@ -2,12 +2,14 @@
 
 import uuid
 from typing import Any, Dict, Optional
-from pydantic import StrictBool, validator
+from pydantic import StrictBool, field_validator, Field
 from .room_validators import GBRoomValidator
 from ..game_calculation.tuidao.rules import EDITION, SUB_RULE
 from ..response import Response
 
-CONFIG = {"edition": EDITION, "fan_cap": 32, "wildcards": False}
+PINGJI_ZIMO_NO_CHOW = "pingji_zimo_no_chow"
+SWITCHES = {PINGJI_ZIMO_NO_CHOW: "平鸡自摸禁吃", "disable_discard_win": "禁止点炮和牌", "disable_ready": "禁止报听"}
+CONFIG = {"edition": EDITION, "fan_cap": 32, "wildcards": False, **dict.fromkeys(SWITCHES, False)}
 
 
 def normalize_tuidao_config(raw=None):
@@ -18,30 +20,37 @@ def normalize_tuidao_config(raw=None):
     if set(raw)-CONFIG.keys():
         raise ValueError("无癞子标准本不支持额外地方补则")
     for key, value in raw.items():
+        if key in SWITCHES:
+            if type(value) is not bool:
+                raise ValueError(f"{SWITCHES[key]}开关必须是布尔值")
+            continue
         if type(value) is not type(CONFIG[key]) or value != CONFIG[key]:
             raise ValueError("不支持的推倒和版本或规则覆盖")
-    return dict(CONFIG)
+    return {**CONFIG, **raw}
 
 
 class TuidaoRoomValidator(GBRoomValidator):
     tips: bool = True
     sub_rule: str = SUB_RULE
-    detailed_config: Optional[Dict[str, Any]] = None
+    detailed_config: Optional[Dict[str, Any]] = Field(default=None, validate_default=True)
     use_flowers: StrictBool = False
     claim_protection: StrictBool = False
     tactical_call: StrictBool = True
 
-    @validator("sub_rule")
+    @field_validator("sub_rule")
+    @classmethod
     def validate_profile(cls, value):
         if value != SUB_RULE:
             raise ValueError("不支持的推倒和子规则")
         return value
 
-    @validator("detailed_config", pre=True, always=True)
+    @field_validator("detailed_config", mode="before")
+    @classmethod
     def validate_config(cls, value):
         return normalize_tuidao_config(value)
 
-    @validator("open_cuohe", "use_flowers", "tian_di_ren_he", "claim_protection")
+    @field_validator("open_cuohe", "use_flowers", "tian_di_ren_he", "claim_protection")
+    @classmethod
     def fixed_standard(cls, value):
         if value:
             raise ValueError("MIL推倒和标准本不支持该规则覆盖")

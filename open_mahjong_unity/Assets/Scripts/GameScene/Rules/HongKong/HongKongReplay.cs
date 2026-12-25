@@ -4,7 +4,27 @@ using System.Linq;
 using Newtonsoft.Json;
 
 public partial class GameRecordManager {
+    internal RuleReplayModule CreateHongKongReplayModule() => new RuleReplayModule("hongkong") {
+        Reset = ResetHongKongRecordState,
+        Clear = () => {
+            recordHongKongInfo = null; recordHongKongWinSource = null; recordHongKongFlowerWin = null;
+            HongKong16LedgerPanel.Hide();
+        },
+        ApplyBeforeMutation = ApplyHongKongRecordAction,
+        AfterSilentMutation = tick => {
+            RefreshRecordRulePlayerTags(); SyncRecordBoardScores();
+            if (tick.Count > 1 && tick[1] == "opening_complete") {
+                GameCanvas.Instance.ChangeHandCards("InitHandCardsFromRecord", 0, recordPlayer_to_info["self"].tileList.ToArray(), null);
+                Game3DManager.Instance.Change3DTile("InitHandCardsFromRecord", 0, 0, null, false, null);
+            }
+        },
+        AnnounceAfterSilentAction = PlayHongKongRecordAnnouncement,
+        IsRobKongWin = _ => recordHongKongWinSource == "rob_kong",
+        IsForcedOrFlowerWin = () => !string.IsNullOrEmpty(recordHongKongFlowerWin),
+    };
+
     private HongKongInfo recordHongKongInfo;
+    internal HongKongInfo RecordHongKongInfo => recordHongKongInfo;
     private string recordHongKongWinSource;
     private string recordHongKongFlowerWin;
 
@@ -12,13 +32,13 @@ public partial class GameRecordManager {
 
     private void PlayHongKongRecordAnnouncement(IReadOnlyList<string> tick) {
         if (!IsHongKongRecord() || tick == null || tick.Count < 4
-            || tick[0] != "hongkong" || tick[1] != "ready"
-            || ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", "") != HongKongGameState.New16)
+            || tick[0] != "hongkong" || tick[1] != "ready")
             return;
         if (!int.TryParse(tick[2], out int seat)
             || !indexToPosition.TryGetValue(seat, out string position)
             || !recordPlayer_to_info.TryGetValue(position, out RecordPlayer player)) return;
         SoundManager.Instance?.PlayActionSound(position, "riichi", player.voice_used);
+        GameCanvas.Instance?.ShowActionDisplay(position,"riichi","hongkong",tick[3]);
     }
 
     private void ResetHongKongRecordState() {
@@ -27,7 +47,8 @@ public partial class GameRecordManager {
         recordHongKongInfo=null;
         if (IsHongKongRecord() && gameRecord.gameRound.rounds.TryGetValue(currentRoundIndex,out Round round))
             recordHongKongInfo=JsonConvert.DeserializeObject<HongKongInfo>(JsonConvert.SerializeObject(round.hongkong));
-        HongKongLedgerPanel.Show(recordHongKongInfo,false);
+        HongKong16LedgerPanel.Close();
+        RefreshHongKongRecordLedger();
     }
 
     private bool ApplyHongKongRecordAction(IReadOnlyList<string> tick) {
@@ -93,8 +114,19 @@ public partial class GameRecordManager {
                 break;
             }
         }
-        HongKongLedgerPanel.Show(recordHongKongInfo,false);
+        RefreshHongKongRecordLedger();
         return true;
+    }
+
+    private void RefreshHongKongRecordLedger() {
+        var names = new string[4];
+        for (int i = 0; i < names.Length; i++)
+            names[i] = ReadGameTitleString(gameRecord?.gameTitle, $"p{i}_name", "");
+        foreach (var player in recordPlayerList)
+            if (player.originalPlayerIndex >= 0 && player.originalPlayerIndex < names.Length
+                && userIdToUsername.TryGetValue(player.userId, out string name))
+                names[player.originalPlayerIndex] = name;
+        HongKong16LedgerPanel.Show(ReadGameTitleString(gameRecord?.gameTitle, "sub_rule", ""), recordHongKongInfo, names);
     }
 
     private bool IsHongKongRecordRobWin => IsHongKongRecord() && recordHongKongWinSource=="rob_kong";

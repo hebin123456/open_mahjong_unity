@@ -1,5 +1,6 @@
 using UnityEngine;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using NativeWebSocket;
 using Newtonsoft.Json;
@@ -39,6 +40,21 @@ public partial class RoomNetworkManager : MonoBehaviour {
     /// </summary>
     public void HandleRoomMessage(Response response) {
         switch (response.type) {
+            case "room/minecraft_reveal_end":
+                minecraftShares.Remove(response.request_id);
+                RefreshMinecraftSharing();
+                break;
+            case "room/minecraft_reveal_prompt":
+                if (!string.IsNullOrEmpty(response.request_id)) {
+                    bool live = response.allow_live;
+                    NotificationManager.Instance?.ShowModal(
+                        live ? "公开本场手牌？" : "公开当前手牌？",
+                        live ? "Minecraft 牌桌旁的所有人都能实时看到你的手牌和后续摸牌。换位、连庄、下一小局均继续公开，直到整场结束或你主动停止。"
+                             : "Minecraft 实体桌旁的所有玩家都能看到你的当前手牌。之后的摸牌不会自动公开。",
+                        new MessageAction("公开", () => RespondMinecraftHandReveal(response.request_id, true, live)),
+                        new MessageAction("拒绝", () => RespondMinecraftHandReveal(response.request_id, false)));
+                }
+                break;
             case "room/create_room_done":
                 HandleCreateRoomResponse(response);
                 break;
@@ -60,6 +76,53 @@ public partial class RoomNetworkManager : MonoBehaviour {
             default:
                 Debug.LogWarning($"未知的房间消息类型: {response.type}");
                 break;
+        }
+    }
+
+    private readonly HashSet<string> minecraftShares = new HashSet<string>();
+    private GameObject minecraftStop;
+
+    private void RefreshMinecraftSharing() {
+        if (minecraftShares.Count == 0) {
+            if (minecraftStop) Destroy(minecraftStop);
+            minecraftStop = null;
+            return;
+        }
+        if (minecraftStop || !NotificationManager.Instance) return;
+        minecraftStop = new GameObject("MinecraftStopSharing", typeof(RectTransform),
+            typeof(UnityEngine.UI.Image), typeof(UnityEngine.UI.Button));
+        var rect = (RectTransform)minecraftStop.transform;
+        rect.SetParent(NotificationManager.Instance.ModalRoot, false);
+        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(.5f, 1);
+        rect.anchoredPosition = new Vector2(0, -8);
+        rect.sizeDelta = new Vector2(228, 40);
+        minecraftStop.GetComponent<UnityEngine.UI.Image>().color = new Color(.12f, .16f, .18f, .95f);
+        var label = new GameObject("Label", typeof(RectTransform), typeof(TMPro.TextMeshProUGUI))
+            .GetComponent<TMPro.TextMeshProUGUI>();
+        label.transform.SetParent(rect, false);
+        label.rectTransform.anchorMin = Vector2.zero;
+        label.rectTransform.anchorMax = Vector2.one;
+        label.rectTransform.sizeDelta = Vector2.zero;
+        label.alignment = TMPro.TextAlignmentOptions.Center;
+        label.fontSize = 20;
+        label.raycastTarget = false;
+        label.text = "停止公开 MC 手牌";
+        minecraftStop.GetComponent<UnityEngine.UI.Button>().onClick.AddListener(() => {
+            foreach (string id in new List<string>(minecraftShares))
+                RespondMinecraftHandReveal(id, false, false, true);
+        });
+    }
+
+    private async void RespondMinecraftHandReveal(string requestId, bool accept, bool live = false, bool revoke = false) {
+        try {
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(new {
+                type = "room/minecraft_reveal_response", request_id = requestId, accept, live, revoke
+            }));
+            if (revoke) minecraftShares.Remove(requestId);
+            else if (live && accept) minecraftShares.Add(requestId);
+            RefreshMinecraftSharing();
+        } catch (Exception error) {
+            Debug.LogWarning("手牌公开响应发送失败: " + error.Message);
         }
     }
 
@@ -117,6 +180,8 @@ public partial class RoomNetworkManager : MonoBehaviour {
             return;
         }
 
+        if (!string.IsNullOrEmpty(pendingInvitationInstance)
+            && response.room_info.instance_id != pendingInvitationInstance) return;
         string roomId = response.room_info.room_id;
         string currentWindow = WindowsManager.Instance.GetCurrentWindow();
         bool onRoomPage = currentWindow == "room";
@@ -124,7 +189,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
             || (!string.IsNullOrEmpty(_pendingEnterRoomId) && _pendingEnterRoomId == roomId);
         bool reconnectLobbySync = AutoReconnect.IsActive && !AutoReconnect.ExpectGameRestore;
 
-        if (roomId == _leavingRoomId) return;
+        // 退出成功前仍是房间成员，必须接收更新；退出被拒绝时也不能屏蔽终局解锁广播。
         bool currentRoom = UserDataManager.Instance.RoomId == roomId;
         if (!pendingOk && !reconnectLobbySync && !currentRoom) return;
         if (currentRoom && !pendingOk && !string.IsNullOrEmpty(_roomInstanceId)
@@ -138,7 +203,6 @@ public partial class RoomNetworkManager : MonoBehaviour {
         _roomInstanceId = response.room_info.instance_id;
         UserDataManager.Instance.SetRoomId(roomId);
         if (ShouldNavigateToRoomOnRefresh(roomId)) {
-            WindowsManager.Instance.CaptureRoomReturnWindow();
             WindowsManager.Instance.SwitchWindow("room");
         }
         ClearPendingRoomEntry();
@@ -148,6 +212,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
             response.room_info
         );
         AutoReconnect.OnRoomSyncDone();
+        SharedRoomInvite.OnLobbySynchronized();
     }
 
     public void AcceptForcedRoomEntry(RoomInfo roomInfo) {
@@ -167,19 +232,27 @@ public partial class RoomNetworkManager : MonoBehaviour {
         if (AutoReconnect.IsActive && AutoReconnect.ExpectGameRestore) {
             ClearStaleLobbyState();
         } else {
-            ApplyLeftRoomState(silent: AutoReconnect.IsActive);
+            // A login sync also reports that the player is not in a room.
+            // Only announce a departure when there actually was a room to leave.
+            bool hadRoom = !string.IsNullOrEmpty(UserDataManager.Instance.RoomId)
+                && UserDataManager.Instance.RoomId != UserDataManager.ROOM_ID_NONE;
+            ApplyLeftRoomState(silent: AutoReconnect.IsActive || !hadRoom);
         }
         AutoReconnect.OnRoomSyncDone();
+        SharedRoomInvite.OnLobbySynchronized();
     }
 
     private bool ShouldNavigateToRoomOnRefresh(string roomId) {
-        if (AutoReconnect.IsActive && AutoReconnect.ExpectGameRestore) return false;
+        if (AutoReconnect.IsActive) {
+            if (AutoReconnect.ExpectGameRestore) return false;
+            return AutoReconnect.OriginalWindow == "room";
+        }
         string current = WindowsManager.Instance.GetCurrentWindow();
         if (current == "game") return false;
         if (current == "room") return true;
         if (_pendingEnterRoomId == "*") return true;
         if (!string.IsNullOrEmpty(_pendingEnterRoomId) && _pendingEnterRoomId == roomId) return true;
-        return AutoReconnect.IsActive && !AutoReconnect.ExpectGameRestore;
+        return false;
     }
 
     /// <summary>加入/创建失败（error_message）时取消待进入状态，避免后续滞后广播误跳转。</summary>
@@ -192,6 +265,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
 
     private void ClearPendingRoomEntry() {
         _pendingEnterRoomId = null;
+        pendingInvitationInstance = null;
     }
 
     /// <summary>
@@ -236,13 +310,13 @@ public partial class RoomNetworkManager : MonoBehaviour {
     /// 离开/解散房间后重置客户端房间状态与 UI。
     /// </summary>
     public void ApplyLeftRoomState(bool silent = false) {
+        bool leavingRoomPage = UserDataManager.Instance.RoomId != UserDataManager.ROOM_ID_NONE
+            && WindowsManager.Instance.GetCurrentWindow() == "room";
         ClearPendingRoomEntry();
         ClearStaleLobbyState();
-        if (WindowsManager.Instance.GetCurrentWindow() == "room") {
+        if (leavingRoomPage) {
             WindowsManager.Instance.ReturnAfterLeavingRoom();
         }
-        // 不要在这里切 createRoom：房间根还在淡出时会把「退出」画成创建房表单。
-        // 下次主动点顶栏「房间」时，SwitchWindow 会按 RoomId 空自动打开创建房。
         GetRoomList(showTipOnSuccess: false);
         if (!silent) {
             NotificationManager.Instance.ShowTip("leave_room", true, "离开房间成功");
@@ -258,6 +332,8 @@ public partial class RoomNetworkManager : MonoBehaviour {
 
     /// <summary>登出/重登：清掉待进入房间与大厅房间号缓存，不切窗口、不发退房请求。</summary>
     public void ResetForSessionEnd() {
+        minecraftShares.Clear();
+        RefreshMinecraftSharing();
         _leavingRoomId = null;
         ClearPendingRoomEntry();
         ClearStaleLobbyState();
@@ -314,7 +390,10 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 random_seed = randomSeed,
                 duplicate_key = config.DuplicateKey,
                 use_flowers = config.SubRule != "guobiao/lanshi" && config.UseFlowers,
+                no_joker_bonus = config.NoJokerBonus, black_flower_progressive = config.BlackFlowerProgressive,
+                joker_multi_wait = GuobiaoGameState.IsJokerSubRule(config.SubRule) && config.JokerMultiWait,
                 tian_di_ren_he = (config.SubRule == "guobiao/standard" || config.SubRule == GuobiaoGameState.SanmaSubRule || config.SubRule == GuobiaoGameState.BloodBattleSubRule) && config.TianDiRenHe,
+                jinluo_mode = config.JinluoMode, jinluo_weather = config.JinluoWeather,
                 open_cuohe = config.CuoHe,
                 cuohe_type = config.CuoheType,
                 hepai_limit = config.HepaiLimit,
@@ -350,6 +429,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 sub_rule = config.SubRule ?? "qingque/standard",
                 roomname = config.RoomName,
                 gameround = config.GameRound,
+                unlimited_rounds = config.UnlimitedRounds,
                 roundTimerValue = config.RoundTimer,
                 stepTimerValue = config.StepTimer,
                 tips = config.Tips,
@@ -373,6 +453,26 @@ public partial class RoomNetworkManager : MonoBehaviour {
     }
 
     /// <summary>创建指定子规则的香港麻将房间。</summary>
+    public async void Create_Vietnamese_Room(Vietnamese_Create_RoomConfig config) {
+        if (!TryBeginCreateRequest()) return;
+        try {
+            if (!TryResolveRandomSeed(config.RandomSeed, out string seed, out string error)) {
+                CancelPendingRoomEntry(); NotificationManager.Instance.ShowTip("create_room",false,error); return;
+            }
+            var request = new {
+                type="room/create_Vietnamese_room",rule="vietnamese",sub_rule=config.SubRule??VietnameseGameState.Classic160,
+                roomname=config.RoomName,gameround=config.GameRound,password=config.Password,random_seed=seed,
+                roundTimerValue=config.RoundTimer,stepTimerValue=config.StepTimer,tips=config.Tips,
+                count_tips=config.CountTips,pointer_tips=config.PointerTips,tourist_limit=config.TouristLimit,
+                allow_spectator=config.AllowSpectator,event_id=string.IsNullOrEmpty(config.EventId)?null:config.EventId,
+                detailed_config=config.NormalizedConfig(),
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            CancelPendingRoomEntry(); Debug.LogError($"创建越南麻将房间失败: {e.Message}");
+        }
+    }
+
     public async void Create_HongKong_Room(HongKong_Create_RoomConfig config) {
         if (!TryBeginCreateRequest()) return;
         try {
@@ -390,6 +490,26 @@ public partial class RoomNetworkManager : MonoBehaviour {
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
             CancelPendingRoomEntry(); Debug.LogError($"创建香港麻将房间失败: {e.Message}");
+        }
+    }
+
+    public async void Create_Filipino_Room(Filipino_Create_RoomConfig config) {
+        if (!TryBeginCreateRequest()) return;
+        try {
+            if (!TryResolveRandomSeed(config.RandomSeed, out string seed, out string error)) {
+                CancelPendingRoomEntry(); NotificationManager.Instance.ShowTip("create_room",false,error); return;
+            }
+            var request = new {
+                type="room/create_Filipino_room",rule="filipino",sub_rule=config.SubRule??FilipinoGameState.Classic16,
+                roomname=config.RoomName,gameround=config.GameRound,password=config.Password,random_seed=seed,
+                roundTimerValue=config.RoundTimer,stepTimerValue=config.StepTimer,tips=config.Tips,
+                count_tips=config.CountTips,pointer_tips=config.PointerTips,tourist_limit=config.TouristLimit,
+                allow_spectator=config.AllowSpectator,event_id=string.IsNullOrEmpty(config.EventId)?null:config.EventId,
+                detailed_config=config.NormalizedConfig(),
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            CancelPendingRoomEntry(); Debug.LogError($"创建菲律宾麻将房间失败: {e.Message}");
         }
     }
 
@@ -432,7 +552,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
     }
 
     /// <summary>Create a Zhongyong family room using the shared no-flower room DTO.</summary>
-    public async void Create_Jiandan_Room(Jiandan_Create_RoomConfig config) {
+    public async void Create_Zhongyong_Room(Zhongyong_Create_RoomConfig config) {
         if (!TryBeginCreateRequest()) return;
         try {
             if (!TryResolveRandomSeed(config.RandomSeed, out string randomSeed, out string seedError)) {
@@ -470,7 +590,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
     }
 
     /// <summary>创建不写统计、不存牌谱的虹雀 v1.6 原型房间。</summary>
-    public async void Create_Hongque_Room(Jiandan_Create_RoomConfig config) {
+    public async void Create_Hongque_Room(Zhongyong_Create_RoomConfig config) {
         if (!TryBeginCreateRequest()) return;
         try {
             if (!TryResolveRandomSeed(config.RandomSeed, out string randomSeed, out string seedError)) {
@@ -481,7 +601,10 @@ public partial class RoomNetworkManager : MonoBehaviour {
             var request = new CreateGBRoomRequest {
                 type = "room/create_Hongque_room",
                 rule = "hongque",
-                sub_rule = "hongque/v1.6",
+                sub_rule = config.SubRule,
+                hongque_colourless = (config as HongqueWRoomConfig)?.Colourless ?? true,
+                hongque_min_fan = (config as HongqueWRoomConfig)?.MinimumFan ?? 0,
+                hongque_min_points = (config as HongqueWRoomConfig)?.MinimumPoints ?? 0,
                 roomname = config.RoomName,
                 gameround = config.GameRound,
                 roundTimerValue = config.RoundTimer,
@@ -494,8 +617,8 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 open_cuohe = false,
                 hepai_limit = 0,
                 tourist_limit = config.TouristLimit,
-                allow_spectator = false,
-                tactical_call = false,
+                allow_spectator = config.AllowSpectator,
+                tactical_call = true,
                 hepai_way = string.IsNullOrEmpty(config.HepaiWay) ? "multi_ron" : config.HepaiWay,
                 event_id = string.IsNullOrEmpty(config.EventId) ? null : config.EventId,
             };
@@ -582,7 +705,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
         }
     }
 
-    public async void Create_Shanghai_Room(Qingque_Create_RoomConfig config, bool oneFanMinimum = false) {
+    public async void Create_Shanghai_Room(Qingque_Create_RoomConfig config, bool oneFanMinimum = false, bool qing3Hun2Peng2 = false, bool enableTianQiao = false, bool selfDrawExtraBase = false, bool forbidLajiheDadiao = false) {
         if (!TryBeginCreateRequest()) return;
         try {
             if (!TryResolveRandomSeed(config.RandomSeed, out string randomSeed, out string seedError)) {
@@ -591,7 +714,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 return;
             }
 
-            var request = new CreateGBRoomRequest {
+            var request = new CreateShanghaiRoomRequest {
                 type = "room/create_Shanghai_room",
                 rule = config.Rule,
                 sub_rule = config.SubRule ?? "shanghai/qiaoma",
@@ -606,6 +729,13 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 random_seed = randomSeed,
                 open_cuohe = false,
                 hepai_limit = (config.SubRule ?? "shanghai/qiaoma") == "shanghai/qiaoma" && oneFanMinimum ? 1 : 0,
+                detailed_config = (config.SubRule ?? "shanghai/qiaoma") == "shanghai/qiaoma"
+                    ? new Dictionary<string, object> {
+                        { ShanghaiHandCalculator.Qing3Hun2Peng2Key, qing3Hun2Peng2 },
+                        { ShanghaiHandCalculator.EnableTianQiaoKey, enableTianQiao },
+                        { ShanghaiHandCalculator.ForbidLajiheDadiaoKey, oneFanMinimum && forbidLajiheDadiao },
+                    } : config.SubRule == LajiheHandCalculator.SubRule
+                        ? new Dictionary<string, object> { { LajiheHandCalculator.SelfDrawExtraBaseKey, selfDrawExtraBase } } : null,
                 tourist_limit = config.TouristLimit,
                 allow_spectator = config.AllowSpectator,
                 event_id = string.IsNullOrEmpty(config.EventId) ? null : config.EventId
@@ -667,10 +797,18 @@ public partial class RoomNetworkManager : MonoBehaviour {
             }
 
             var request = new CreateSichuanRoomRequest {
+                real_time = SichuanLobby.IsDuplicate(config.SubRule) ? config.RealTime : (bool?)null,
+                hide_moqie = config.SubRule == SichuanLobby.DoublesDuplicateSubRule ? config.HideMoqie : (bool?)null,
+                tactical_grace_seconds = SichuanLobby.IsDuplicate(config.SubRule) ? config.TacticalGraceSeconds : (int?)null,
+                wall_source = config.WallSource,
+                reuse_training_room = config.ReuseTrainingRoom,
                 type = "room/create_Sichuan_room",
                 rule = config.Rule,
                 claim_protection = config.ClaimProtection,
                 sub_rule = config.SubRule ?? "sichuan/standard",
+                duplicate_key = string.IsNullOrEmpty(config.DuplicateKey) ? null : config.DuplicateKey,
+                duplicate_round_count = config.DuplicateRoundCount > 0 ? config.DuplicateRoundCount : (int?)null,
+                duplicate_sync_mode = config.DuplicateSyncMode,
                 roomname = config.RoomName,
                 gameround = config.GameRound,
                 roundTimerValue = config.RoundTimer,
@@ -678,6 +816,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 tips = config.Tips,
                 count_tips = config.CountTips,
                 pointer_tips = config.PointerTips,
+                show_moqie_hint = config.ShowMoqieHint,
                 password = config.Password,
                 random_seed = randomSeed,
                 tourist_limit = config.TouristLimit,
@@ -712,6 +851,9 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 rule = config.Rule,
                 claim_protection = config.ClaimProtection,
                 sub_rule = config.SubRule ?? "changsha/classic_double_bird",
+                exchange_selection_seconds = config.ExchangeSelectionSeconds,
+                first_exchange_wait_seconds = config.FirstExchangeWaitSeconds,
+                exchange_round_count = config.SubRule == ChangshaGameState.ExchangeSixSubRule ? config.ExchangeRoundCount : null,
                 roomname = config.RoomName,
                 gameround = config.GameRound,
                 roundTimerValue = config.RoundTimer,
@@ -773,6 +915,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 tips = config.Tips,
                 count_tips = config.CountTips,
                 pointer_tips = config.PointerTips,
+                dora_tips = config.DoraTips,
                 password = config.Password,
                 random_seed = randomSeed,
                 open_cuohe = config.CuoHe,
@@ -805,6 +948,7 @@ public partial class RoomNetworkManager : MonoBehaviour {
                 type = "room/get_room_list",
                 show_tip = showTipOnSuccess
             };
+            EventNetworkManager.Instance?.TrackRoomListRequest(null);
             Debug.Log($"发送获取房间列表消息{request.type}");
             await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
         } catch (Exception e) {
@@ -824,7 +968,6 @@ public partial class RoomNetworkManager : MonoBehaviour {
         } catch (Exception e) {
             ClearPendingRoomEntry();
             Debug.LogError($"发送房间同步请求失败: {e.Message}");
-            AutoReconnect.OnRoomSyncDone();
         }
     }
 
@@ -860,10 +1003,8 @@ public partial class RoomNetworkManager : MonoBehaviour {
     public async void LeaveRoom(string roomId) {
         _leavingRoomId = roomId;
         ClearPendingRoomEntry();
-        // 先清本地房间 ID，避免离开完成前的滞后 refresh 或误点加入把用户带回房间页
-        if (!string.IsNullOrEmpty(roomId) && roomId != UserDataManager.ROOM_ID_NONE) {
-            UserDataManager.Instance.SetRoomId("");
-        }
+        // 服务端可能拒绝退出（例如双打对局锁定阵容）。收到成功回执后再清成员身份。
+        // 此前 RoomId 仍阻止重复加入；成功后滞后广播由当前房间/待进入检查过滤。
         var request = new LeaveRoomRequest {
             type = "room/leave_room",
             room_id = roomId
@@ -874,24 +1015,35 @@ public partial class RoomNetworkManager : MonoBehaviour {
     /// <summary>
     /// 开始游戏
     /// </summary>
-    public async void StartGame(string roomId) {
-        var request = new StartGameRequest {
-            type = "room/start_game",
-            room_id = roomId
-        };
-        await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+    public async void StartGame(string roomId, int? rosterRevision = null) {
+        try {
+            var request = new StartGameRequest {
+                type = "room/start_game",
+                roster_revision = rosterRevision,
+                room_id = roomId
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"发送开始游戏请求失败: {e.Message}");
+            NotificationManager.Instance?.ShowTip("start_game", false, "开始游戏请求失败，请检查连接后重试");
+        }
     }
 
     /// <summary>
     /// 添加机器人到房间
     /// </summary>
     public async void AddBotToRoom(string roomId, int? seatIndex = null) {
-        var request = new AddBotToRoomRequest {
-            type = "room/add_bot",
-            room_id = roomId,
-            seat_index = seatIndex
-        };
-        await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        try {
+            var request = new AddBotToRoomRequest {
+                type = "room/add_bot",
+                room_id = roomId,
+                seat_index = seatIndex
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"添加机器人请求失败: {e.Message}");
+            NotificationManager.Instance?.ShowTip("add_bot", false, "添加机器人失败，请检查连接后重试");
+        }
     }
 
     public async void SetClaimProtection(string roomId, bool enabled) {
@@ -917,33 +1069,44 @@ public partial class RoomNetworkManager : MonoBehaviour {
     /// 添加牌效机器人到房间
     /// </summary>
     public async void AddSmartBotToRoom(string roomId, int? seatIndex = null) {
-        var request = new AddBotToRoomRequest {
-            type = "room/add_smart_bot",
-            room_id = roomId,
-            seat_index = seatIndex
-        };
-        await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        try {
+            var request = new AddBotToRoomRequest {
+                type = "room/add_smart_bot",
+                room_id = roomId,
+                seat_index = seatIndex
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"添加牌效机器人请求失败: {e.Message}");
+            NotificationManager.Instance?.ShowTip("add_smart_bot", false, "添加机器人失败，请检查连接后重试");
+        }
     }
 
     /// <summary>
     /// 添加高性能罗伯特（user_id=3）到国标标准、国标血战到底或虹雀房间
     /// </summary>
     public async void AddGuobiaoHeuristicBotToRoom(string roomId, int? seatIndex = null) {
-        var request = new AddBotToRoomRequest {
-            type = "room/add_guobiao_heuristic_bot",
-            room_id = roomId,
-            seat_index = seatIndex
-        };
-        await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        try {
+            var request = new AddBotToRoomRequest {
+                type = "room/add_guobiao_heuristic_bot",
+                room_id = roomId,
+                seat_index = seatIndex
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"添加高性能机器人请求失败: {e.Message}");
+            NotificationManager.Instance?.ShowTip("add_guobiao_heuristic_bot", false, "添加机器人失败，请检查连接后重试");
+        }
     }
 
     /// <summary>
     /// 设置准备状态（非房主玩家可用）
     /// </summary>
-    public async void SetReady(string roomId, bool ready) {
+    public async void SetReady(string roomId, bool ready, int? rosterRevision = null) {
         try {
             var request = new SetReadyRequest {
                 type = "room/set_ready",
+                roster_revision = rosterRevision,
                 room_id = roomId,
                 ready = ready
             };
@@ -970,6 +1133,54 @@ public partial class RoomNetworkManager : MonoBehaviour {
         } catch (Exception e) {
             Debug.LogError($"发送移除玩家请求失败: {e.Message}");
             NotificationManager.Instance.ShowTip("kick_player", false, "移除玩家失败");
+        }
+    }
+
+    public async void SetCaptainRole(string roomId, int revision, int seatIndex, int roleId) {
+        try {
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(new {
+                type = "room/set_team", room_id = roomId, roster_revision = revision,
+                seat_index = seatIndex, role_id = roleId,
+            }));
+        } catch (Exception e) {
+            NotificationManager.Instance.ShowTip("team", false, "身份选择失败：" + e.Message);
+        }
+    }
+
+    public async void SetTeam(string roomId, int revision, int seatIndex, int teamId) {
+        try {
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(new {
+                type = "room/set_team", room_id = roomId, roster_revision = revision,
+                seat_index = seatIndex, team_id = teamId,
+            }));
+        } catch (Exception e) {
+            NotificationManager.Instance.ShowTip("team", false, "分队请求失败：" + e.Message);
+        }
+    }
+
+    public async void MoveDuplicateSeat(string roomId, int revision, int seatIndex, int targetSeat) {
+        try {
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(new {
+                type = "room/move_duplicate_seat", room_id = roomId, roster_revision = revision,
+                seat_index = seatIndex, target_seat = targetSeat,
+            }));
+        } catch (Exception e) {
+            NotificationManager.Instance.ShowTip("seat", false, "调整座位失败：" + e.Message);
+        }
+    }
+
+    public async void DuplicateLobbyAction(string roomId, int revision, string action,
+        int? seatIndex = null, int? sourceSeat = null, int? userId = null, int? botKind = null) {
+        try {
+            var request = new {
+                type = "room/duplicate_lobby_action", room_id = roomId, roster_revision = revision,
+                action, seat_index = seatIndex, source_seat = sourceSeat,
+                user_id = userId ?? UserDataManager.Instance.UserId, bot_kind = botKind
+            };
+            await GetWebSocket().SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"复式大厅操作失败: {e.Message}");
+            NotificationManager.Instance?.ShowTip("duplicate_lobby_action", false, "操作失败，请检查连接后重试");
         }
     }
 

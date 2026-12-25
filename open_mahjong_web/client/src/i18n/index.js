@@ -1,34 +1,37 @@
 import { computed, ref, watch } from 'vue'
-import { messages, textPatterns } from './messages'
-import { SUPPORTED_LOCALES, normalizeLocale, requestedGameLocale } from './locale-utils.js'
-import { mcrPageForPath } from '../seo/mcr-pages.js'
+import { messages, textPatterns } from './messages.js'
+import { formatLocaleQuantity } from './extended-locales.js'
+import { SUPPORTED_LOCALES, detectBrowserLocale, normalizeLocale, requestedGameLocale } from './locale-utils.js'
+import { staticPageForPath } from '../seo/pages.js'
 
 export { SUPPORTED_LOCALES }
 export const LOCALE_STORAGE_KEY = 'salasasa.language'
 
-function detectLocale() {
-  const requested = requestedGameLocale(window.location.pathname, window.location.search)
-  if (requested) return requested
+let hasTemporaryLocaleOverride = false
+
+function readSavedOrBrowserLocale() {
   try {
     const saved = normalizeLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY))
     if (saved) return saved
   } catch {
     // Storage may be unavailable in privacy modes.
   }
-  const candidates = typeof navigator === 'undefined'
-    ? []
-    : [...(navigator.languages || []), navigator.language]
-  for (const candidate of candidates) {
-    const locale = normalizeLocale(candidate)
-    if (locale) return locale
+  return detectBrowserLocale()
+}
+
+function detectLocale() {
+  const requested = requestedGameLocale(window.location.pathname, window.location.search)
+  if (requested) {
+    hasTemporaryLocaleOverride = true
+    return requested
   }
-  return 'zh-CN'
+  return readSavedOrBrowserLocale()
 }
 
 export const locale = ref(typeof window === 'undefined' ? 'zh-CN' : detectLocale())
 
 function syncDocumentLanguage() {
-  document.documentElement.lang = mcrPageForPath(window.location.pathname)?.locale || locale.value
+  document.documentElement.lang = staticPageForPath(window.location.pathname)?.locale || locale.value
 }
 
 const ROUND_WINDS = ['东', '南', '西', '北']
@@ -40,15 +43,17 @@ export function roundLabelKey(roundCounter, format = 'wind-seat', targetLocale =
   const index = Math.max(0, Math.trunc(number) - 1)
   const prevailingWind = ROUND_WINDS[Math.floor(index / 4) % 4]
   const handIndex = index % 4
-  return targetLocale === 'en' || targetLocale === 'fr' || format === 'round-number'
+  return ['en', 'fr', 'de', 'ru', 'es'].includes(targetLocale) || format === 'round-number'
     ? `${prevailingWind}${ROUND_NUMBERS[handIndex]}局`
     : `${prevailingWind}风${ROUND_WINDS[handIndex]}`
 }
 
-export function setLocale(value) {
+export function setLocale(value, { persist = true } = {}) {
   const next = normalizeLocale(value) || 'zh-CN'
+  hasTemporaryLocaleOverride = !persist
   locale.value = next
   if (typeof document !== 'undefined') syncDocumentLanguage()
+  if (!persist) return
   try {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
   } catch {
@@ -56,9 +61,23 @@ export function setLocale(value) {
   }
 }
 
+export function restorePersistentLocale() {
+  if (!hasTemporaryLocaleOverride || typeof window === 'undefined') return
+  hasTemporaryLocaleOverride = false
+  locale.value = readSavedOrBrowserLocale()
+  if (typeof document !== 'undefined') syncDocumentLanguage()
+}
+
 export function tr(source, params = {}, targetLocale = locale.value) {
   if (source == null) return ''
   const raw = String(source)
+  if (['fr', 'de', 'ru', 'es'].includes(targetLocale)) {
+    const quantity = raw.match(/^\{(\w+)\}\s*(分钟|本场|人|名|场|局|副|番|翻|符|点|分|张|枚|件|秒|级|段|页|条|底|台|倍|巡|圈|组|种|项|次)$/)
+    if (quantity && Object.prototype.hasOwnProperty.call(params, quantity[1])) {
+      const formatted = formatLocaleQuantity(params[quantity[1]], quantity[2], targetLocale)
+      if (formatted != null) return formatted
+    }
+  }
   let translated = messages[targetLocale]?.[raw] ?? messages[targetLocale]?.[raw.replace(/\s+/g, ' ').trim()] ?? raw
   if (translated === raw && targetLocale !== 'zh-CN') {
     for (const pattern of textPatterns[targetLocale] || []) {

@@ -168,12 +168,20 @@ public partial class GameCanvas {
 
     public bool IsMainHandSortedByTileId() {
         List<TileCard> main = GetMainHandCardsOrdered();
+        var comparer = TileIdOrder.HandComparer(main.ConvertAll(card => card.tileId));
         for (int i = 1; i < main.Count; i++) {
-            if (TileIdOrder.Compare(main[i - 1].tileId, main[i].tileId) > 0) {
+            if (comparer.Compare(main[i - 1].tileId, main[i].tileId) > 0) {
                 return false;
             }
         }
         return true;
+    }
+
+    /// <summary>翻癞子后经手牌队列重新排序；保留独立摸牌张，并尊重手动理牌设置。</summary>
+    public void RefreshRuleHandOrder() {
+        if (!isActiveAndEnabled || handCardsContainer == null || handCardsContainer.childCount == 0) return;
+        if (!IsHandRecordPlayback() && AutoAction.Instance?.IsAutoArrangeHandCards != true) return;
+        ChangeHandCards("SortMainHandCards", 0, null, null);
     }
 
     /// <summary>
@@ -198,7 +206,7 @@ public partial class GameCanvas {
     }
 
     private void CancelCompetingHandReflowAnimations(string reason) {
-        StopFreeDrawAnimation(finish: false);
+        StopDrawReflowAnimation(finish: false);
         // 打断队列内重排等正在写位置的 AnimateCardsToPositions，避免与出牌收拢并行撕牌
         _handLayoutAnimEpoch++;
         _handReflowAnimDepth = 0;
@@ -230,7 +238,7 @@ public partial class GameCanvas {
 
     private System.Collections.IEnumerator SortMainHandByTileIdCoroutine() {
         List<TileCard> main = GetMainHandCardsOrdered();
-        main.Sort((a, b) => TileIdOrder.Compare(a.tileId, b.tileId));
+        TileIdOrder.SortHand(main, card => card.tileId);
         TileCard draw = GetPinnedDrawTile();
         Dictionary<RectTransform, Vector2> targetPositions = BuildHandLayoutPositions(main, draw, null);
 
@@ -251,6 +259,7 @@ public partial class GameCanvas {
             draw.transform.SetSiblingIndex(main.Count);
         }
 
+        PublishWashizuHandOrder();
         if (needsAnimation) {
             List<RectTransform> cards = new List<RectTransform>(targetPositions.Keys);
             List<Vector2> targets = new List<Vector2>();
@@ -296,7 +305,7 @@ public partial class GameCanvas {
         }
         // 虹雀由权威 discard 事件一次性完成“移除出牌张 + 收拢手牌”。提前预演会让
         // 手牌在服务端事件到达前缺一张。
-        if (HongqueTileVisual.IsHongqueId(discardCard.tileId)) {
+        if (!DuocaiTileVisual.IsCurrent(discardCard.tileId) && HongqueTileVisual.IsHongqueId(discardCard.tileId)) {
             return;
         }
         CancelCompetingHandReflowAnimations("出牌收拢");
@@ -332,7 +341,7 @@ public partial class GameCanvas {
                 }
                 bool autoArrange = AutoAction.Instance.IsAutoArrangeHandCards;
                 if (autoArrange) {
-                    main.Sort((a, b) => TileIdOrder.Compare(a.tileId, b.tileId));
+                    TileIdOrder.SortHand(main, card => card.tileId);
                 } else {
                     main.Sort((a, b) => a.handSortIndex.CompareTo(b.handSortIndex));
                 }

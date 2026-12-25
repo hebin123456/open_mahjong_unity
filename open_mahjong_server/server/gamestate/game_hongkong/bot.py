@@ -6,50 +6,13 @@ action comes from the same authoritative window used by human clients.
 
 import asyncio
 from collections import Counter
-from functools import lru_cache
 
 from .action_check import required_claim_tiles, forbidden_after_claim
-from ...game_calculation.compact_counter import pack_counter
+from ..public.ai.auto_cut_policy import is_auto_cut_bot, choose_auto_cut_action
+from ..public.ai.structural_shanten import distance
 from ...game_calculation.hongkong.models import NUMBERS
 from ...game_calculation.hongkong.solver import parse_meld, structural_waits
 from ..public.ai.pacing import paced_bot, wait_before_bot_submit
-
-
-@lru_cache(maxsize=65536)
-def _partials(key):
-    if not key:
-        return ((0,0,0),)
-    # Sorted tile/count bytes keep the same 65,536 states without retaining
-    # a separate tuple object for every tile in every cached sub-hand.
-    counts = dict(zip(key[::2], key[1::2]))
-    tile,count = key[:2]
-    def rest(used):
-        next_counts = dict(counts)
-        for t in used:
-            next_counts[t] -= 1
-        # Subtraction preserves the canonical order inherited from key.
-        return bytes(value for t,c in next_counts.items() if c for value in (t,c))
-    result = set(_partials(rest((tile,))))
-    if count>=3:
-        result.update((m+1,t,p) for m,t,p in _partials(rest((tile,)*3)))
-    if tile in NUMBERS and tile%10<=7 and counts.get(tile+1) and counts.get(tile+2):
-        result.update((m+1,t,p) for m,t,p in _partials(rest((tile,tile+1,tile+2))))
-    if count>=2:
-        for m,t,p in _partials(rest((tile,tile))):
-            result.add((m,t+1,p))
-            if not p:
-                result.add((m,t,1))
-    if tile in NUMBERS:
-        for step in (1,2):
-            if tile%10+step<=9 and counts.get(tile+step):
-                result.update((m,t+1,p) for m,t,p in _partials(rest((tile,tile+step))))
-    return tuple(sorted(a for a in result if not any(a!=b and all(x<=y for x,y in zip(a,b)) for b in result)))
-
-
-def distance(hand,meld_count,total_melds):
-    needed = total_melds-meld_count
-    return min(2*needed-2*m-min(t,max(0,needed-m))-p
-               for m,t,p in _partials(pack_counter(Counter(hand))))
 
 
 def pick_cut(state,index,*,hand=None,meld_count=None,forbidden=None):
@@ -80,6 +43,8 @@ def pick_cut(state,index,*,hand=None,meld_count=None,forbidden=None):
 
 def choose_action(state,index,actions):
     p = state.player_list[index]
+    if is_auto_cut_bot(p):
+        return choose_auto_cut_action(p, actions, state.legal_discard_tiles(index) if "cut" in actions else None)
     for action in ("hu_self","hu","buhua","ding_initial","ready"):
         if action in actions:
             return dict(action_type=action)
@@ -97,6 +62,10 @@ def choose_action(state,index,actions):
     if candidates:
         tile = state.live_pending_window["tile"]
         before = distance(p.hand_tiles,len(p.combination_tiles),state.rules.structure.meld_count)
+        min_fan = int(getattr(state.rules, "min_fan", 0) or 0)
+        seat_wind = 41 + ((index - int(getattr(state, "dealer_index", 0) or 0)) % 4)
+        round_wind = 41 + (int(getattr(state, "round_wind", 0) or 0) % 4)
+        yakuhai = {45, 46, 47, seat_wind, round_wind}
         for action in candidates:
             if state.rules.is_old and action.startswith("chi"):
                 continue  # Preserve concealed-hand scoring in the no-flower default.
@@ -108,7 +77,19 @@ def choose_action(state,index,actions):
             cut = pick_cut(state,index,hand=remaining,meld_count=len(p.combination_tiles)+1,forbidden=forbidden_after_claim(action,tile))
             remaining.remove(cut)
             after = distance(remaining,len(p.combination_tiles)+1,state.rules.structure.meld_count)
-            if after<before:
+            if after < before:
+                if min_fan >= 3:
+                    # 3番起和以上时，门清开副露需具备役牌/混清一色/碰碰和方向，避免副露成鸡胡锁死
+                    next_melds = list(p.combination_tiles) + [f"{'k' if action == 'peng' else 's'}{tile}"]
+                    all_tiles = remaining + [t for c in next_melds for t in parse_meld(c).tiles]
+                    suits = {t // 10 for t in all_tiles if t in NUMBERS}
+                    has_yakuhai = any(c[0] in ("k", "K", "g", "G") and int(c[1:]) in yakuhai for c in next_melds)
+                    all_pungs = all(c[0] in ("k", "K", "g", "G") for c in next_melds)
+                    counts = Counter(remaining)
+                    pung_path = all_pungs and (len(next_melds) + sum(1 for v in counts.values() if v >= 2) >= state.rules.structure.meld_count)
+                    flush_path = len(suits) <= 1 or sum(1 for t in remaining if t in NUMBERS and t // 10 != max(suits, key=lambda s: sum(1 for x in all_tiles if x in NUMBERS and x // 10 == s))) <= 2
+                    if not (has_yakuhai or pung_path or flush_path or len(getattr(p, "huapai_list", ())) >= min_fan):
+                        continue
                 return dict(action_type=action)
     return dict(action_type="pass")
 

@@ -1,4 +1,6 @@
 """Async clock/queue adapter; domain mutation stays in HandFlow."""
+from ..public.action_window import collect_delivery_clock_responses
+from ..public.settlement_sync import send_game_packet
 
 import asyncio
 import math
@@ -65,7 +67,7 @@ class Runtime:
 
     async def _send_timed_payload(self, index, payload, websocket):
         self._refresh_clock_payload(index, payload)
-        await websocket.send_json(payload)
+        await send_game_packet(self, websocket, payload)
         self.websocket_sent_payloads.append(payload)
         if payload.get("ask_hand_action_info") or payload.get("ask_other_action_info"):
             self._start_action_clock(index, payload)
@@ -73,6 +75,8 @@ class Runtime:
     async def _deliver_claim_payload(self, index, payload):
         # Hook the existing FIFO delivery at the primary player's send, before
         # slower spectator forwarding; another viewer cannot restart this clock.
+        from ..public.settlement_sync import remember_result
+        remember_result(self, payload, index)
         player = self.player_list[index]
         connection = (getattr(self.game_server, "user_id_to_connection", {}) or {}).get(player.user_id)
         if connection is not None and getattr(connection, "websocket", None) is not None:
@@ -85,6 +89,8 @@ class Runtime:
             prepare_payload=lambda packet: self._refresh_clock_payload(index, packet))
 
     async def send_payload_to_player(self, index, payload, *, record_fallback=True):
+        from ..public.settlement_sync import remember_result
+        remember_result(self, payload, index)
         if index not in range(4):
             raise ValueError("非法座位")
         payload.setdefault("player_index", index)
@@ -173,23 +179,8 @@ class Runtime:
         self._action_deadlines = deadlines
         self.schedule_bot_actions()
         while self.waiting_players_list:
-            for index in list(self.waiting_players_list):
-                if not self.action_queues[index].empty():
-                    responses[index] = self.action_queues[index].get_nowait()
-                    self.waiting_players_list.remove(index)
-                    self.action_dict[index] = []
-                    self.action_events[index].clear()
-                    if not ready and not self._tactical_recheck_active:
-                        clock = self._action_clocks[index]
-                        received = clock.received_at if clock.received_at is not None else self._timing_now()
-                        self.player_list[index].remaining_time = clock.remaining_bank(received)
-                elif self._timing_now() >= deadlines[index]:
-                    response = self._build_timeout_action(index)
-                    if response is None:
-                        raise RuntimeError("等待中的杭州行动窗口没有合法超时动作")
-                    responses[index] = response
-                else:
-                    self.action_events[index].clear()
+            collect_delivery_clock_responses(self, responses, deadlines, ready=ready,
+                                             timeout_error="等待中的杭州行动窗口没有合法超时动作")
             initial = self.choose_tactical_submission(responses)
             if initial is not None:
                 self._tactical_initial_submission = initial
@@ -207,7 +198,7 @@ class Runtime:
         return responses
 
     async def run_game_loop(self):
-        self._async_hints_enabled = True
+        self._client_context_enabled = True
         try:
             self.start_game_recording()
             while True:
@@ -237,17 +228,19 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def flush_outbound_payloads(self):
-        if self._async_hints_enabled:
-            from .hints import prepare
-            await prepare(self, payloads=self.outbound_payloads[self.outbound_send_cursor:])
+        if self._client_context_enabled:
+            from .client_context import attach_contexts
+            await attach_contexts(self, payloads=self.outbound_payloads[self.outbound_send_cursor:])
         await super().flush_outbound_payloads()
 
-    async def prepare_private_hints(self, index):
-        if self._async_hints_enabled:
-            from .hints import prepare
-            await prepare(self, indices=(index,))
+    async def prepare_client_context(self, index):
+        if self._client_context_enabled:
+            from .client_context import attach_contexts
+            await attach_contexts(self, indices=(index,))
 
     async def run_round_ready_phase(self, timeout=None):
+        from ..public.settlement_sync import begin_ready, ready_remaining
+        begin_ready(self, timeout)
         self.machine.transition(P.READY)
         self._action_clocks, self._action_deadlines = {}, {}
         self.live_pending_window = None
@@ -258,7 +251,7 @@ class Runtime:
         self.emit_ready_status_payloads()
         await self.flush_outbound_payloads()
         if pending:
-            await self.wait_action(timeout)
+            await self.wait_action(timeout=ready_remaining(self))
         self.action_dict = empty_actions()
         self.emit_ready_status_payloads()
         await self.flush_outbound_payloads()

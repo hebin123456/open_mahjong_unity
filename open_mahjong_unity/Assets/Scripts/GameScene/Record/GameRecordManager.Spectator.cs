@@ -21,14 +21,28 @@ public partial class GameRecordManager {
     /// static：冷启动时 GamePanel 被关掉，GameRecordManager.Awake 可能尚未执行，Instance 为空时仍需能登记会话。
     /// </summary>
     private static string _delayedSpectatorGamestateId = "";
+    private static double _delayedSpectatorPreparedAt = 0;
+    private const double PendingDelayedSpectatorTimeoutSeconds = 12.0;
+    public static int DelayedSpectatorSessionVersion { get; private set; }
 
     /// <summary>已请求加入延时观战但尚未收到 record_init（或尚未进入 IsSpectating）。</summary>
-    public bool HasPendingDelayedSpectatorSession =>
-        !string.IsNullOrEmpty(_delayedSpectatorGamestateId) && !IsSpectating;
+    public bool HasPendingDelayedSpectatorSession => HasPendingDelayedSpectatorSessionStatic;
 
-    /// <summary>供 Instance 尚未就绪时判断是否有待加入的延时观战。</summary>
-    public static bool HasPendingDelayedSpectatorSessionStatic =>
-        !string.IsNullOrEmpty(_delayedSpectatorGamestateId);
+    /// <summary>供 Instance 尚未就绪时判断是否有待加入的延时观战（超时自动失效，防止网络异常永久锁死）。</summary>
+    public static bool HasPendingDelayedSpectatorSessionStatic {
+        get {
+            if (string.IsNullOrEmpty(_delayedSpectatorGamestateId)) return false;
+            if (Instance != null && Instance.IsSpectating) return false;
+            if (_delayedSpectatorPreparedAt > 0
+                && Time.realtimeSinceStartupAsDouble - _delayedSpectatorPreparedAt > PendingDelayedSpectatorTimeoutSeconds) {
+                _delayedSpectatorGamestateId = "";
+                _delayedSpectatorPreparedAt = 0;
+                DelayedSpectatorSessionVersion++;
+                return false;
+            }
+            return true;
+        }
+    }
 
     private Coroutine autoPlayCoroutine;
     private float autoPlaySpeed = 1.0f;
@@ -39,7 +53,6 @@ public partial class GameRecordManager {
     private int _lastReachedLastActionTipNode = -1;
 
     [Header("观战模式面板（仅观战时显示）")]
-    [SerializeField] private GameObject spectatorModePanel;
     [SerializeField] private TMP_Text spectatorModeText;
     [SerializeField] private Button spectatorBackLiveButton;
     [SerializeField] private Button spectatorExitButton;
@@ -50,10 +63,21 @@ public partial class GameRecordManager {
     public static void PrepareDelayedSpectatorSession(string gamestateId) {
         if (string.IsNullOrEmpty(gamestateId)) return;
         _delayedSpectatorGamestateId = gamestateId;
+        _delayedSpectatorPreparedAt = Time.realtimeSinceStartupAsDouble;
+        DelayedSpectatorSessionVersion++;
     }
 
     public static void ClearDelayedSpectatorSession() {
+        NetworkManager.Instance?.ClearMatchSpectatorSession();
         _delayedSpectatorGamestateId = "";
+        _delayedSpectatorPreparedAt = 0;
+        DelayedSpectatorSessionVersion++;
+    }
+
+    /// <summary>仅当当前待加入目标与给定 gamestateId 一致（或未指定）时清理，避免旧请求的延迟失败回包误清新请求。</summary>
+    public static void ClearDelayedSpectatorSessionIfMatching(string gamestateId) {
+        if (!string.IsNullOrEmpty(gamestateId) && _delayedSpectatorGamestateId != gamestateId) return;
+        ClearDelayedSpectatorSession();
     }
 
     /// <summary>延时观战推送是否属于当前会话（message_info.title = gamestate_id）。</summary>
@@ -66,15 +90,16 @@ public partial class GameRecordManager {
     /// 客户端已放弃延时观战但服务端可能仍保留观战连接时，主动请求移除。
     /// </summary>
     public static void AbandonDelayedSpectatorSessionOnServer() {
+        NetworkManager.Instance?.LeaveMatchSpectator();
         if (string.IsNullOrEmpty(_delayedSpectatorGamestateId)) return;
         string gamestateId = _delayedSpectatorGamestateId;
-        _delayedSpectatorGamestateId = "";
+        ClearDelayedSpectatorSession();
         _ = GameStateNetworkManager.Instance.RemoveSpectator(gamestateId);
     }
 
     /// <summary>
     /// 开始延时观战：解析初始牌谱、剔除 ask 节点、快进到最新状态、启动自动播放。
-    /// 已在延时观战中时（如对局结束推送完整牌谱）仅刷新牌谱，不重复做进入守卫。
+    /// 直播定位到播放时钟，保留已发布的后续动作作为缓冲。
     /// </summary>
     public void StartSpectating(string recordJson) {
         if (!IsSpectating && LobbyStateGuard.BlockIfInMatchQueueForSpectator()) return;
@@ -87,8 +112,12 @@ public partial class GameRecordManager {
         ResetReachedLastActionTipGate();
         ClearSpectatorActionButtons();
 
-        PlayerRecordInfo[] playersInfo = ExtractPlayersSettings(recordJson);
-        LoadRecord(recordJson, playersInfo);
+        var root = JObject.Parse(recordJson);
+        var clock = root["released_at_ms"] == null ? null : new SpectatorTimeline(root, SpectatorNowMs);
+        var decoded = new GameRecord();
+        ReplayFrameLoader.Finish(GameRecordJsonDecoder.DecodeRounds(root, decoded));
+        ReplayFrameLoader.Finish(LoadRecordAt(decoded, ExtractPlayerArray(root), null, 1, -1, null));
+        timeline = clock;
 
         // 服务端 ask_hand/ask_other 不入牌谱，仅回放已发生的操作。
         RemoveAskTicksFromAllRounds();
@@ -117,6 +146,8 @@ public partial class GameRecordManager {
     /// 会话结束时只清理本地观战状态，不再通过即将被替换的 WebSocket 发送退出请求。
     /// </summary>
     public void ResetForSessionEnd() {
+        ClearMatchRecord();
+        ReleaseRecordMemory();
         IsSpectating = false;
         IsLiveSpectatorMode = true;
         CurrentMode = RecordManagerMode.Record;
@@ -135,6 +166,8 @@ public partial class GameRecordManager {
     /// <summary>切换到牌谱阅览模式：用于观战中手动切离最后节点。</summary>
     public void SwitchToRecordMode() {
         if (!IsSpectating) return;
+        if (MatchSession != null) MatchSession.Mode = compareWallToggle != null && compareWallToggle.isOn
+            ? MatchRecordSession.PlaybackMode.Compare : MatchRecordSession.PlaybackMode.History;
         SetSpectatorModeFlags(false);
         ClearSpectatorActionButtons();
     }
@@ -142,6 +175,11 @@ public partial class GameRecordManager {
     /// <summary>切回直播观战模式：自动推进并对齐到当前最新状态。</summary>
     public void SwitchToLiveMode() {
         if (!IsSpectating) return;
+        if (MatchSession != null) {
+            MatchSession.Mode = MatchRecordSession.PlaybackMode.Live;
+            compareWallToggle?.SetIsOnWithoutNotify(false);
+            UpdateMatchControls();
+        }
         SetSpectatorModeFlags(true);
         ClearSpectatorActionButtons();
         JumpToLatestState();
@@ -154,6 +192,10 @@ public partial class GameRecordManager {
     /// </summary>
     public void RefreshSpectatorModeByNodePosition() {
         if (!IsSpectating) return;
+        if (MatchSession != null) {
+            if (MatchSession.Mode != MatchRecordSession.PlaybackMode.Live) SetSpectatorModeFlags(false);
+            return;
+        }
         if (IsAtSpectatorTail()) {
             SetSpectatorModeFlags(true);
         } else {
@@ -184,13 +226,7 @@ public partial class GameRecordManager {
 
     public void ShowSpectatorInfo() {
         if (!IsSpectatorSession) return;
-        bool nextState = !infoView.activeSelf;
-        if (nextState) {
-            infoText.text = BuildSpectatorInfoString();
-            infoView.SetActive(true);
-        } else {
-            infoView.SetActive(false);
-        }
+        ToggleInfoPage(InfoPage.Game);
     }
 
     /// <summary>
@@ -201,17 +237,26 @@ public partial class GameRecordManager {
 
         bool roundStructureChanged = false;
         bool currentRoundChanged = false;
+        bool hasRecordData = false;
 
         JArray updates = JArray.Parse(updatesJson);
+        if (TimedStream && updates.First?["released_at_ms"] != null)
+            timeline.Observe((long)updates.First["released_at_ms"], SpectatorNowMs);
         foreach (JToken update in updates) {
             string type = update["type"]?.Value<string>();
 
+            if (type == "round_timing") {
+                if (TimedStream) timeline.AnnounceNextRound(update);
+                continue;
+            }
+            hasRecordData = true;
             if (type == "new_round") {
                 int roundIndex = update["round_index"]?.Value<int>() ?? 0;
                 JObject roundDataJson = update["round_data"] as JObject;
                 if (roundDataJson == null || roundIndex <= 0) continue;
 
                 Round newRound = ParseSpectatorRound(roundDataJson, roundIndex);
+                if (TimedStream) timeline.AddRound(roundIndex, (long)update["round_start_ms"], roundDataJson);
                 RemoveAskTicksFromRound(newRound);
                 gameRecord.gameRound.rounds[roundIndex] = newRound;
                 roundStructureChanged = true;
@@ -221,6 +266,7 @@ public partial class GameRecordManager {
                 if (newTicks == null) continue;
                 if (!gameRecord.gameRound.rounds.TryGetValue(roundIndex, out Round roundData)) continue;
                 int targetNode = roundData.actionTicks.Count;
+                if (TimedStream) timeline.Append(roundIndex, newTicks, update["action_times_ms"] as JArray);
 
                 foreach (JToken tickToken in newTicks) {
                     JArray tickArr = tickToken as JArray;
@@ -241,10 +287,11 @@ public partial class GameRecordManager {
             }
         }
 
+        if (!hasRecordData) return;
         if (roundStructureChanged || currentRoundChanged) {
             SyncRoundInspectorAndRoundButtons();
             if (gameRecord.gameRound.rounds.ContainsKey(currentRoundIndex)) {
-                BuildXunmuToNodeAndCreateItems();
+                BuildTurnIndex();
                 RefreshCurrentRecordTexts();
             }
             // 计分板若处于打开状态，随结算实时刷新分值列
@@ -257,10 +304,8 @@ public partial class GameRecordManager {
             waitingForMoreTicks = false;
         }
 
-        // 不再走 GotoAction 批量跳转：堆积的 tick 由 AutoPlay 按序逐条 NextAction 播放，动画照播。
-
         // 若用户在牌谱阅览模式且已到最后一局最后节点，恢复直播模式
-        if (!IsLiveSpectatorMode && gameRecord?.gameRound?.rounds != null) {
+        if (MatchSession == null && !IsLiveSpectatorMode && gameRecord?.gameRound?.rounds != null) {
             int lastRound = 0;
             foreach (var kvp in gameRecord.gameRound.rounds) {
                 if (kvp.Key > lastRound) lastRound = kvp.Key;
@@ -286,13 +331,15 @@ public partial class GameRecordManager {
     }
 
     private void ShowSpectatorModePanel(bool show) {
-        spectatorModePanel.SetActive(show);
+        if (spectatingPanel) spectatingPanel.SetActive(show);
+        LayoutRecordControlButtons(recordAutoPlayButton && recordAutoPlayButton.gameObject.activeSelf);
     }
 
     private void UpdateSpectatorModeText() {
-        spectatorModeText.text = IsLiveSpectatorMode ? "直播观战模式" : "牌谱阅览模式";
+        TableText.Set(spectatorModeText, IsLiveSpectatorMode ? "table.replay.live_mode" : "table.replay.replay_mode");
         TMP_Text label = spectatorBackLiveButton.GetComponentInChildren<TMP_Text>(true);
-        label.text = "回到直播";
+        TableText.Set(label, "table.replay.return_live");
+        spectatorBackLiveButton.interactable = !IsLiveSpectatorMode;
     }
 
     private void SetSpectatorModeFlags(bool live) {
@@ -300,11 +347,23 @@ public partial class GameRecordManager {
         CurrentMode = live ? RecordManagerMode.Spectator : RecordManagerMode.RecordOnSpectator;
         UpdateSpectatorModeText();
         UpdateModeUIVisibility();
-        if (live) infoView.SetActive(false);
+        RefreshReplayPresentation();
     }
 
     private IEnumerator AutoPlayCoroutine() {
+        // Finish binding the table before an already complete stream can exit.
+        if (TimedStream && MatchSession != null) yield return null;
         while (IsSpectating) {
+            if (PauseAutoPlay && MatchSession != null && MatchSession.FinalStreamsApplied) {
+                autoPlayCoroutine = null;
+                FinishMatchSpectator(false);
+                yield break;
+            }
+            if (TimedStream) {
+                if (!PauseAutoPlay) PlayTimedSpectatorFrame();
+                yield return null;
+                continue;
+            }
             if (PauseAutoPlay) {
                 yield return new WaitForSeconds(0.3f);
                 continue;
@@ -333,6 +392,16 @@ public partial class GameRecordManager {
             int playbackNode = currentNode;
             string nextAction = PeekNextTickAction();
             bool holdPreviousHuResult = ShouldHoldPreviousHuResult(nextAction);
+            if (IsHongqueRecord() && (nextAction == "end" || holdPreviousHuResult)) {
+                // 连杠的落牌、飘字与语音可能长于面板原本的停留预算。
+                // 先等结算面板实际准备好，再开始它的停留计时，不能让 end 紧跟面板首帧。
+                while (IsSpectating && !PauseAutoPlay && currentRoundIndex == playbackRound
+                        && currentNode == playbackNode && _recordHuPresentationActive) {
+                    yield return null;
+                }
+                if (!IsSpectating) yield break;
+                if (PauseAutoPlay || currentRoundIndex != playbackRound || currentNode != playbackNode) continue;
+            }
             // end tick 会清除上一条结算（和牌/流局）面板。这里需按结算面板的完整演出时长保持，
             // 否则会出现“和牌面板一闪而过就进入下一局”的问题（应与真实玩家 8 秒确认倒计时一致）。
             float delay = nextAction == "end" || holdPreviousHuResult
@@ -367,6 +436,7 @@ public partial class GameRecordManager {
     }
 
     private string PeekNextTickAction() {
+        if (currentNode < 0) return "";
         if (!gameRecord.gameRound.rounds.TryGetValue(currentRoundIndex, out Round roundData)) return "";
         if (roundData.actionTicks == null) return "";
         int node = currentNode;
@@ -383,8 +453,7 @@ public partial class GameRecordManager {
             case "state": return 0f;
             case "reset":
             case "ask_hand":
-            case "ask_other":
-            case "ca": return 0f;
+            case "ask_other": return 0f;
             case "d":
             case "gd":
             case "nd":
@@ -397,6 +466,7 @@ public partial class GameRecordManager {
             case "cl":
             case "cm":
             case "cr":
+            case "ca":
             case "p":
             case "g": return 0.6f;
             // 和牌前仅短暂停留以展示和牌张/摸切张，真正的“面板停留”由其后的 end tick 保持（见 GetSpectatorEndHoldDelay）。
@@ -447,9 +517,11 @@ public partial class GameRecordManager {
             case "hu_third": {
                 // tick: [hu_class, hepai_index, hu_score, hu_fan_json, score_changes_json, base_fu?, fu_fan_list?]
                 int fanCount = ParseHuFanList(prevTick, 3)?.Length ?? 0;
+                bool guizhou = IsGuizhouRecord();
+                if (guizhou) fanCount += GuizhouSettlementDisplay.Build(recordGuizhouInfo, ParseTickInt(prevTick, 1))?.Labels.Length ?? 0;
                 int fuFanCount = prevTick.Count > 6 ? (ParseHuFanList(prevTick, 6)?.Length ?? 0) : 0;
                 return RoundEndTiming.GetHuResultPanelDuration(fanCount, fuFanCount, 0f,
-                    confirmCountdownSeconds: RoundEndTiming.SpectatorHuConfirmCountdownSeconds);
+                    confirmCountdownSeconds: RoundEndTiming.SpectatorHuConfirmCountdownSeconds) + (guizhou ? .24f : 0f);
             }
             case "hu_riichi": {
                 // tick: [hu_riichi, hepai_index, hu_class, han, fu, yaku[], ...]
@@ -498,13 +570,13 @@ public partial class GameRecordManager {
             } else if (RecordHuTickFollowsShuhewei()) {
                 NextAction();
             } else {
-                RoundEndPresentation.Instance.PresentLiuju("流局", false);
+                RoundEndPresentation.Instance.PresentLiuju("流局", TimedStream, publicBaoTile: NewChineseRecordSettlementBao);
                 currentNode++;
                 UpdateCurrentXunmuText();
             }
         } else if (action == "jiuzhongjiupai") {
             TryGetActiveRecordRuleContext(out string roomRule, out _);
-            RoundEndPresentation.Instance.PresentLiuju(SpecialLiujuCaptions.JiuzhongjiupaiCaption(roomRule), false);
+            RoundEndPresentation.Instance.PresentLiuju(SpecialLiujuCaptions.JiuzhongjiupaiCaption(roomRule), TimedStream);
             currentNode++;
             UpdateCurrentXunmuText();
         } else {
@@ -555,6 +627,9 @@ public partial class GameRecordManager {
         foreach (var kvp in gameRecord.gameRound.rounds) {
             if (kvp.Key > lastRound) lastRound = kvp.Key;
         }
+        double target = TimedStream ? timeline.Target(SpectatorNowMs) : 0;
+        if (TimedStream) lastRound = timeline.RoundAt(target);
+        ResetSpectatorTiming();
         currentRoundIndex = lastRound;
         InitGameRound(lastRound);
         int tickCount = 0;
@@ -564,12 +639,29 @@ public partial class GameRecordManager {
             tickCount = actionTicks.Count;
         }
         // 快进到最新 node，但保留末尾「结算 + end」给 AutoPlay 正常播和牌/流局面板；GotoAction 只重建状态不触发演出。
-        int catchUpNode = ResolveSpectatorCatchUpNode(actionTicks);
-        catchUpNode = PreserveTrailingUnfinishedSettlements(actionTicks, catchUpNode);
-        if (catchUpNode > 0) {
+        int catchUpNode;
+        if (TimedStream) {
+            catchUpNode = TimedCatchUpNode(timeline, actionTicks, lastRound, target);
+        } else {
+            catchUpNode = ResolveSpectatorCatchUpNode(actionTicks);
+            catchUpNode = PreserveTrailingUnfinishedSettlements(actionTicks, catchUpNode);
+        }
+        if (catchUpNode > 0 || (TimedStream && currentNode < 0)) {
             GotoAction(catchUpNode);
         }
         waitingForMoreTicks = catchUpNode >= tickCount;
+    }
+
+    private int TimedCatchUpNode(SpectatorTimeline clock, List<List<string>> ticks, int round, double target) {
+        int node = clock.NodeAt(round, target);
+        while (node > 0 && GetTickAction(ticks, node - 1) == "end") node--;
+        // The paired board includes all transfers. Don't replay each one on every switch.
+        if (MatchSession != null && node > 0 && ticks[node - 1].Count > 1
+            && (ticks[node - 1][0] == "liuju" || ticks[node - 1][0] == "blood"))
+            return ticks[node - 1][1] == "board_summary" || ticks[node - 1][1] == "chajiao"
+                && SichuanLobby.IsXueliuDoubles((string)MatchSession.Manifest?["sub_rule"]) ? node - 1 : node;
+        while (node > 0 && IsSpectatorSettlementTick(GetTickAction(ticks, node - 1))) node--;
+        return node;
     }
 
     /// <summary>
@@ -700,7 +792,7 @@ public partial class GameRecordManager {
         foreach (Round round in _roundsListForInspector) {
             round.UpdateActionTicksDisplay();
         }
-        BuildRoundNodeItems();
+        InvalidateRoundButtons();
     }
 
     private void UpdateModeUIVisibility() {
@@ -712,7 +804,7 @@ public partial class GameRecordManager {
         else ExitButtonManager.Instance.HideAll();
         showGameInfoButton.gameObject.SetActive(true);
         UpdateGameInfoButtonLabel();
-        infoView.SetActive(false);
+        // Keep an open status panel attached to the replay cursor.
         UpdateRecordAutoPlayButtonVisibility();
         UpdateRecordShareButtonVisibility();
     }
@@ -722,11 +814,7 @@ public partial class GameRecordManager {
     }
 
     private static List<string> ConvertTickArrayToList(JArray tickArr) {
-        var tick = new List<string>();
-        foreach (JToken elem in tickArr) {
-            tick.Add(elem is JArray arr ? arr.ToString() : (elem?.ToString() ?? ""));
-        }
-        return tick;
+        return GameRecordJsonDecoder.ParseActionTick(tickArr);
     }
 
     private void RemoveAskTicksFromAllRounds() {
@@ -748,9 +836,8 @@ public partial class GameRecordManager {
         return 0;
     }
 
-    private static PlayerRecordInfo[] ExtractPlayersSettings(string recordJson) {
+    private static PlayerRecordInfo[] ExtractPlayerArray(JObject root) {
         try {
-            JObject root = JObject.Parse(recordJson);
             JArray settingsArr = root["players_settings"] as JArray;
             if (settingsArr == null || settingsArr.Count == 0) return null;
 
@@ -760,6 +847,7 @@ public partial class GameRecordManager {
                 if (ps == null) continue;
                 result[i] = new PlayerRecordInfo {
                     user_id = ps["user_id"]?.Value<int>() ?? 0,
+                    original_player_index = ps["original_player_index"]?.Value<int?>(),
                     username = ps["username"]?.Value<string>() ?? "",
                     title_used = ps["title_used"]?.Value<int>(),
                     profile_used = ps["profile_used"]?.Value<int>(),

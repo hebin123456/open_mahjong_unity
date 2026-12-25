@@ -8,7 +8,7 @@ import pytest
 from . import action_timing as timing
 from .test_shanghai_state import make_state, lock
 from ...game_calculation.shanghai.test_qiaoma import PLAIN
-from ..game_taiwan.boardcast import (
+from ..game_taiwan.broadcast import (
     broadcast_ask_hand_action, broadcast_ask_other_action,
     reconnected_send_pending_ask_for_viewer, send_realtime_spectator_snapshot,
 )
@@ -64,6 +64,22 @@ async def auto_wait(clock, tasks, timeout, **_):
     clock.advance(timeout)
     await asyncio.sleep(0)
     return {task for task in tasks if task.done()}, {task for task in tasks if not task.done()}
+
+
+def test_queued_win_supersedes_later_pass_without_marking_a_missed_pung(clock):
+    async def run():
+        state = game(clock, actions={1: ["hu_first", "pass"], 2: ["peng", "pass"]})
+        clock.advance(8)
+        reply(state, 1, "hu_first")
+        clock.advance(4)
+        reply(state, 2)
+        clock.advance(30)
+        responses, allowed = await state.collect_action_responses()
+        assert responses[1]["action_type"] == "hu_first"
+        assert 2 not in responses and 2 not in allowed
+        assert timing.bank(state.player_list[2]) == 17
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("bank,step,elapsed,expected", [
@@ -285,7 +301,7 @@ def test_flower_timeout_keeps_required_replacement_semantics(clock, monkeypatch)
         player.hand_tiles.append(51)
         player.last_drawn_tile = 51
         player.has_draw_slot = True
-        state.tiles_list = [11, 12, 13, 29, 46]
+        state.tiles_list = [11, 12, 13, 46, 29]
         monkeypatch.setattr(timing.asyncio, "wait", lambda tasks, **kw: auto_wait(clock, tasks, **kw))
         await wait_action(state)
         assert player.huapai_list == [51] and player.last_drawn_tile == 46

@@ -26,6 +26,7 @@ public sealed class AutoActionPolicy {
     private const int TimeoutCutsBeforeAutoMoqie = 3;
     private int consecutiveSelfTimeoutCuts;
     private bool timeoutAutoMoqieActive;
+    private bool serverAuthoritativeTimeoutHosting;
 
     /// <summary>
     /// 有各自独立自动设置、词表里归为 Other 的手牌动作；出现任一即不自动摸切。
@@ -38,12 +39,28 @@ public sealed class AutoActionPolicy {
     // ---- 超时自动摸切 ----
 
     /// <summary>
-    /// 只统计服务端明确标记的自家超时切牌。达到阈值后锁存自动摸切，
-    /// 此后普通切牌回包不再清零，直到玩家主动关闭自动摸切。
+    /// 服务端权威同步超时托管态（快照与 gamestate/timeout_auto_moqie 均走此入口）。
+    /// 一旦收到服务端权威字段，客户端不再自行本地计数，完全以服务端状态为投影真相。
+    /// </summary>
+    public void ApplyServerTimeoutAutoMoqie(bool active) {
+        if (Session.IsRealtimeSpectator) {
+            return;
+        }
+        serverAuthoritativeTimeoutHosting = true;
+        timeoutAutoMoqieActive = active;
+        if (!active) {
+            consecutiveSelfTimeoutCuts = 0;
+        }
+        AutoAction.Instance?.SyncTimeoutAutoMoqieFromServer(active);
+    }
+
+    /// <summary>
+    /// 仅在旧版服务端未下发权威 timeout_auto_moqie 字段时的兼容兜底；
+    /// 现代服务端由 ApplyServerTimeoutAutoMoqie 接管。
     /// </summary>
     public void RegisterSelfTimeoutCut(string[] actions, int actionPlayer, bool isTimeoutAction) {
-        if (Session.IsRealtimeSpectator || timeoutAutoMoqieActive || actionPlayer != Session.SelfIndex ||
-            actions == null || !actions.Contains("cut")) {
+        if (serverAuthoritativeTimeoutHosting || Session.IsRealtimeSpectator || timeoutAutoMoqieActive
+            || actionPlayer != Session.SelfIndex || actions == null || !actions.Contains("cut")) {
             return;
         }
 
@@ -179,7 +196,7 @@ public sealed class AutoActionPolicy {
 
     /// <summary>
     /// 鸣牌询问是否可在显示按钮前全量自动处理。
-    /// 优先级：牌张跳过 → 自动和 → 鸣牌过滤后无剩余项则 pass。
+    /// 优先级：选中牌的抢杠/海底保留询问 → 牌张跳过 → 自动和 → 鸣牌过滤后无剩余项则 pass。
     /// pass 立即发网（delay=0）；自动和保留短延迟。半自动返回 false，UI 显示服务端全集按钮。
     /// </summary>
     public bool TryResolveClaim(out string actionType, out float delaySeconds) {
@@ -189,15 +206,19 @@ public sealed class AutoActionPolicy {
             return false;
         }
 
-        // 1. 牌张设置命中：不询问任何操作（含荣和）
+        // 1. 牌张设置命中：特殊和牌可强制保留手动窗口，不能再被自动和/不点和覆盖。
         if (AutoAction.Instance.ShouldAutoPassForCurrentDiscard()) {
+            if (AutoAction.Instance.KeepSpecialWinAsk && AllowActions.Any(IsHuAction)
+                && (Clock.IsQiangGangAsk || IsSeaBottomClaim())) {
+                return false;
+            }
             actionType = ResolveAutoPassAction();
             return true;
         }
 
         // 2. 自动和牌（受不点和/不抢杠约束；"和"由词表判定，规则专有词在各自 XxxActionWords 里归类）
         string huAction = GetFirstHuAction(AllowActions);
-        if (!string.IsNullOrEmpty(huAction)) {
+        if (!string.IsNullOrEmpty(huAction) && !ActionWords.RequiresManualChoice(huAction)) {
             bool shouldAutoWin = Clock.IsQiangGangAsk
                 ? AutoAction.Instance.ShouldAutoWinRobKong()
                 : AutoAction.Instance.ShouldAutoWinRon();
@@ -217,6 +238,22 @@ public sealed class AutoActionPolicy {
         return false;
     }
 
+    private static bool IsSeaBottomClaim() {
+        if (Mirror.LastDiscardWasSeaBottom) return true;
+        // 国标复式按出牌者下家的个人牌山判断，不能以公共剩余牌数代替。
+        if (Session.IsDuplicate && Session.RoomRule == "guobiao") {
+            foreach (var seat in Mirror.IndexToPosition) {
+                if (seat.Value != Mirror.LastDiscardPlayerPosition) continue;
+                string nextSeat = Mirror.SeatOf((seat.Key + 1) % 4);
+                var nextPlayer = Mirror.Info(nextSeat);
+                return nextPlayer != null
+                    && Mirror.GetDuplicateRemainingTiles(nextPlayer.original_player_index) == 0;
+            }
+            return false;
+        }
+        return Mirror.RemainTiles == 0;
+    }
+
     /// <summary>
     /// 手牌询问是否可在显示按钮前立刻自动处理（自摸/起手胡/补花）。
     /// 自动出牌仍需手牌 UI，不走此路径。
@@ -225,6 +262,10 @@ public sealed class AutoActionPolicy {
         actionType = null;
         delaySeconds = 0.3f;
         if (Session.IsRealtimeSpectator) {
+            return false;
+        }
+
+        if (AllowActions.Any(ActionWords.RequiresManualChoice)) {
             return false;
         }
 
@@ -256,6 +297,7 @@ public sealed class AutoActionPolicy {
 
         if (AllowActions.Contains("buhua") && AutoAction.Instance.IsAutoBuhua) {
             actionType = "buhua";
+            delaySeconds = Mathf.Max(0f, Session.Rule?.AutoBuhuaDelay?.Invoke() ?? delaySeconds);
             return true;
         }
 
@@ -303,6 +345,7 @@ public sealed class AutoActionPolicy {
             } else {
                 yield return null;
             }
+            while (NetworkManager.Instance?.TableInputHeld == true) yield return null;
             GameCanvas.Instance.ChooseAction(actionType, 0);
         } finally {
             ClearCoroutineRef();
@@ -316,6 +359,7 @@ public sealed class AutoActionPolicy {
                 yield break;
             }
             yield return new WaitForSeconds(0.5f);
+            while (NetworkManager.Instance?.TableInputHeld == true) yield return null;
             if (!GameCanvas.Instance.TriggerMoqieHandCardClick()) {
                 Debug.LogWarning("自动出牌失败：手牌容器中没有可出的牌");
             }

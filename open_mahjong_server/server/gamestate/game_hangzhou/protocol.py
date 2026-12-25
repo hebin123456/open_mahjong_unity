@@ -1,11 +1,12 @@
 """One viewer-safe snapshot for live play, reconnect, and real-time spectating."""
+from ..public.settlement_sync import send_game_packet
 
 import math
 
-from ..game_zhongyong import boardcast as wire
+from ..game_zhongyong import broadcast as wire
 from ...game_calculation.hangzhou.rules import JOKER
 from .actions import kong_tiles, legal_cuts
-from .hints import private_hints
+from .client_context import private_context
 from .state_machine import Phase as P
 
 
@@ -27,7 +28,7 @@ class Protocol:
                     match_finishing=self.match_finishing, ledger=self.round_settlement if ended else None)
         if viewer in (0, 1, 2, 3) and not ended:
             data["self_has_draw_slot"] = self.player_list[viewer].has_draw_slot
-            hints = private_hints(self, viewer)
+            hints = private_context(self, viewer)
             data.update(hints)
             self.record_hints(viewer, hints)
         return data
@@ -38,7 +39,8 @@ class Protocol:
         data = wire.player_info_payload(self, index, viewer, reveal_final=ended)
         data["hand_tiles"] = list(p.hand_tiles) if index == viewer or ended else None
         data["hand_tiles_count"] = len(p.hand_tiles)
-        data["combination_tiles"] = wire.public_melds_for_viewer(p, viewer, reveal_final=ended)
+        # Hangzhou exposes the middle two kong tiles, so the meld's tile kind is public.
+        data["combination_tiles"] = wire.public_melds_for_viewer(p, viewer, reveal_final=True)
         data["combination_mask"] = wire.public_combination_masks_for_viewer(p, viewer, reveal_final=ended)
         data["remaining_time"] = (self._clock_parts(index)[0] if not ended and not self._tactical_recheck_active
                                   else math.ceil(max(0.0, p.remaining_time)))
@@ -114,9 +116,6 @@ class Protocol:
                 info["silent"] = True
             if action == "jiagang":
                 info["combination_target"] = f"k{event['tile']}"
-            if action == "angang" and viewer != actor:
-                payload["tile"], payload["meld_code"] = 0, "G0"
-                info["combination_target"], info["combination_mask"] = "G0", [2, 0] * 4
             if action == "hangzhou_tail_burn":
                 payload["tile"] = 0
                 info["hangzhou_burn_count"] = event["burn_count"]
@@ -178,7 +177,7 @@ class Protocol:
             if p.user_id == user_id:
                 if "offline" in p.tag_list:
                     p.tag_list.remove("offline")
-                await self.prepare_private_hints(index)
+                await self.prepare_client_context(index)
                 for payload in self.restore_payloads(index):
                     await self.send_payload_to_player(index, payload)
                 return
@@ -188,7 +187,7 @@ class Protocol:
             return
         connection = self.game_server.user_id_to_connection.get(user_id)
         if connection is not None and connection.websocket is not None:
-            await self.prepare_private_hints(index)
+            await self.prepare_client_context(index)
             for payload in self.restore_payloads(index):
                 self._refresh_clock_payload(index, payload)
-                await connection.websocket.send_json(payload)
+                await send_game_packet(self, connection.websocket, payload)

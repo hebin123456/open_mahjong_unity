@@ -4,11 +4,31 @@ using UnityEngine;
 
 public partial class Game3DManager : MonoBehaviour
 {
+    /// <summary>沿用旧版副露组间距：额外留出牌宽的 20%。</summary>
+    private const float CombinationGroupGapFactor = 0.2f;
 
     /// <summary>副露统一竖排（由规则清单声明，如虹雀）：认走张（flag=1）也按竖牌摆放，杠张顺排左右。</summary>
     private static bool IsVerticalMelds() {
         RuleManifest rule = RuleRegistry.Current;
         return rule != null && rule.VerticalMelds;
+    }
+
+    private float MeldSpacingGap() {
+        return RuleRegistry.Current?.MeldSpacingEnabled == true || GameSettings.Current.MeldSpacingEnabled
+            ? cardWidth * CombinationGroupGapFactor : 0f;
+    }
+
+    bool meldSpacingDirty;
+    public void RefreshMeldSpacing() {
+        meldSpacingDirty = true;
+    }
+
+    void RefreshPendingMeldSpacing() {
+        if (!meldSpacingDirty || HasPendingRecordTableAnimations) return;
+        meldSpacingDirty = false;
+        if (MahjongObjectPool.Instance == null) return;
+        foreach (string position in new[] { "self", "left", "top", "right" })
+            RebuildPlayerMelds(position);
     }
 
     private void ResetCombinationLastSlotWidths() {
@@ -66,6 +86,11 @@ public partial class Game3DManager : MonoBehaviour
         Transform SetParent = null;
         PosPanel3D panel = GetPosPanel(playerIndex);
         if (panel == null) yield break;
+        if (actionType == "jiagang" && HongqueDisplayOrder.IsMeldMask(combination_mask)) {
+            // 虹雀追加张可能插入中间或改变色环端点，必须重摆整组，不能套用普通加杠的追加位置。
+            RebuildPlayerMelds(playerIndex);
+            yield break;
+        }
         int groupIndex = meldIndex >= 0 ? meldIndex : Mathf.Max(0, GetPlayerCombinationCount(playerIndex) - 1);
         // An added tile belongs to its upgraded pung, which need not be the last group.
         if (meldIndex < 0 && actionType == "jiagang" && combination_mask != null) {
@@ -80,6 +105,11 @@ public partial class Game3DManager : MonoBehaviour
         if (panel.combination3DObjects == null || groupIndex >= panel.combination3DObjects.Length) yield break;
         SetParent = panel.combination3DObjects[groupIndex];
         if (SetParent == null || combination_mask == null) yield break;
+        int playerCount = GameRecordManager.Instance != null && GameRecordManager.Instance.gameObject.activeSelf
+            ? GameRecordManager.Instance.indexToPosition.Count
+            : NormalGameStateManager.Instance?.indexToPosition.Count ?? 4;
+        combination_mask = GameRecordMeldCodec.ForTableDisplay(combination_mask, playerIndex, playerCount);
+        combination_mask = HongqueDisplayOrder.MeldMask(combination_mask);
 
         if (playerIndex == "self")
         {
@@ -148,7 +178,10 @@ public partial class Game3DManager : MonoBehaviour
                     continue;
                 }
                 int lookupKey = GameRecordMeldCodec.NormalizeMeldsLookupTileId(riverTileId.Value);
-                if (!pengToJiagangPosDict.TryGetValue(lookupKey, out Vector3 TempPositionpoint)) {
+                Vector3 TempPositionpoint=Vector3.zero;
+                bool found=meldIndex>=0&&TryMeldClaimedPosition(SetParent,SignDirectionList,out TempPositionpoint);
+                if(!found)found=pengToJiagangPosDict.TryGetValue(lookupKey,out TempPositionpoint);
+                if (!found) {
                     Debug.LogError($"加杠位置未找到: lookupKey={lookupKey}, jiagangTileId={jiagangTileId}, riverTileId={riverTileId}");
                     continue;
                 }
@@ -166,7 +199,7 @@ public partial class Game3DManager : MonoBehaviour
                 }
 
                 Card3DHoverManager.Instance.RegisterCard(cardObj, jiagangTileId);
-                cardObj.transform.SetParent(SetParent, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, SetParent);
                 if (stackAnchors != null) stackAnchors[SetTileList.Count - 1 - i] = cardObj.transform;
                 RegisterLastJiagang(playerIndex, cardObj, jiagangTileId);
                 if (doAnimation && stackAnchors == null)
@@ -193,7 +226,11 @@ public partial class Game3DManager : MonoBehaviour
         float prevSlotWidth = 0f;
         bool hasPrevInGroup = false;
         float lastPlacedSlot = 0f;
+        float groupGap = MeldSpacingGap();
 
+        var revealAnkan=doAnimation&&actionType=="angang"&&RuleRegistry.Current?.RuleId=="duocai"
+            &&DuocaiTableIndicators.DisplayedInfo?.variant=="riichi";
+        var revealedTiles=new List<(Tile3D tile,uint lease,int sign)>();
         for (int i = 0; i < SetTileList.Count; i++)
         {
             int sign = SignDirectionList[i];
@@ -213,7 +250,7 @@ public partial class Game3DManager : MonoBehaviour
             if (!hasPrevInGroup) {
                 // 本组第一张：接上组末槽（吃后再吃不再叠），首组仍从原点迈整槽
                 advance = acrossGroupLastSlot > 0f
-                    ? 0.5f * (acrossGroupLastSlot + slotWidth)
+                    ? 0.5f * (acrossGroupLastSlot + slotWidth) + groupGap
                     : slotWidth;
             } else {
                 advance = 0.5f * (prevSlotWidth + slotWidth);
@@ -250,15 +287,17 @@ public partial class Game3DManager : MonoBehaviour
             }
 
             Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
-            cardObj.transform.SetParent(SetParent, worldPositionStays: true);
+            TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, SetParent);
             MahjongObjectPool.Instance.RefreshTileCollider(cardObj);
 
             Tile3D tile3D = cardObj.GetComponent<Tile3D>();
-            tile3D?.ApplyCombinationPeekState(tileId, sign);
+            if(revealAnkan&&tile3D!=null)revealedTiles.Add((tile3D,tile3D.PoolLeaseVersion,sign));
+            else tile3D?.ApplyCombinationPeekState(tileId, sign);
             if (stackAnchors != null) stackAnchors[SetTileList.Count - 1 - i] = cardObj.transform;
         }
 
         SpawnMeldStacks(combination_mask, stackAnchors, SetParent);
+        if(revealedTiles.Count>0)StartCoroutine(TrackRecordHandAnimation(CloseDuocaiAnkan(revealedTiles,_handAnimationGeneration),playerIndex));
 
         StoreCombinationCursor(playerIndex, SetPositionpoint);
         if (lastPlacedSlot > 0f) {
@@ -290,6 +329,55 @@ public partial class Game3DManager : MonoBehaviour
         return NormalGameStateManager.Instance.player_to_info[playerPosition].combination_tiles.Count;
     }
 
+    private IEnumerator ReplaceMeldGroupCoroutine(string seat, int meldIndex, int[] mask, int[][] previousMasks) {
+        int generation = _handAnimationGeneration;
+        var panel = GetPosPanel(seat);
+        if (panel == null || meldIndex < 0 || meldIndex >= previousMasks.Length) yield break;
+        EnsureMeldGroups(panel, previousMasks.Length);
+        Vector3 direction = seat == "self" ? LeftDirection : seat == "left" ? FrontDirection
+            : seat == "top" ? RightDirection : BackDirection;
+        float before = 0f, beforeWidth = 0f;
+        for (int i = 0; i < meldIndex; i++) AdvanceMeldCursor(seat, previousMasks[i], ref before, ref beforeWidth);
+        float oldEnd = before, oldWidth = beforeWidth;
+        AdvanceMeldCursor(seat, previousMasks[meldIndex], ref oldEnd, ref oldWidth);
+        float newEnd = before, newWidth = beforeWidth;
+        AdvanceMeldCursor(seat, mask, ref newEnd, ref newWidth);
+        float shift = newEnd - oldEnd + (newWidth - oldWidth) * 0.5f;
+        float finalEnd = newEnd, finalWidth = newWidth;
+        for (int i = meldIndex + 1; i < previousMasks.Length; i++) {
+            AdvanceMeldCursor(seat, previousMasks[i], ref finalEnd, ref finalWidth);
+            var following = panel.combination3DObjects[i];
+            if (following == null) continue;
+            foreach (Transform tile in following) tile.position += direction * shift;
+        }
+        var group = panel.combination3DObjects[meldIndex];
+        for (int i = group.childCount - 1; i >= 0; i--)
+            MahjongObjectPool.Instance.Return(-1, group.GetChild(i).gameObject);
+        StoreCombinationCursor(seat, panel.combinationsPosition.position + direction * before);
+        SetCombinationLastSlotWidth(seat, beforeWidth);
+        yield return ActionAnimationCoroutine(seat, "gang", mask, false, meldIndex);
+        if(generation==_handAnimationGeneration&&GameRecordMeldCodec.ExtractTileByFlag(mask,3).HasValue)
+            yield return ActionAnimationCoroutine(seat,"jiagang",mask,false,meldIndex);
+        if (generation != _handAnimationGeneration) yield break;
+        StoreCombinationCursor(seat, panel.combinationsPosition.position + direction * finalEnd);
+        SetCombinationLastSlotWidth(seat, finalWidth);
+        StartCoroutine(MoveCardAnimation(group.gameObject, direction, cardWidth, seat));
+    }
+
+    private void AdvanceMeldCursor(string seat, int[] mask, ref float offset, ref float lastWidth) {
+        int playerCount = NormalGameStateManager.Instance?.indexToPosition.Count ?? 4;
+        mask = HongqueDisplayOrder.MeldMask(GameRecordMeldCodec.ForTableDisplay(mask, seat, playerCount));
+        bool first = true;
+        for (int i = mask.Length - 2; i >= 0; i -= 2) {
+            int sign = mask[i];
+            if (sign == 3 || sign == 4 || MeldStackLayout.IsStack(sign)) continue;
+            float width = sign == 1 && !IsVerticalMelds() ? cardHeight : cardWidth;
+            offset += lastWidth > 0f ? (lastWidth + width) * 0.5f + (first ? MeldSpacingGap() : 0f) : width;
+            lastWidth = width;
+            first = false;
+        }
+    }
+
     /// <summary>
     /// 虹雀或长春特殊副露增长后，按各自摆放约定重建指定玩家的全部副露：
     /// 以权威 combination_masks 重新摆放，不依赖加杠动画的碰牌缓存与“末组”假设。
@@ -297,11 +385,20 @@ public partial class Game3DManager : MonoBehaviour
     public void RebuildPlayerMelds(string playerPosition) {
         PosPanel3D panel = GetPosPanel(playerPosition);
         if (panel == null) return;
-        if (!NormalGameStateManager.Instance.player_to_info.TryGetValue(
-                playerPosition, out PlayerInfoClass playerInfo)) {
-            return;
+        List<int[]> masks;
+        List<string> combinations;
+        var record = GameRecordManager.Instance;
+        if (record != null && record.gameObject.activeSelf
+                && record.recordPlayer_to_info.TryGetValue(playerPosition, out var recordPlayer)) {
+            masks = recordPlayer.combinationMasks;
+            combinations = recordPlayer.combinationTiles;
+        } else {
+            if (NormalGameStateManager.Instance == null || !NormalGameStateManager.Instance.player_to_info.TryGetValue(
+                    playerPosition, out PlayerInfoClass playerInfo)) return;
+            masks = playerInfo.combination_masks;
+            combinations = playerInfo.combination_tiles;
         }
-        List<int[]> masks = playerInfo.combination_masks ?? new List<int[]>();
+        masks = masks ?? new List<int[]>();
         EnsureMeldGroups(panel, masks.Count);
 
         // 归还该家全部副露牌，重置组合光标。
@@ -336,8 +433,9 @@ public partial class Game3DManager : MonoBehaviour
         }
 
         float acrossGroupLastSlot = GetCombinationLastSlotWidth(playerPosition);
+        float groupGap = MeldSpacingGap();
         for (int meldIndex = 0; meldIndex < masks.Count && meldIndex < panel.combination3DObjects.Length; meldIndex++) {
-            int[] combinationMask = masks[meldIndex];
+            int[] combinationMask = HongqueDisplayOrder.MeldMask(masks[meldIndex], vertical: true);
             if (combinationMask == null || combinationMask.Length == 0) continue;
 
             List<int> tileList = new List<int>();
@@ -377,7 +475,7 @@ public partial class Game3DManager : MonoBehaviour
                 float advance;
                 if (!hasPrevInGroup) {
                     advance = acrossGroupLastSlot > 0f
-                        ? 0.5f * (acrossGroupLastSlot + slotWidth)
+                        ? 0.5f * (acrossGroupLastSlot + slotWidth) + groupGap
                         : slotWidth;
                 } else {
                     advance = 0.5f * (prevSlotWidth + slotWidth);
@@ -393,8 +491,8 @@ public partial class Game3DManager : MonoBehaviour
 
                 if (sign == 1 && !vertical) {
                     claimedPosition = tilePosition;
-                    string combination = playerInfo.combination_tiles != null && meldIndex < playerInfo.combination_tiles.Count
-                        ? playerInfo.combination_tiles[meldIndex] : null;
+                    string combination = combinations != null && meldIndex < combinations.Count
+                        ? combinations[meldIndex] : null;
                     if (!string.IsNullOrEmpty(combination) && (combination.StartsWith("k") || combination.StartsWith("g"))) {
                         int lookupKey = GameRecordMeldCodec.NormalizeMeldsLookupTileId(tileList[i]);
                         pengToJiagangPosDict[lookupKey] = tilePosition;
@@ -408,7 +506,7 @@ public partial class Game3DManager : MonoBehaviour
                     continue;
                 }
                 Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
-                cardObj.transform.SetParent(setParent, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, setParent);
                 MahjongObjectPool.Instance.RefreshTileCollider(cardObj);
                 Tile3D tile3D = cardObj.GetComponent<Tile3D>();
                 tile3D?.ApplyCombinationPeekState(tileId, sign);
@@ -425,7 +523,7 @@ public partial class Game3DManager : MonoBehaviour
                         if (signList[i] != 3) continue;
                         GameObject added = MahjongObjectPool.Instance.Spawn(tileList[i], addedPosition, addedRotation);
                         if (added == null) { Debug.LogError($"无法从对象池获取加杠牌: {tileList[i]}"); continue; }
-                        added.transform.SetParent(setParent, worldPositionStays: true);
+                        TableWorldObjectMount.AttachPreservingWorld(added.transform, setParent);
                         Card3DHoverManager.Instance.RegisterCard(added, tileList[i]);
                         MahjongObjectPool.Instance.RefreshTileCollider(added);
                         added.GetComponent<Tile3D>()?.ApplyCombinationPeekState(tileList[i], 3);

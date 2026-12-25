@@ -4,20 +4,31 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"sync"
+
+	"github.com/gorilla/websocket"
 )
 
 type ChatResponse struct {
-	ResponseType string `json:"responseType"`
-	TargetRoomID int    `json:"roomId"`
-	Content      string `json:"content"`
+	ResponseType    string `json:"responseType"`
+	TargetRoomID    int    `json:"roomId"`
+	Content         string `json:"content"`
+	SenderUserID    int64  `json:"senderUserId,omitempty"`
+	ProfileImageID  int    `json:"profileImageId,omitempty"`
+	RequestType     string `json:"requestType,omitempty"`
+	RequestID       string `json:"requestId,omitempty"`
+	Success         bool   `json:"success"`
+	Code            string `json:"code,omitempty"`
+	ProtocolVersion int    `json:"protocolVersion,omitempty"`
 }
 
 type LoginResult struct {
+	UserID               int64
 	Response             ChatResponse
 	ReplacedConnectionID string
 	Success              bool
@@ -28,10 +39,14 @@ type LoginResult struct {
 // A username has exactly one active connection ID. Maps are used as sets for
 // room membership so login/join operations are idempotent.
 type RoomManager struct {
+	lookupAccount  func(string, int64) (accountAccess, error)
+	accessCache    *accountAccessCache
 	secretKey      string
 	mu             sync.RWMutex
 	uuidToUsername map[string]string
 	usernameToUUID map[string]string
+	userIDToUUID   map[int64]string
+	uuidToUserID   map[string]int64
 	usernameRooms  map[string]map[int]struct{}
 	roomUsers      map[int]map[string]struct{}
 }
@@ -68,10 +83,18 @@ func (rm *RoomManager) loginChatHall(uuid string, username string, userKey strin
 				ResponseType: "False",
 				TargetRoomID: 0,
 				Content:      "登录聊天大厅失败,用户密钥错误",
+				Code:         "auth_failed",
 			},
 		}
 	}
 
+	access, err := rm.lookupAccount(username, 0)
+	if err != nil {
+		return LoginResult{Response: ChatResponse{ResponseType: "False", Code: "access_unavailable", Content: "暂时无法验证聊天权限，请稍后重试"}}
+	}
+	if !access.CanLogin {
+		return LoginResult{Response: ChatResponse{ResponseType: "False", Code: "account_banned", Content: "账号已被禁止登录"}}
+	}
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
@@ -83,14 +106,30 @@ func (rm *RoomManager) loginChatHall(uuid string, username string, userKey strin
 
 	replacedUUID := rm.usernameToUUID[username]
 	replacedConnectionID := ""
+	if rm.userIDToUUID == nil {
+		rm.userIDToUUID = make(map[int64]string)
+	}
+	if rm.uuidToUserID == nil {
+		rm.uuidToUserID = make(map[string]int64)
+	}
 	if replacedUUID != "" && replacedUUID != uuid {
 		replacedConnectionID = replacedUUID
 		delete(rm.uuidToUsername, replacedUUID)
+		if oldUID, ok := rm.uuidToUserID[replacedUUID]; ok {
+			delete(rm.uuidToUserID, replacedUUID)
+			if rm.userIDToUUID[oldUID] == replacedUUID {
+				delete(rm.userIDToUUID, oldUID)
+			}
+		}
 		rm.removeUsernameRoomsLocked(username)
 	}
 
 	rm.uuidToUsername[uuid] = username
 	rm.usernameToUUID[username] = uuid
+	if access.UserID > 0 {
+		rm.userIDToUUID[access.UserID] = uuid
+		rm.uuidToUserID[uuid] = access.UserID
+	}
 	rm.addMembershipLocked(username, 0)
 
 	log.Printf("chat login succeeded: username=%q connection_id=%s replaced_connection_id=%s", username, uuid, replacedUUID)
@@ -101,6 +140,7 @@ func (rm *RoomManager) loginChatHall(uuid string, username string, userKey strin
 			Content:      "登录聊天大厅成功",
 		},
 		ReplacedConnectionID: replacedConnectionID,
+		UserID:               access.UserID,
 		Success:              true,
 	}
 }
@@ -155,16 +195,28 @@ func (rm *RoomManager) logout(uuid string) bool {
 	return true
 }
 
-func (rm *RoomManager) broadcastChat(uuid string, message string, targetRoom int, pool *ConnectionPool) bool {
+func (rm *RoomManager) broadcastChat(uuid string, message string, targetRoom int, sender accountAccess, pool *ConnectionPool) bool {
 	username, recipientIDs, ok := rm.chatRecipients(uuid, targetRoom)
 	if !ok {
 		return false
 	}
 
 	response := ChatResponse{
-		ResponseType: "Chat",
-		TargetRoomID: targetRoom,
-		Content:      fmt.Sprintf("%s: %s", username, message),
+		ResponseType:   "Chat",
+		TargetRoomID:   targetRoom,
+		Content:        fmt.Sprintf("%s: %s", username, message),
+		SenderUserID:   sender.UserID,
+		ProfileImageID: sender.ProfileImageID,
+	}
+	payload, err := json.Marshal(response)
+	if err != nil {
+		log.Printf("failed to marshal chat message for room %d: %v", targetRoom, err)
+		return false
+	}
+	pm, err := websocket.NewPreparedMessage(websocket.TextMessage, payload)
+	if err != nil {
+		log.Printf("failed to prepare chat message for room %d: %v", targetRoom, err)
+		return false
 	}
 	delivered := false
 	for _, recipientID := range recipientIDs {
@@ -172,13 +224,37 @@ func (rm *RoomManager) broadcastChat(uuid string, message string, targetRoom int
 		if !exists {
 			continue
 		}
-		if err := client.WriteJSON(response); err != nil {
-			log.Printf("failed to send chat message to connection %s: %v", recipientID, err)
+		if !client.TrySendPrepared(pm) {
+			log.Printf("dropped slow or closed chat recipient %s in room %d", recipientID, targetRoom)
 			continue
 		}
 		delivered = true
 	}
 	return delivered
+}
+
+func (rm *RoomManager) disconnectByUserID(userID int64, pool *ConnectionPool, reason string) bool {
+	if userID <= 0 {
+		return false
+	}
+	if rm.accessCache != nil {
+		rm.accessCache.Invalidate(userID)
+	}
+	rm.mu.RLock()
+	uuid := rm.userIDToUUID[userID]
+	rm.mu.RUnlock()
+	if uuid == "" {
+		return false
+	}
+	client, exists := pool.Get(uuid)
+	if !exists {
+		return false
+	}
+	if reason == "" {
+		reason = "account_banned"
+	}
+	client.CloseWithReason(websocket.ClosePolicyViolation, reason)
+	return true
 }
 
 // chatRecipients takes a consistent, unique snapshot without holding the room
@@ -250,6 +326,12 @@ func (rm *RoomManager) removeUsernameRoomsLocked(username string) {
 
 func (rm *RoomManager) removeSessionLocked(uuid string, username string) {
 	delete(rm.uuidToUsername, uuid)
+	if uid, ok := rm.uuidToUserID[uuid]; ok {
+		delete(rm.uuidToUserID, uuid)
+		if rm.userIDToUUID[uid] == uuid {
+			delete(rm.userIDToUUID, uid)
+		}
+	}
 	if rm.usernameToUUID[username] == uuid {
 		delete(rm.usernameToUUID, username)
 		rm.removeUsernameRoomsLocked(username)

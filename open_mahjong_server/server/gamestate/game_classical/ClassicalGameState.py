@@ -1,12 +1,11 @@
+from ..public.settlement_sync import send_game_packet
 import random
 import asyncio
 from typing import Any, Dict, List, Optional
-import time
 import logging
-import math
-from .action_check import check_action_hand_action, refresh_waiting_tiles, check_kokushi, check_jiuzhongjiupai
+from .action_check import async_refresh_waiting_tiles, check_action_hand_action, refresh_waiting_tiles, check_kokushi, check_jiuzhongjiupai
 from .wait_action import wait_action
-from .boardcast import (
+from .broadcast import (
     broadcast_game_start,
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
@@ -21,7 +20,6 @@ from .boardcast import (
     send_realtime_spectator_snapshot,
 )
 from ..public.logic_common import next_current_index, next_current_num, assign_strict_final_ranks
-from ..game_guobiao.combination_mask_view import get_combination_fields_for_viewer
 from .init_tiles import init_classical_tiles
 from ..public.next_game_round import next_game_round_classical_switchseat
 from ..public.spectator_rules import too_many_ai_for_spectator
@@ -31,6 +29,7 @@ from ..public.round_end_timing import (
     liuju_ready_wait_seconds,
     shuhewei_ready_wait_seconds,
 )
+from ..public.ready_phase import run_result_ready_phase
 from ...game_calculation.game_calculation_service import GameCalculationService
 from ...database.db_manager import DatabaseManager
 from ..public.random_seed_manager import setup_random_seed_system
@@ -243,7 +242,6 @@ class ClassicalGameState:
                     base_game_info.update(build_player_entry_order_fields(self))
 
                     for player in self.player_list:
-                        combo_tiles, combo_masks = get_combination_fields_for_viewer(player, p.player_index)
                         player_info = {
                             'user_id': player.user_id,
                             'username': player.username,
@@ -251,8 +249,8 @@ class ClassicalGameState:
                             'hand_tiles': player.hand_tiles if player.user_id == user_id else None,
                             'discard_tiles': player.discard_tiles,
                             'discard_origin_tiles': player.discard_origin_tiles,
-                            'combination_tiles': combo_tiles,
-                            "combination_mask": combo_masks,
+                            'combination_tiles': player.combination_tiles,
+                            "combination_mask": player.combination_mask,
                             "huapai_list": player.huapai_list,
                             'remaining_time': player.remaining_time,
                             'player_index': player.player_index,
@@ -281,14 +279,14 @@ class ClassicalGameState:
                         game_info=game_info
                     )
 
-                    await player_conn.websocket.send_json(response.dict(exclude_none=True))
+                    await send_game_packet(self, player_conn.websocket, response.model_dump(exclude_none=True))
                     logger.info(f"已向重连玩家 {p.username} 发送游戏状态信息")
                     await reconnected_send_pending_ask(self, user_id)
                 break
 
     async def cleanup_game_state(self):
         await self.spectator_manager.cleanup()
-        if self.game_task and not self.game_task.done():
+        if self.game_task and self.game_task is not asyncio.current_task() and not self.game_task.done():
             self.game_task.cancel()
             try:
                 await self.game_task
@@ -389,7 +387,9 @@ class ClassicalGameState:
             else:
                 # 正常流程：庄家摸第14张牌
                 self.current_player_index = 0
-                self.refresh_waiting_tiles(self.current_player_index)
+                # 闲家的早期荣和也依赖听口判断边嵌吊、九莲及抢杠。
+                for player in self.player_list:
+                    await async_refresh_waiting_tiles(self, player.player_index)
                 self.player_list[0].get_tile(self.tiles_list)
                 player_action_record_deal(self, deal_tile=self.player_list[0].hand_tiles[-1], deal_type="d")
                 await self.broadcast_do_action(
@@ -412,7 +412,7 @@ class ClassicalGameState:
                                 self.game_status = "END"
                                 break
                             self.next_current_index()
-                            self.refresh_waiting_tiles(self.current_player_index)
+                            await async_refresh_waiting_tiles(self, self.current_player_index)
                             self.player_list[self.current_player_index].get_tile(self.tiles_list)
                             player_action_record_deal(self, deal_tile=self.player_list[self.current_player_index].hand_tiles[-1], deal_type="d")
                             await self.broadcast_do_action(
@@ -425,7 +425,7 @@ class ClassicalGameState:
 
                         case "deal_card_after_gang":
                             self.dihe_possible = False
-                            self.refresh_waiting_tiles(self.current_player_index)
+                            await async_refresh_waiting_tiles(self, self.current_player_index)
                             self.player_list[self.current_player_index].get_gang_tile(self.tiles_list, self)
                             player_action_record_deal(self, deal_tile=self.player_list[self.current_player_index].hand_tiles[-1], deal_type="gd")
                             await self.broadcast_do_action(
@@ -518,20 +518,6 @@ class ClassicalGameState:
             else:
                 if self.hu_class != "jiuzhongjiupai":
                     self.hu_class = "liuju"
-                liuju_score_changes = build_score_changes_dict(self.player_list, scores_before)
-                await broadcast_result(self,
-                                       hepai_player_index=None,
-                                       player_to_score=None,
-                                       hu_score=hu_score,
-                                       hu_fan=None,
-                                       hu_class=self.hu_class,
-                                       hepai_player_hand=None,
-                                       hepai_player_huapai=None,
-                                       hepai_player_combination_mask=None,
-                                       base_fu=None,
-                                       fu_fan_list=None,
-                                       score_changes=liuju_score_changes,
-                                       )
 
             shuhewei_extra_wait = 0.0
             is_dealer_win = (
@@ -544,7 +530,7 @@ class ClassicalGameState:
                 if (self.current_round >= self.max_round * 4) and not is_dealer_win
                 else "round_end_by_ready"
             )
-            if self.hu_class != "jiuzhongjiupai":
+            if hepai_player_index is not None:
                 shuhewei_extra_wait = await self._settle_shuhewei(
                     hepai_player_index=hepai_player_index,
                     hepai_total_fu=hu_score,
@@ -552,6 +538,14 @@ class ClassicalGameState:
                     hepai_fu_types=hu_fu_fan_list,
                     hu_class=self.hu_class,
                     next_status=self.next_status,
+                )
+            else:
+                # A draw has no winner: no hand-value comparison or shuhewei packet.
+                await broadcast_result(
+                    self,
+                    hu_class=self.hu_class,
+                    player_to_score={p.player_index: p.score for p in self.player_list},
+                    score_changes=build_score_changes_dict(self.player_list, scores_before),
                 )
 
             record_fulu_rounds_for_players(self.player_list)
@@ -585,28 +579,10 @@ class ClassicalGameState:
                 if self.hu_class == "jiuzhongjiupai":
                     await asyncio.sleep(liuju_ready_wait_seconds())
                 else:
-                    wait_time = shuhewei_ready_wait_seconds(
-                        shuhewei_extra_wait,
-                        self.hu_class in ["hu_self", "hu_first", "hu_second", "hu_third"],
-                    )
-                    ready_phase_deadline = time.time() + wait_time
+                    wait_time = (shuhewei_ready_wait_seconds(shuhewei_extra_wait, True)
+                                 if hepai_player_index is not None else liuju_ready_wait_seconds())
 
-                    self.action_dict = {}
-                    for player in self.player_list:
-                        if player.user_id <= 10:
-                            self.action_dict[player.player_index] = []
-                        else:
-                            self.action_dict[player.player_index] = ["ready"]
-                            player.remaining_time = math.ceil(wait_time)
-
-                    self.game_status = "waiting_ready"
-                    await broadcast_ready_status(self)
-                    while any(self.action_dict[i] for i in self.action_dict):
-                        for p in self.player_list:
-                            if self.action_dict.get(p.player_index):
-                                p.remaining_time = max(0, int(ready_phase_deadline - time.time()))
-                        if await wait_action(self) is False:
-                            break
+                    await run_result_ready_phase(self, wait_time, broadcast_ready_status)
 
             if self.next_status == "match_end":
                 logger.info("最后一局结束，不再推进局数")
@@ -793,12 +769,8 @@ class ClassicalGameState:
                 transfer = hepai_total_fu * _dealer_multiplier(hepai_player_index, payer)
                 _apply_transfer(hepai_player_index, payer, transfer)
 
-        # 二、其余玩家两两比对副差（有和牌时排除和牌家；流局时四家互比）
-        compare_indices = (
-            [i for i in indices if i != hepai_player_index]
-            if hepai_player_index is not None
-            else indices
-        )
+        # 二、和牌后的其余三家两两比对副差；流局不进入数和尾结算。
+        compare_indices = [i for i in indices if i != hepai_player_index]
         for receiver in compare_indices:
             receiver_fu = player_fu[receiver]
             for payer in compare_indices:

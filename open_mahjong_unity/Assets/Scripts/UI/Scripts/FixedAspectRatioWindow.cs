@@ -3,10 +3,11 @@
 #endif
 
 using System;
-using System.Collections.Generic;
+#if USE_WINAPI
 using System.Diagnostics;
-using UnityEngine;
 using System.Runtime.InteropServices;
+#endif
+using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
@@ -15,11 +16,10 @@ using UnityEngine.UI;
 public class FixedAspectRatio : MonoBehaviour {
     public float targetAspectRatio = 16f / 9f; // 例如 1.777
     [SerializeField] private Camera[] targetCameras;
+    [SerializeField] private Canvas[] viewportCanvases;
 
     private const string BlackBarCanvasName = "FixedAspectRatio Black Bars";
-    /// <summary>最大化 letterbox 时需随相机视口裁剪的 Overlay 根 Canvas（还原后必须回到 Screen Space - Overlay）。</summary>
-    private static readonly string[] LetterboxOverlayRootNames = { "OverlayCanvas", "MainCanvas", "#GameCanvas" };
-
+#if USE_WINAPI
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT {
         public int left, top, right, bottom;
@@ -34,9 +34,6 @@ public class FixedAspectRatio : MonoBehaviour {
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 
-    [DllImport("user32.dll")]
-    private static extern bool IsZoomed(IntPtr hWnd);
-
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
@@ -50,6 +47,18 @@ public class FixedAspectRatio : MonoBehaviour {
 
     private const int GWL_WNDPROC = -4;
     private const uint WM_SIZING = 0x0214;
+    private const uint WM_MOUSEACTIVATE = 0x0021;
+    private const int HTCLIENT = 1;
+    private const int MA_ACTIVATEANDEAT = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int x, y; }
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessagePos();
+
+    [DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr window, ref POINT point);
     private const int WMSZ_LEFT = 1;
     private const int WMSZ_RIGHT = 2;
     private const int WMSZ_TOP = 3;
@@ -59,60 +68,51 @@ public class FixedAspectRatio : MonoBehaviour {
     private const int WMSZ_BOTTOMLEFT = 7;
     private const int WMSZ_BOTTOMRIGHT = 8;
 
+    private static FixedAspectRatio activeInstance;
+    private static readonly WndProcDelegate StaticWndProcDelegate = WindowProc;
+
     private IntPtr hwnd;
     private IntPtr originalWndProc;
-    private WndProcDelegate wndProcDelegate;
-    private RectTransform[] blackBars;
-    private Canvas blackBarCanvas;
-    private Rect currentCameraRect = new Rect(0f, 0f, 1f, 1f);
-    private bool isLetterboxActive;
-    private readonly Dictionary<Canvas, CanvasState> overlayCanvasStates = new Dictionary<Canvas, CanvasState>();
-    private Canvas[] letterboxRootCanvases;
-
-    private struct CanvasState {
-        public RenderMode renderMode;
-        public Camera worldCamera;
-        public float planeDistance;
-        public int sortingLayerID;
-        public int sortingOrder;
+#endif
+    internal static bool HasNativeFocusClickProtection {
+        get {
+#if USE_WINAPI
+            return activeInstance && activeInstance.originalWndProc != IntPtr.Zero;
+#else
+            return false;
+#endif
+        }
     }
+
+    private RectTransform[] blackBars;
+    private Rect lastBarRect = new Rect(-1f, -1f, 0f, 0f);
+    private Camera[] cameraBuffer = Array.Empty<Camera>();
 
     void Start() {
 #if USE_WINAPI
-        hwnd = GetUnityWindowHandle();
-        HookWindowProc();
-#endif
-        SetupBlackBars();
-        CacheLetterboxRootCanvases();
-        ApplyCameraViewport();
-    }
-
-    private void CacheLetterboxRootCanvases() {
-        var roots = new List<Canvas>(LetterboxOverlayRootNames.Length);
-        for (int i = 0; i < LetterboxOverlayRootNames.Length; i++) {
-            GameObject root = GameObject.Find(LetterboxOverlayRootNames[i]);
-            if (root == null) continue;
-            Canvas canvas = root.GetComponent<Canvas>();
-            if (canvas != null && canvas != blackBarCanvas) {
-                roots.Add(canvas);
-            }
+        if (!MobileViewportLayout.Enabled) {
+            hwnd = GetUnityWindowHandle();
+            HookWindowProc();
         }
-        letterboxRootCanvases = roots.ToArray();
+#endif
+        MobileViewportLayout.Install(gameObject, viewportCanvases);
+        SetupBlackBars();
+        ApplyCameraViewport();
     }
 
     private void Update() {
         ApplyCameraViewport();
     }
 
-    private void OnDestroy() {
 #if USE_WINAPI
+    private void OnDestroy() {
         UnhookWindowProc();
-#endif
     }
 
     private void HookWindowProc() {
-        wndProcDelegate = WindowProc;
-        IntPtr newWndProc = Marshal.GetFunctionPointerForDelegate(wndProcDelegate);
+        if (hwnd == IntPtr.Zero) return;
+        activeInstance = this;
+        IntPtr newWndProc = Marshal.GetFunctionPointerForDelegate(StaticWndProcDelegate);
         originalWndProc = SetWindowLongPtr(hwnd, GWL_WNDPROC, newWndProc);
     }
 
@@ -130,15 +130,49 @@ public class FixedAspectRatio : MonoBehaviour {
             SetWindowLongPtr(hwnd, GWL_WNDPROC, originalWndProc);
             originalWndProc = IntPtr.Zero;
         }
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
     }
 
-    private IntPtr WindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam) {
+    [AOT.MonoPInvokeCallback(typeof(WndProcDelegate))]
+    private static IntPtr WindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam) {
+        var instance = activeInstance;
+        if (instance == null) {
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_SIZING) {
-            ApplyAspectRatioToSizingRect(wParam.ToInt32(), lParam);
+            instance.ApplyAspectRatioToSizingRect(wParam.ToInt32(), lParam);
             return new IntPtr(1);
         }
 
-        return CallWindowProc(originalWndProc, hWnd, msg, wParam, lParam);
+        if (msg == WM_MOUSEACTIVATE && WindowFocusClickProtection.Enabled &&
+            TrySuppressActivationClick(hWnd, lParam)) return new IntPtr(MA_ACTIVATEANDEAT);
+
+        return CallWindowProc(instance.originalWndProc, hWnd, msg, wParam, lParam);
+    }
+
+    private static bool TrySuppressActivationClick(IntPtr window, IntPtr message) {
+        int hit = (int)message.ToInt64();
+        if ((hit & 0xffff) != HTCLIENT) return false;
+        int button = (hit >> 16) switch {
+            0x0201 or 0x0203 => 0,
+            0x0204 or 0x0206 => 1,
+            0x0207 or 0x0209 => 2,
+            _ => -1
+        };
+        if (button < 0) return false;
+
+        int position = GetMessagePos();
+        var point = new POINT { x = (short)position, y = (short)(position >> 16) };
+        if (ScreenToClient(window, ref point) && GetClientRect(window, out var rect) &&
+            rect.right > rect.left && rect.bottom > rect.top) {
+            var normalized = new Vector2((float)(point.x - rect.left) / (rect.right - rect.left),
+                1f - (float)(point.y - rect.top) / (rect.bottom - rect.top));
+            WindowFocusClickProtection.OnWindowsActivationClick(button, normalized);
+        }
+        return true;
     }
 
     private void ApplyAspectRatioToSizingRect(int sizingEdge, IntPtr rectPointer) {
@@ -200,14 +234,14 @@ public class FixedAspectRatio : MonoBehaviour {
         int nonClientHeight = GetRectHeight(windowRect) - GetRectHeight(clientRect);
         return new Vector2Int(nonClientWidth, nonClientHeight);
     }
+#endif
 
     private void SetupBlackBars() {
         GameObject canvasObject = new GameObject(BlackBarCanvasName);
         canvasObject.transform.SetParent(transform, false);
         Canvas canvas = canvasObject.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvas.sortingOrder = short.MaxValue;
-        blackBarCanvas = canvas;
+        UiCanvasLayers.Apply(canvas, UiCanvasLayers.Feedback, short.MaxValue, false);
 
         blackBars = new RectTransform[4];
         for (int i = 0; i < blackBars.Length; i++) {
@@ -227,100 +261,29 @@ public class FixedAspectRatio : MonoBehaviour {
         if (aspect < 1f) aspect = 1f / aspect;
 #endif
         Rect targetRect = shouldLetterbox ? GetTargetViewport(aspect) : new Rect(0f, 0f, 1f, 1f);
-
-        currentCameraRect = targetRect;
-        Camera[] cameras = GetTargetCameras();
-        for (int i = 0; i < cameras.Length; i++) {
-            cameras[i].rect = currentCameraRect;
+        if (MobileViewportLayout.HasGameArea && Screen.width > 0 && Screen.height > 0) {
+            // Only the viewport changes. The authored camera lens and transform
+            // stay untouched; UI shares this same letterboxed game rectangle.
+            Rect safe = MobileViewportLayout.GameArea;
+            targetRect = new Rect(safe.x / Screen.width, safe.y / Screen.height,
+                safe.width / Screen.width, safe.height / Screen.height);
         }
 
-        ApplyCanvasViewport(shouldLetterbox);
-        ApplyBlackBars(currentCameraRect);
-    }
-
-    private void ApplyCanvasViewport(bool shouldLetterbox) {
-        if (shouldLetterbox) {
-            ActivateLetterboxCanvasMode();
-            return;
+        Camera[] cameras = targetCameras;
+        int count = cameras == null ? 0 : cameras.Length;
+        if (count == 0) {
+            int required = Camera.allCamerasCount;
+            if (cameraBuffer.Length < required) cameraBuffer = new Camera[required];
+            count = Camera.GetAllCameras(cameraBuffer);
+            cameras = cameraBuffer;
         }
-
-        DeactivateLetterboxCanvasMode();
-        EnsureOverlayRootsUseOverlayMode();
-    }
-
-    private static CanvasState CaptureCanvasState(Canvas canvas) {
-        return new CanvasState {
-            renderMode = canvas.renderMode,
-            worldCamera = canvas.worldCamera,
-            planeDistance = canvas.planeDistance,
-            sortingLayerID = canvas.sortingLayerID,
-            sortingOrder = canvas.sortingOrder,
-        };
-    }
-
-    private static void ApplyCanvasState(Canvas canvas, CanvasState state) {
-        canvas.renderMode = state.renderMode;
-        canvas.worldCamera = state.worldCamera;
-        canvas.planeDistance = state.planeDistance;
-        canvas.sortingLayerID = state.sortingLayerID;
-        canvas.sortingOrder = state.sortingOrder;
-    }
-
-    private void ActivateLetterboxCanvasMode() {
-        Camera canvasCamera = GetCanvasCamera();
-        Canvas[] canvases = FindObjectsByType<Canvas>();
-        for (int i = 0; i < canvases.Length; i++) {
-            Canvas canvas = canvases[i];
-            if (canvas == null || canvas == blackBarCanvas) continue;
-            if (canvas.renderMode != RenderMode.ScreenSpaceOverlay) continue;
-
-            if (!overlayCanvasStates.ContainsKey(canvas)) {
-                overlayCanvasStates.Add(canvas, CaptureCanvasState(canvas));
-            }
-
-            canvas.renderMode = RenderMode.ScreenSpaceCamera;
-            canvas.worldCamera = canvasCamera;
+        for (int i = 0; i < count; i++) {
+            Camera camera = cameras[i];
+            if (camera && !camera.targetTexture && camera.rect != targetRect) camera.rect = targetRect;
         }
-
-        isLetterboxActive = true;
-    }
-
-    private void DeactivateLetterboxCanvasMode() {
-        if (!isLetterboxActive && overlayCanvasStates.Count == 0) return;
-
-        foreach (KeyValuePair<Canvas, CanvasState> pair in overlayCanvasStates) {
-            if (pair.Key == null) continue;
-            ApplyCanvasState(pair.Key, pair.Value);
-        }
-
-        overlayCanvasStates.Clear();
-        isLetterboxActive = false;
-    }
-
-    /// <summary>
-    /// 窗口还原后若 Canvas 仍卡在 Screen Space - Camera，Main(Overlay) 会整层盖住 Overlay(Camera)。
-    /// 每帧在非最大化状态下强制根 Canvas 回到 Overlay 模式，修复最大化→还原后的「混合态」。
-    /// </summary>
-    private void EnsureOverlayRootsUseOverlayMode() {
-        if (letterboxRootCanvases == null || letterboxRootCanvases.Length == 0) {
-            CacheLetterboxRootCanvases();
-        }
-
-        for (int i = 0; i < letterboxRootCanvases.Length; i++) {
-            Canvas canvas = letterboxRootCanvases[i];
-            if (canvas == null) {
-                CacheLetterboxRootCanvases();
-                return;
-            }
-            if (canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
-
-            if (overlayCanvasStates.TryGetValue(canvas, out CanvasState saved)) {
-                ApplyCanvasState(canvas, saved);
-                continue;
-            }
-
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.worldCamera = null;
+        if (targetRect != lastBarRect) {
+            ApplyBlackBars(targetRect);
+            lastBarRect = targetRect;
         }
     }
 
@@ -338,22 +301,6 @@ public class FixedAspectRatio : MonoBehaviour {
         bar.offsetMax = Vector2.zero;
     }
 
-    private Camera[] GetTargetCameras() {
-        if (targetCameras != null && targetCameras.Length > 0) {
-            return targetCameras;
-        }
-
-        return Camera.allCameras;
-    }
-
-    private Camera GetCanvasCamera() {
-        if (targetCameras != null && targetCameras.Length > 0) {
-            return targetCameras[0];
-        }
-
-        return Camera.main;
-    }
-
     private Rect GetTargetViewport(float screenAspectRatio) {
         if (screenAspectRatio > targetAspectRatio) {
             float width = targetAspectRatio / screenAspectRatio;
@@ -364,25 +311,22 @@ public class FixedAspectRatio : MonoBehaviour {
         return new Rect(0f, (1f - height) * 0.5f, 1f, height);
     }
 
+    private bool ShouldLetterbox() {
+        if (MobileViewportLayout.Enabled) return false;
+#if UNITY_ANDROID || UNITY_IOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+#if USE_WINAPI
     private int GetRectWidth(RECT rect) {
         return rect.right - rect.left;
     }
 
     private int GetRectHeight(RECT rect) {
         return rect.bottom - rect.top;
-    }
-
-    private bool ShouldLetterbox() {
-#if USE_WINAPI
-        // Snapping, fullscreen changes and restored window sizes can bypass
-        // WM_SIZING. Keep both the board and overlay UI inside the same viewport.
-        return IsZoomed(hwnd)
-            || Mathf.Abs(Screen.width - Screen.height * targetAspectRatio) > 2f;
-#elif UNITY_ANDROID || UNITY_IOS
-        return true;
-#else
-        return false;
-#endif
     }
 
     private void ResizeHeightFromCenter(ref RECT rect, int targetHeight) {
@@ -404,4 +348,5 @@ public class FixedAspectRatio : MonoBehaviour {
 
         return new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
     }
+#endif
 }

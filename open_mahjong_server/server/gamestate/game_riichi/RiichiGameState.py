@@ -1,22 +1,25 @@
+from ..public.settlement_sync import send_game_packet
+from ...game_calculation.riichi.washizu_tiles import SUB_RULES as WASHIZU_SUB_RULES
 """
 立直麻将 GameState：
 - player_index 0 恒为亲家；过庄时 back_current_num 轮转座位（与国标一致）
 - 连庄：亲家（index 0）和牌 / 荒牌流局听牌 / 途中特殊流局
 - 荒牌流局：本场 +1；亲家不听则过庄并继续 +1 本场
 - 特殊流局：九种九牌、四风连打、四杠散了、四人立直、三家和流局（配置允许时）
-- 本场+场供：自摸 100/家、荣和 300 由出铳家一次付清
+- 本场+场供：自摸 100/家、荣和三麻 200 / 四麻 300 由出铳家一次付清
 - 使用 mahjong 库计算番/符/点数
-- 荒片流局听牌结算：总计 3000 在听牌家均分
+- 荒牌流局听牌结算：默认三麻 2000 / 四麻 3000，在听牌家均分
 """
 import random
 import asyncio
-import time
-import math
 import logging
 from copy import deepcopy
+from ...game_calculation.riichi.sanma import honba_total
+from ...game_calculation.riichi.win_requirements import meets_win_requirements
 from typing import Dict, List, Optional, Any
 
 from .action_check import (
+    async_refresh_waiting_tiles,
     check_action_hand_action,
     refresh_waiting_tiles,
     check_jiuzhongjiupai,
@@ -25,7 +28,7 @@ from .wait_action import wait_action, _accept_pending_riichi
 from ..public.spectator_rules import too_many_ai_for_spectator
 from ..public.vote_manager import vote_checkpoint
 from .init_tiles import init_riichi_tiles
-from .boardcast import (
+from .broadcast import (
     broadcast_game_start,
     broadcast_ask_hand_action,
     broadcast_ask_other_action,
@@ -45,6 +48,7 @@ from ..public.round_end_timing import (
     sichuan_settle_hu_panel_wait_seconds,
 )
 from ..public.ready_phase import run_hu_result_ready_phase as run_synced_hu_ready_phase
+from ..public.ready_phase import run_result_ready_phase
 from ..public.game_record_manager import (
     capture_player_entry_order,
     init_game_record,
@@ -67,13 +71,8 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize(tile: int) -> int:
-    if tile == 105:
-        return 15
-    if tile == 205:
-        return 25
-    if tile == 305:
-        return 35
-    return tile
+    from ...game_calculation.riichi.washizu_tiles import normalize
+    return normalize(tile)
 
 
 def _count_bonus_yaku(names: List[str], base: str) -> int:
@@ -129,7 +128,8 @@ class RiichiPlayer:
         self.pending_riichi = False
         self.pending_daburu = False
         self.riichi_turn: Optional[int] = None
-        self.temp_furiten = False  # 同巡振听：自家放过本巡他家弃牌中的听张后，至下一次出牌后不可荣和
+        self.temp_furiten = False  # 同巡振听：按规则在下一次摸牌或摸打完成时解除
+        self.temp_furiten_drawn = False  # 吃碰后的打牌不算完成下一次摸打
         self.riichi_furiten = False  # 立直振听：立直状态下放过荣和后永久振听到本局结束
         self.ryuukyoku_declared_tenpai = True  # 荒牌流局时是否按听牌申报，立直家固定视为听牌
         self.riichi_candidate_cuts: Dict[int, List[int]] = {}
@@ -151,28 +151,48 @@ class RiichiPlayer:
         self.hand_tiles.append(element)
         if mark_draw_slot:
             self.has_draw_slot = True
+            self.temp_furiten_drawn = True
 
     def get_gang_tile(self, tiles_list, gamestate):
         from ...game_calculation.riichi.sanma import replacement_index
         # 三麻第 5~8 张补牌绕过所有宝牌/里宝指示牌；末尾仍保留 14 张。
-        element = tiles_list.pop(replacement_index(gamestate.rinshan_count, gamestate.sub_rule == 'riichi/sanma'))
+        element = tiles_list.pop(0 if gamestate.sub_rule in WASHIZU_SUB_RULES else replacement_index(gamestate.rinshan_count, gamestate.sub_rule == 'riichi/sanma'))
         self.hand_tiles.append(element)
         self.has_draw_slot = True
+        if gamestate.sub_rule == 'riichi/kansai':
+            gamestate.dead_wall_count -= 1
+        else:
+            self.temp_furiten_drawn = True
         gamestate.rinshan_count += 1
 
 
-from .rule_logic import option, match_should_end, draw_payments, apply_pao, finalize_scores
+from .rule_logic import (
+    option,
+    match_should_end,
+    draw_payments,
+    apply_pao,
+    apply_daiminkan_pao,
+    finalize_scores,
+    honba_count,
+    next_honba,
+)
 
 
 class RiichiGameState:
     def __init__(self, game_server, room_data: dict, calculation_service: GameCalculationService, db_manager: DatabaseManager, gamestate_id: str):
         self.game_server = game_server
+        if room_data.get('sub_rule') == 'riichi/kansai':
+            from ...game_calculation.riichi.kansai import ROOM
+            if len(room_data['player_list']) != 3:
+                raise ValueError('关西三人麻将需要三位玩家')
+            room_data = dict(room_data, **ROOM, starting_scores=None)
         from ...game_calculation.riichi.rule_config import normalize_riichi_config
         self.detailed_config = normalize_riichi_config(room_data.get("detailed_config"), room_data.get("sub_rule"))
         self.calculation_service = calculation_service
         self.db_manager = db_manager
         self.gamestate_id = gamestate_id
         self.game_record: Dict[str, Any] = {}
+        self.nagashi_mangan_winners = []
         self.game_task: Optional[asyncio.Task] = None
 
         self.player_list: List[RiichiPlayer] = []
@@ -183,9 +203,12 @@ class RiichiGameState:
                 username = "麻雀罗伯特"
             elif user_id == 2:
                 username = "牌效罗伯特"
+            elif user_id == 3:
+                username = "高性能罗伯特"
             else:
                 username = setting.get("username", f"用户{user_id}")
             p = RiichiPlayer(user_id, username, [], room_data["round_timer"])
+            p.kansai_chips = p.kansai_tobi = 0
             p.pao_liability = {}
             p.riichi_paid_this_round = False
             p.chombo_result_penalty = 0
@@ -220,11 +243,18 @@ class RiichiGameState:
         self.allow_spectator_config = room_data.get("allow_spectator", True)
 
         # 立直专属配置
+        self.dora_tips: bool = bool(room_data.get("dora_tips", True))
         self.red_dora: bool = room_data.get("red_dora", True)
         self.allow_kuikae: bool = room_data.get("allow_kuikae", False)  # 允许食替（吃什么打什么）
         self.hepai_way: str = room_data.get("hepai_way", "multi_ron")  # head_bump / multi_ron / three_ron_abort
         self.open_xiru: bool = room_data.get("open_xiru", True)
         self.open_tobi: bool = room_data.get("open_tobi", True)
+        if self.sub_rule in WASHIZU_SUB_RULES:
+            if len(self.player_list) != 4:
+                raise ValueError('鹫巢麻将需要四位玩家')
+            self.red_dora = False
+            self.hepai_way = 'head_bump'
+            self.open_xiru = False
         # 起手分：未指定时由子规则决定（标准 25000 / 浪涌 50000）；可房间级覆盖或 per-player 设置
         raw_starting = room_data.get("starting_score")
         self.starting_score: Optional[int] = int(raw_starting) if raw_starting is not None else None
@@ -233,6 +263,9 @@ class RiichiGameState:
             self.starting_scores: Optional[List[int]] = [int(x) for x in raw_starting_scores]
         else:
             self.starting_scores = None
+
+        from .doubles import configure
+        configure(self, room_data)
 
         self._pending_ron_claims: dict = {}
         self.multi_ron_queue: Optional[list] = None
@@ -293,6 +326,10 @@ class RiichiGameState:
         self._pending_kan_dora_count: int = 0
         # 刚刚完成的杠的类型："ankan" 立翻；"daiminkan"/"shouminkan" 延后到下张弃牌后翻。
         self._last_kan_type: Optional[str] = None
+        # 大明杠来源与古役事件只在紧接着的岭上摸牌/第一张弃牌窗口内有效。
+        self._pending_daiminkan_pao_liable: Optional[int] = None
+        self._rinshan_daiminkan_liable: Optional[int] = None
+        self._post_kan_discard_player: Optional[int] = None
         # 四杠散了：4 杠且由 ≥2 家开出 → 下一张弃牌无人和牌则流局。
         self._pending_four_kan_abort: bool = False
         self._pending_kan = None
@@ -307,6 +344,15 @@ class RiichiGameState:
         self.spectator_manager = SpectatorManager(self, delay=180.0, enabled=self.spectator_enabled)
         # 实时观战者（与传统观战独立的低延迟管道，由 FriendManager 维护）
         self.realtime_spectators = []
+
+    def decorate_record_cut_tick(self, tick):
+        if self.sub_rule != 'riichi/washizu_realtime':
+            return
+        key = getattr(self.player_list[self.current_player_index], '_realtime_cut_key', None)
+        if key is not None:
+            while len(tick) < 4:
+                tick.append('')
+            tick.extend(['wk', key])
 
     async def send_to_realtime_spectators(self, player_index: int, response):
         """把同一份 Response 转发给挂在 player_index 座位上的所有实时观战者。"""
@@ -338,14 +384,16 @@ class RiichiGameState:
                     await broadcast_refresh_player_tag_list(self)
                 if user_id in self.game_server.user_id_to_connection:
                     from ...response import Response, GameInfo
-                    from .boardcast import _build_base_game_info, _build_player_info
+                    from .broadcast import _build_base_game_info, _build_player_info
                     conn = self.game_server.user_id_to_connection[user_id]
-                    base = _build_base_game_info(self)
                     viewer_pi = next((pp.player_index for pp in self.player_list if pp.user_id == user_id), 0)
+                    base = _build_base_game_info(self, viewer_pi)
                     infos = [_build_player_info(pp, user_id, viewer_pi) for pp in self.player_list]
-                    game_info = GameInfo(**{**base, "players_info": infos, "self_hand_tiles": None})
+                    from .realtime_hand import layouts_for_viewer
+                    game_info = GameInfo(**{**base, "players_info": infos, "self_hand_tiles": None,
+                                           "washizu_layouts": layouts_for_viewer(self, viewer_pi)})
                     response = Response(type="gamestate/riichi/game_start", success=True, message="重连成功", game_info=game_info)
-                    await conn.websocket.send_json(response.dict(exclude_none=True))
+                    await send_game_packet(self, conn.websocket, response.model_dump(exclude_none=True))
                     await reconnected_send_pending_ask(self, user_id)
                 break
 
@@ -355,7 +403,7 @@ class RiichiGameState:
         end_claim_protection_interval(self)
         close_outbound_pipes(self)
         await self.spectator_manager.cleanup()
-        if self.game_task and not self.game_task.done():
+        if self.game_task and self.game_task is not asyncio.current_task() and not self.game_task.done():
             self.game_task.cancel()
             try:
                 await self.game_task
@@ -379,7 +427,8 @@ class RiichiGameState:
         capture_player_entry_order(self)
         # 随机座位
         rng = random.Random(self.master_seed)
-        rng.shuffle(self.player_list)
+        from .doubles import shuffle_players
+        shuffle_players(self, rng)
         for i, p in enumerate(self.player_list):
             p.player_index = i
             p.original_player_index = i
@@ -388,6 +437,8 @@ class RiichiGameState:
 
         init_game_record(self)
         self.game_record["game_title"]["sub_rule"] = self.sub_rule
+        from .doubles import record_profile
+        record_profile(self)
         self.game_record["game_title"]["red_dora"] = self.red_dora
         if self.match_tier is not None:
             self.game_record["game_title"]["match_tier"] = self.match_tier
@@ -401,17 +452,22 @@ class RiichiGameState:
 
         scheduled_rounds = self.max_round * len(self.player_list)
         while True:
+            self.honba = honba_count(self)
             if self.current_round > scheduled_rounds:
                 if self.max_round >= 4 or not self.open_xiru:
                     break
             # 局差从开局计算，包含本局途中支付的立直供托。
             self._begin_round_score_history()
             init_riichi_tiles(self)
+            self.nagashi_mangan_winners = []
             self._first_round_discards = []
             self._first_round_valid = True
             self.total_kans = 0
             self._pending_kan_dora_count = 0
             self._last_kan_type = None
+            self._pending_daiminkan_pao_liable = None
+            self._rinshan_daiminkan_liable = None
+            self._post_kan_discard_player = None
             self._pending_four_kan_abort = False
             self._pending_kan = None
             self._pending_cuohe_queue = None
@@ -433,8 +489,10 @@ class RiichiGameState:
             self._multi_ron_ready_done = False
             self._multi_ron_any_oya_win = False
 
+            # 闲家首次摸牌前即可荣和；先刷新每家的13张配牌听口。
+            for player in self.player_list:
+                await async_refresh_waiting_tiles(self, player.player_index)
             # 亲家（player_index=0）摸第 14 张
-            self.refresh_waiting_tiles(self.current_player_index)
             self.player_list[0].get_tile(self.tiles_list)
             player_action_record_deal(self, deal_tile=self.player_list[0].hand_tiles[-1], deal_type="d")
             await self.broadcast_do_action(
@@ -471,7 +529,7 @@ class RiichiGameState:
                             self.player_list[self.current_player_index].temp_furiten = False
                             if self.sync_furiten_tags():
                                 await self.broadcast_refresh_player_tag_list()
-                        self.refresh_waiting_tiles(self.current_player_index)
+                        await async_refresh_waiting_tiles(self, self.current_player_index)
                         self.player_list[self.current_player_index].get_tile(self.tiles_list)
                         player_action_record_deal(self, deal_tile=self.player_list[self.current_player_index].hand_tiles[-1], deal_type="d")
                         await self.broadcast_do_action(
@@ -494,7 +552,14 @@ class RiichiGameState:
                         if not is_nuki:
                             self.total_kans += 1
                         # 四杠散了判定：≥2 家合计 4 杠 → 等到本次岭上摸牌并打完后再判定流局
-                        if self.total_kans >= 4 and option(self, 'four_kan_abort'):
+                        kansai = self.sub_rule == 'riichi/kansai'
+                        if kansai and not is_nuki:
+                            await self._reveal_kan_dora()
+                            if self.total_kans == 4:
+                                from .kansai_actions import fourth_kan
+                                if await fourth_kan(self):
+                                    break
+                        elif not kansai and self.total_kans >= 4 and option(self, 'four_kan_abort'):
                             players_with_kan = set()
                             for p in self.player_list:
                                 for c in p.combination_tiles:
@@ -503,7 +568,7 @@ class RiichiGameState:
                             if len(players_with_kan) >= 2:
                                 self._pending_four_kan_abort = True
 
-                        self.refresh_waiting_tiles(self.current_player_index)
+                        await async_refresh_waiting_tiles(self, self.current_player_index)
                         self.player_list[self.current_player_index].get_gang_tile(self.tiles_list, self)
                         player_action_record_deal(self, deal_tile=self.player_list[self.current_player_index].hand_tiles[-1], deal_type="nd" if is_nuki else "gd")
                         await self.broadcast_do_action(
@@ -512,10 +577,25 @@ class RiichiGameState:
                             deal_tile=self.player_list[self.current_player_index].hand_tiles[-1],
                         )
                         # 暗杠：立即翻宝牌指示牌；明杠/加杠：延后到打完牌后翻，此处仅累加待翻数。
-                        if not is_nuki and (self._last_kan_type == "ankan" or option(self, "kan_dora_timing") == "immediate"):
+                        if kansai:
+                            if self._last_kan_type == 'daiminkan':
+                                self._rinshan_daiminkan_liable = self._pending_daiminkan_pao_liable
+                        elif not is_nuki and (self._last_kan_type == "ankan" or option(self, "kan_dora_timing") == "immediate"):
                             await self._reveal_kan_dora()
                         elif not is_nuki:
                             self._pending_kan_dora_count += 1
+                        if kansai:
+                            self._post_kan_discard_player = None
+                        elif not is_nuki:
+                            self._rinshan_daiminkan_liable = (
+                                self._pending_daiminkan_pao_liable
+                                if self._last_kan_type == "daiminkan" else None
+                            )
+                            self._post_kan_discard_player = self.current_player_index
+                        else:
+                            self._rinshan_daiminkan_liable = None
+                            self._post_kan_discard_player = None
+                        self._pending_daiminkan_pao_liable = None
                         self._last_kan_type = None
                         self.action_dict = check_action_hand_action(self, self.current_player_index,
                             is_get_gang_tile=not is_nuki or option(self, 'nuki_rinshan'), is_nuki_tile=is_nuki)
@@ -535,7 +615,15 @@ class RiichiGameState:
 
                     case "onlycut_after_action":
                         self.action_dict = {i: [] for i in range(len(self.player_list))}
-                        self.action_dict[self.current_player_index] = ["cut"]
+                        if self.sub_rule == 'riichi/kansai':
+                            from .kansai_actions import restrict_cuts, can_extract
+                            p = self.player_list[self.current_player_index]
+                            actions = self.action_dict[self.current_player_index]
+                            restrict_cuts(p, actions)
+                            if can_extract(self, p):
+                                actions.append('nuki')
+                        else:
+                            self.action_dict[self.current_player_index] = ["cut"]
                         self.game_status = "waiting_hand_action"
 
                     case _:
@@ -545,34 +633,22 @@ class RiichiGameState:
             # 结算
             await self._settle_round()
 
+            from .dealer_choice import run as run_dealer_choice, clear as clear_dealer_choice
+            dealer_chose = await run_dealer_choice(self)
+
             record_fulu_rounds_for_players(self.player_list)
 
             self._append_round_score_history()
 
             player_action_record_round_end(self)
 
-            # —— 局终：连庄推进 / ready / 下一局 ——
-            # next_status 已在 _settle_round 广播前写好
-            if self._cuohe_triggered:
-                # 错和：亲家不变、本场不增
-                self.round_index += 1
-            else:
-                last_renchan = self._compute_last_renchan()
-                self._multi_ron_any_oya_win = False
-                if last_renchan:
-                    self.honba += 1
-                    self.round_index += 1
-                else:
-                    if self.hu_class == "ryuukyoku":
-                        self.honba += 1
-                    else:
-                        self.honba = 0
-                    self.current_round += 1
-                    self.round_index += 1
-                    self._rotate_seats()
-
+            # —— 局终：ready / 连庄推进 / 下一局 ——
+            # 准备与重连仍属于刚结算的一局，必须保留其局号、本场和座位。
+            # 提前推进会使 settlement_id 失效，并将准备状态映射到下一局座位。
             # ready（多响已在 sequence 内 ready 过；整场终场跳过）
-            if self._multi_ron_ready_done:
+            if dealer_chose:
+                clear_dealer_choice(self)
+            elif self._multi_ron_ready_done:
                 self._multi_ron_ready_done = False
             elif self.next_status != "match_end":
                 if self.hu_class in ("hu_self", "hu_first", "hu_second", "hu_third"):
@@ -604,22 +680,24 @@ class RiichiGameState:
                     else:
                         wait_time = 8.0
 
-                    deadline = time.time() + wait_time
-                    self.action_dict = {}
-                    for p in self.player_list:
-                        if p.user_id <= 10:
-                            self.action_dict[p.player_index] = []
-                        else:
-                            self.action_dict[p.player_index] = ["ready"]
-                            p.remaining_time = math.ceil(wait_time)
-                    self.game_status = "waiting_ready"
-                    await broadcast_ready_status(self)
-                    while any(self.action_dict[i] for i in self.action_dict):
-                        for p in self.player_list:
-                            if self.action_dict.get(p.player_index):
-                                p.remaining_time = max(0, int(deadline - time.time()))
-                        if await wait_action(self) is False:
-                            break
+                    await run_result_ready_phase(self, wait_time, broadcast_ready_status)
+
+            # next_status 已在 _settle_round 广播前写好；确认完成后才推进。
+            if dealer_chose and self.next_status == 'match_end':
+                pass  # Ending does not consume another honba, seat or round id.
+            elif self._cuohe_triggered:
+                # 错和：亲家不变、本场不增
+                self.round_index += 1
+            else:
+                last_renchan = self._compute_last_renchan()
+                self._multi_ron_any_oya_win = False
+                self.honba = next_honba(self, last_renchan)
+                if last_renchan:
+                    self.round_index += 1
+                else:
+                    self.current_round += 1
+                    self.round_index += 1
+                    self._rotate_seats()
 
             if self.next_status == "match_end":
                 break
@@ -639,6 +717,7 @@ class RiichiGameState:
                 p.pending_daburu = False
                 p.riichi_turn = None
                 p.temp_furiten = False
+                p.temp_furiten_drawn = False
                 p.riichi_furiten = False
                 p.ryuukyoku_declared_tenpai = True
                 p.riichi_candidate_cuts = {}
@@ -687,6 +766,10 @@ class RiichiGameState:
         await self.game_server.gamestate_manager.cleanup_game_state_complete(gamestate_id=self.gamestate_id)
 
     def _assign_final_ranks(self):
+        if self.is_team_game:
+            from .doubles import assign_final_ranks
+            assign_final_ranks(self)
+            return
         if option(self, 'tie_break') == 'shared':
             # Use the pre-deposit scores: 400/300/300 rounding must not split a tie.
             tie_scores = self._riichi_final_tie_scores
@@ -703,6 +786,8 @@ class RiichiGameState:
         self._score_history_scores_before = dict(self._round_scores_before)
 
     def _append_round_score_history(self):
+        from .doubles import record_round
+        record_round(self)
         for p in self.player_list:
             delta = p.score - self._round_scores_before[p.original_player_index]
             p.score_history.append(f"+{delta}" if delta > 0 else str(delta))
@@ -804,6 +889,8 @@ class RiichiGameState:
         winner_index = self._hu_winner_index()
         oya_win = winner_index == 0 or getattr(self, "_multi_ron_any_oya_win", False)
         oya_tenpai = False
+        if self.sub_rule == 'riichi/kansai' and self.hu_class == 'ryuukyoku' and self.nagashi_mangan_winners:
+            return 0 in self.nagashi_mangan_winners
         if self.hu_class == "ryuukyoku":
             oya_tenpai = option(self, "tenpai_renchan") and self._is_ryuukyoku_tenpai(self.player_list[0])
         renchan = oya_win or (self.hu_class == "ryuukyoku" and oya_tenpai)
@@ -853,9 +940,9 @@ class RiichiGameState:
             self.multi_ron_queue = None
         elif self.hu_class in ("hu_self", "hu_first", "hu_second", "hu_third"):
             result = self.result_dict.get(self.hu_class) or {}
-            # 错和：①牌型成立但无役（no_yaku，0番不能正常和牌）②和牌番数低于起和番数。
+            # 错和：无役、实际役番不足，或含宝牌的闲家荣和等值未达起和线。
             # 两者均仅在开启错和（open_cuohe）时才允许宣告并走错和罚分流程。
-            needs_cuohe = bool(result.get("no_yaku")) or int(result.get("han", 0)) < int(self.hepai_limit)
+            needs_cuohe = not meets_win_requirements(result, self.hepai_limit, self.detailed_config['minimum_win_score'])
             if needs_cuohe and self.open_cuohe:
                 await self._settle_cuohe()
             else:
@@ -883,7 +970,7 @@ class RiichiGameState:
             )
             player_action_record_liuju(self)
         else:
-            # 荒牌流局：听牌家均分 3000 分；供托立直棒留场，先结算尚未提交的立直供托
+            # 荒牌流局：按配置分配罚符；供托立直棒留场，先结算尚未提交的立直供托
             await _accept_pending_riichi(self)
             self.hu_class = "ryuukyoku"
             changes = await self._settle_ryuukyoku()
@@ -916,7 +1003,7 @@ class RiichiGameState:
 
     async def _settle_multi_ron_sequence(self, queue: list) -> None:
         """多家荣和：一起喊荣后按 hu_first → hu_second → hu_third 顺序依次结算，每家确认后再下一家。"""
-        from .boardcast import broadcast_do_action
+        from .broadcast import broadcast_do_action
 
         self._multi_ron_any_oya_win = any(player_index == 0 for player_index, _ in queue)
         simultaneous_hu_hands = {
@@ -1001,7 +1088,12 @@ class RiichiGameState:
         score_changes = {i: 0 for i in range(len(self.player_list))}
         langyong_multiplier = None
         langyong_scored_points = None
-        if self.hu_class == "hu_self":
+        self.honba = honba_count(self)
+        kansai = self.sub_rule == 'riichi/kansai'
+        if kansai:
+            from .kansai_settlement import settle_win
+            score_changes = settle_win(self, winner_index, result)
+        elif self.hu_class == "hu_self":
             from ...game_calculation.riichi.sanma import tsumo_payments
             for i, base in tsumo_payments(score_info, winner_index, len(self.player_list), option(self, 'sanma_tsumo')).items():
                 pay = base * _mult(i) + (self.honba * 100 if apply_honba else 0)
@@ -1011,7 +1103,7 @@ class RiichiGameState:
             # 荣和：出铳家全额支付；本场棒仅第一家荣和者收取
             loser_index = self.current_player_index
             total = score_info.get("main", 0) * _mult(loser_index)
-            honba_bonus = self.honba * 300 if apply_honba else 0
+            honba_bonus = self.honba * honba_total(len(self.player_list)) if apply_honba else 0
             score_changes[loser_index] -= total + honba_bonus
             score_changes[winner_index] += total + honba_bonus
 
@@ -1046,19 +1138,37 @@ class RiichiGameState:
                 langyong_multiplier = max_mult
                 langyong_scored_points = scored
 
-        apply_pao(self, score_changes, winner_index, result, apply_honba)
+        if not kansai:
+            apply_pao(self, score_changes, winner_index, result, apply_honba)
+            apply_daiminkan_pao(self, score_changes, winner_index, result)
+        pao_liable_player_index = result.get("daiminkan_pao_liable")
+        pao_type = "大明杠岭上包付" if pao_liable_player_index is not None else None
         if langyong:
-            langyong_scored_points = score_changes[winner_index] - (self.honba * 300 if apply_honba else 0)
+            langyong_scored_points = score_changes[winner_index] - (self.honba * honba_total(len(self.player_list)) if apply_honba else 0)
 
         # 场供立直棒给予第一家荣和胜者
         collected = self.riichi_sticks if apply_riichi_sticks else 0
+        scored_points = result.get("score", 0)
+        from ...game_calculation.riichi.aotenjou import is_aotenjou_sub_rule, limit_win_payments
+        if is_aotenjou_sub_rule(self.sub_rule):
+            before_limit = score_changes[winner_index]
+            collected = limit_win_payments(
+                {p.player_index: p.score for p in self.player_list}, score_changes, winner_index, collected
+            )
+            if score_changes[winner_index] < before_limit:
+                bonus = self.honba * honba_total(len(self.player_list)) if apply_honba else 0
+                scored_points = max(0, score_changes[winner_index] - bonus)
         if apply_riichi_sticks:
             score_changes[winner_index] += collected * 1000
-            self.riichi_sticks = 0
+            self.riichi_sticks -= collected
+            from .doubles import collected_deposits
+            collected_deposits(self)
 
-        # 应用
-        for p in self.player_list:
-            p.score += score_changes[p.player_index]
+        if kansai:
+            self.player_list[winner_index].score += collected * 1000
+        else:
+            for p in self.player_list:
+                p.score += score_changes[p.player_index]
 
         if is_last_settle:
             renchan = self._compute_last_renchan()
@@ -1085,6 +1195,9 @@ class RiichiGameState:
             self.player_list[self.current_player_index].record_counter.fangchong_times += 1
             self.player_list[self.current_player_index].record_counter.fangchong_score += han
 
+        # 结算展示与牌谱使用同一份已按规则过滤的指示牌。
+        from .rule_logic import win_indicators
+        win_dora, win_ura = win_indicators(self, winner)
         # 记录
         player_action_record_hu_riichi(
             self,
@@ -1094,21 +1207,28 @@ class RiichiGameState:
             fu=fu,
             yaku=yaku,
             score_changes=[score_changes.get(i, 0) for i in range(len(self.player_list))],
-            dora_indicators=list(self.dora_indicators) + list(self.kan_dora_indicators),
-            ura_dora_indicators=list(self.ura_dora_indicators + self.ura_kan_dora_indicators) if "riichi" in self.player_list[winner_index].tag_list else [],
+            dora_indicators=win_dora,
+            ura_dora_indicators=win_ura,
             aka_count=aka_count,
             honba=self.honba,
             riichi_sticks_collected=collected,
-            scored_points=result.get("score", 0),
+            scored_points=scored_points,
+            liability_player_index=pao_liable_player_index,
+            liability_type=pao_type,
+            kansai_chips=result.get("chip_changes"), instant_kan=result.get("instant_kan", False),
         )
+
+        from .dealer_choice import prepare as prepare_dealer_choice
+        if is_last_settle:
+            prepare_dealer_choice(self, winner_index, len(yaku))
 
         await broadcast_result(
             self,
             hepai_player_index=winner_index,
             # player_to_score 按当局座位 player_index 为键（与 hepai_player_index / 客户端 indexToPosition 一致）；
-            # score_changes 按 original_player_index 为键。与国标 boardcast 约定保持一致，避免过庄后座位错位。
+            # score_changes 按 original_player_index 为键。与国标 broadcast 约定保持一致，避免过庄后座位错位。
             player_to_score={p.player_index: p.score for p in self.player_list},
-            hu_score=result.get("score", 0),
+            hu_score=scored_points,
             hu_fan=yaku,
             hu_class=self.hu_class,
             hepai_player_hand=self.player_list[winner_index].hand_tiles,
@@ -1118,13 +1238,16 @@ class RiichiGameState:
             aka_count=aka_count,
             dora_count=_count_bonus_yaku(yaku, "宝牌"),
             ura_dora_count=_count_bonus_yaku(yaku, "里宝牌"),
-            dora_indicators=list(self.dora_indicators) + list(self.kan_dora_indicators),
-            ura_dora_indicators=list(self.ura_dora_indicators + self.ura_kan_dora_indicators) if "riichi" in self.player_list[winner_index].tag_list else [],
+            dora_indicators=win_dora,
+            ura_dora_indicators=win_ura,
             honba=self.honba,
             riichi_sticks_collected=collected,
             score_changes={p.original_player_index: score_changes[p.player_index] for p in self.player_list},
             langyong_multiplier=langyong_multiplier,
             langyong_scored_points=langyong_scored_points,
+            pao_liable_player_index=pao_liable_player_index,
+            pao_type=pao_type,
+            kansai_chips=result.get("chip_changes"),
             simultaneous_hu_hands=simultaneous_hu_hands,
             skip_hand_reveal=True if skip_hand_reveal else None,
             silent=True,
@@ -1166,6 +1289,8 @@ class RiichiGameState:
             if getattr(p, 'riichi_paid_this_round', False):
                 score_changes[p.player_index] += 1000
                 self.riichi_sticks -= 1
+                from .doubles import refund_current_deposit
+                refund_current_deposit(self, p)
                 p.riichi_paid_this_round = False
 
         for p in self.player_list:
@@ -1179,12 +1304,12 @@ class RiichiGameState:
                 yaku.append("错和")
 
         self._cuohe_triggered = True
+        if self.is_team_game:
+            self.next_status = 'match_end' if self._riichi_match_should_end(True, self.current_round) else 'round_end_by_ready'
 
-        # 错和也展示宝牌/里宝指示牌：番数由 yaku 内的"宝牌*N/里宝牌*N"统计得出，立直家才显示里宝。
-        cuohe_ura_indicators = (
-            list(self.ura_dora_indicators + self.ura_kan_dora_indicators)
-            if "riichi" in self.player_list[offender_index].tag_list else []
-        )
+        # 错和展示也遵循宝牌开关，与合法和牌和计番保持一致。
+        from .rule_logic import win_indicators
+        cuohe_dora_indicators, cuohe_ura_indicators = win_indicators(self, self.player_list[offender_index])
         cuohe_dora_count = _count_bonus_yaku(yaku, "宝牌")
         cuohe_ura_count = _count_bonus_yaku(yaku, "里宝牌")
 
@@ -1196,7 +1321,7 @@ class RiichiGameState:
             fu=fu,
             yaku=yaku,
             score_changes=[score_changes.get(i, 0) for i in range(len(self.player_list))],
-            dora_indicators=list(self.dora_indicators) + list(self.kan_dora_indicators),
+            dora_indicators=cuohe_dora_indicators,
             ura_dora_indicators=cuohe_ura_indicators,
             aka_count=aka_count,
             honba=self.honba,
@@ -1210,6 +1335,7 @@ class RiichiGameState:
             # player_to_score 按当局座位 player_index 为键，score_changes 按 original_player_index 为键（与国标约定一致）。
             player_to_score={p.player_index: p.score for p in self.player_list},
             hu_score=cuohe_total_penalty,
+            next_status=self.next_status if self.is_team_game else None,
             hu_fan=yaku,
             hu_class=self.hu_class,
             hepai_player_hand=self.player_list[offender_index].hand_tiles,
@@ -1219,7 +1345,7 @@ class RiichiGameState:
             aka_count=aka_count,
             dora_count=cuohe_dora_count,
             ura_dora_count=cuohe_ura_count,
-            dora_indicators=list(self.dora_indicators) + list(self.kan_dora_indicators),
+            dora_indicators=cuohe_dora_indicators,
             ura_dora_indicators=cuohe_ura_indicators,
             honba=self.honba,
             riichi_sticks_collected=0,
@@ -1228,19 +1354,28 @@ class RiichiGameState:
         )
 
     async def _settle_ryuukyoku(self) -> Dict[int, int]:
-        """荒牌流局：听牌家均分 3000"""
+        """荒牌流局：按配置在听牌家与未听牌家之间分配罚符。"""
         for p in self.player_list:
             self.refresh_waiting_tiles(p.player_index)
         tenpai_indexes = [p.player_index for p in self.player_list if self._is_ryuukyoku_tenpai(p)]
         noten_indexes = [p.player_index for p in self.player_list if not self._is_ryuukyoku_tenpai(p)]
-        changes, self.nagashi_mangan_winners = draw_payments(self, tenpai_indexes)
-        for p in self.player_list:
-            p.score += changes[p.player_index]
+        if self.sub_rule == 'riichi/kansai':
+            from .kansai_settlement import draw
+            changes = draw(self, tenpai_indexes)
+            if self.nagashi_mangan_winners:
+                player_action_record_ryuukyoku(self, [0] * 3, list(changes.values()), 'nagashi_yakuman')
+                return changes
+        else:
+            changes, self.nagashi_mangan_winners = draw_payments(self, tenpai_indexes)
+            for p in self.player_list:
+                p.score += changes[p.player_index]
         tenpai_flags = [1 if self._is_ryuukyoku_tenpai(p) else 0 for p in self.player_list]
         player_action_record_ryuukyoku(self, tenpai_flags=tenpai_flags, score_changes=[changes.get(i, 0) for i in range(len(self.player_list))], reason="nagashi_mangan" if self.nagashi_mangan_winners else "exhaustive")
         return changes
 
     def _is_ryuukyoku_tenpai(self, player: RiichiPlayer) -> bool:
+        if self.sub_rule == 'riichi/kansai' and self.nagashi_mangan_winners:
+            return False
         if not player.waiting_tiles:
             return False
         if "riichi" in player.tag_list or "daburu_riichi" in player.tag_list:
@@ -1258,10 +1393,22 @@ class RiichiGameState:
         """
         if not option(self, "kan_dora"):
             return
+        if self.sub_rule in WASHIZU_SUB_RULES:
+            if len(self.kan_dora_indicators) >= 4:
+                return
+            from .washizu import draw_indicator
+            new_ind = draw_indicator(self)
+            self.kan_dora_indicators.append(new_ind)
+            player_action_record_new_dora(self, tile_id=new_ind)
+            if broadcast:
+                await broadcast_update_dora(self, new_indicator=new_ind, is_kan_dora=True)
+            return new_ind
         next_kan_number = len(self.kan_dora_indicators) + 1
         if next_kan_number > 4:
             return
-        if self.sub_rule == 'riichi/sanma':
+        if self.sub_rule in ('riichi/sanma', 'riichi/kansai'):
+            if self.sub_rule == 'riichi/kansai':
+                self.dead_wall_count += 2
             new_ind = self._dora_slots[next_kan_number]
             self.kan_dora_indicators.append(new_ind)
             self.ura_kan_dora_indicators.append(self._ura_slots[next_kan_number])
@@ -1341,6 +1488,18 @@ class RiichiGameState:
 
     # ========== 观战 ==========
 
+    def build_record_round_fields(self):
+        if self.sub_rule == 'riichi/kansai':
+            return {'kansai_dice': self.kansai_dice, 'dora_indicators': list(self.dora_indicators)}
+        if self.sub_rule not in WASHIZU_SUB_RULES:
+            return {}
+        return {'washizu': {
+            'version': 1,
+            'draw_limit': 70,
+            'dora_indicators': list(self.dora_indicators),
+            'dead_wall_count': self.dead_wall_count,
+        }}
+
     def complete_spectator_record(self, record):
         # 终局供托分配、实点和顺位点只在结算后写入正式牌谱，不能沿用开局缓存。
         record.setdefault('game_title', {}).update(deepcopy(self.game_record.get('game_title', {})))
@@ -1353,21 +1512,23 @@ class RiichiGameState:
         if view_player_index < 0 or view_player_index >= len(self.player_list):
             return
         from ...response import Response, GameInfo
-        from .boardcast import _build_base_game_info, _build_player_info, reconnected_send_pending_ask_for_viewer
+        from .broadcast import _build_base_game_info, _build_player_info, reconnected_send_pending_ask_for_viewer
 
         from ..public.outbound_pipe import drain_viewer
         await drain_viewer(self, view_player_index)
         viewer = self.player_list[view_player_index]
         conn = self.game_server.user_id_to_connection[spectator_user_id]
-        base = _build_base_game_info(self)
+        base = _build_base_game_info(self, view_player_index)
         infos = [_build_player_info(p, viewer.user_id, view_player_index) for p in self.player_list]
-        game_info = GameInfo(**{**base, "players_info": infos, "self_hand_tiles": None, "view_player_index": view_player_index})
-        await conn.websocket.send_json(Response(
+        from .realtime_hand import layouts_for_viewer
+        game_info = GameInfo(**{**base, "players_info": infos, "self_hand_tiles": None, "view_player_index": view_player_index,
+                               "washizu_layouts": layouts_for_viewer(self, view_player_index)})
+        await send_game_packet(self, conn.websocket, Response(
             type="gamestate/riichi/game_start",
             success=True,
             message="实时观战初始化",
             game_info=game_info,
-        ).dict(exclude_none=True))
+        ).model_dump(exclude_none=True))
         await reconnected_send_pending_ask_for_viewer(self, spectator_user_id, view_player_index)
 
     async def add_spectator(self, user_id: int, connection):

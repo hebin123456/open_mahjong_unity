@@ -46,6 +46,9 @@ public class TurnBasedGameState : GameStateBase {
                 OnGameEnd(response);
                 return true;
             case "ready_status":
+                // 准备是独立操作窗口，先同步序号，再交给可能延后显示结算的规则。
+                if (response.ready_status_info?.action_tick > 0)
+                    Clock.LastAskActionTick = response.ready_status_info.action_tick;
                 OnReadyStatus(response);
                 return true;
             default:
@@ -62,7 +65,6 @@ public class TurnBasedGameState : GameStateBase {
 
     protected virtual void OnGameStartMessage(Response response) {
         Debug.Log($"游戏开始: {response.message}");
-        AutoReconnect.OnGameRestored();
         // InitializeGame 末尾会回调 IGameState.OnGameStart(gameInfo) → OnRoundStarted
         Manager.InitializeGame(response.success, response.message, response.game_info);
     }
@@ -82,6 +84,8 @@ public class TurnBasedGameState : GameStateBase {
     // 询问
     // =====================================================================
 
+    protected virtual bool ShouldConsolidateOnHandAsk(AskHandActionGBInfo info) => true;
+
     protected virtual void OnAskHandAction(Response response) {
         Debug.Log($"收到手牌轮操作信息: {response.ask_hand_action_info}");
         AskHandActionGBInfo info = response.ask_hand_action_info;
@@ -92,8 +96,10 @@ public class TurnBasedGameState : GameStateBase {
         Clock.SetCutConstraints(info.riichi_candidate_cuts, info.forbidden_cut_tiles, info.forced_cut_tiles);
         Clock.KongCandidates = info.kong_candidates;
         OnHandAskReceived(info);
-        Manager.AskHandAction(info.remaining_time, info.player_index, info.action_list, info.deal_tile_type,
-            info.step_remaining ?? -1);
+        var budget = AskBudget(response, info.remaining_time, info.step_remaining ?? Session.RoomStepTime);
+        Manager.AskHandAction(budget.bank, info.player_index, info.action_list, info.deal_tile_type, budget.step,
+            ShouldConsolidateOnHandAsk(info));
+        if (budget.expired && Clock.IsSelfActionRequired) Clock.Timeout();
     }
 
     protected virtual void OnAskClaim(Response response) {
@@ -105,8 +111,27 @@ public class TurnBasedGameState : GameStateBase {
         // 鸣牌询问不属于任何一次手牌询问：清掉立直候选/禁切（强制切留给下一次手牌询问覆盖）
         Clock.RiichiCandidateCuts.Clear();
         Clock.ForbiddenCutTiles.Clear();
-        Manager.AskMingPaiAction(info.remaining_time, info.action_list, info.cut_tile, info.chi_candidates,
-            info.is_tactical_recheck == true, info.step_remaining ?? -1);
+        bool tactical = info.is_tactical_recheck == true;
+        var budget = AskBudget(response, info.remaining_time, tactical ? 0 : info.step_remaining ?? Session.RoomStepTime);
+        Manager.AskMingPaiAction(budget.bank, info.action_list, info.cut_tile, info.chi_candidates, tactical, budget.step);
+        if (budget.expired && Clock.IsSelfActionRequired) Clock.Timeout();
+    }
+
+    // Some families project their server clock before calling these shared UI handlers.
+    protected virtual bool AskBudgetAlreadyProjected => false;
+
+    private (int bank, int step, bool expired) AskBudget(Response response, int bank, int step) {
+        if (AskBudgetAlreadyProjected || !response.received_monotonic.HasValue) return (bank, step, false);
+        double now = (double)System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
+        var left = AgeAskBudget(bank, step, now - response.received_monotonic.Value);
+        return (left.bank, left.step, left == (0, 0) && (bank > 0 || step > 0));
+    }
+
+    internal static (int bank, int step) AgeAskBudget(int bank, int step, double elapsed) {
+        elapsed = System.Math.Max(0, elapsed);
+        double usedBank = System.Math.Max(0, elapsed - step);
+        return ((int)System.Math.Ceiling(System.Math.Max(0, bank - usedBank)),
+                (int)System.Math.Ceiling(System.Math.Max(0, step - elapsed)));
     }
 
     /// <summary>
@@ -208,6 +233,8 @@ public class TurnBasedGameState : GameStateBase {
             IsQianggang = info.is_qianggang == true,
             DeferScoreSettlement = info.defer_score_settlement == true,
             NextStatus = info.next_status,
+            SichuanGroupedEndgame = info.sichuan_grouped_endgame,
+            SichuanSettlement = info.sichuan_settlement,
             LiujuStep = info.liuju_step,
             LiujuStatus = info.liuju_status,
             LiujuHands = info.liuju_hands,
@@ -235,7 +262,7 @@ public class TurnBasedGameState : GameStateBase {
         AppendScoreboard(env);
 
         if (env.IsLiuju) {
-            Presenter.PresentLiuju("流局");
+            Presenter.PresentLiuju("流局", env.PublicBaoTile);
             return;
         }
         if (env.HuClass == "ryuukyoku") {
@@ -287,10 +314,10 @@ public class TurnBasedGameState : GameStateBase {
         }
         // 最后一张摸完会直接终局，必须从终局快照将该家余牌更新为 0。
         ApplyDuplicateRemainingTiles(info.duplicate_remaining_tiles);
-        if (!Session.IsRealtimeSpectator && !Session.IsDuplicate) {
+        if (!Session.IsRealtimeSpectator && (!Session.IsDuplicate || Session.IsTrainingDuplicate)) {
             LocalRecordStore.SavePushedDetail(info.record_detail);
         }
-        Manager.GameEnd(info.master_seed, info.commitment, info.salt, info.player_final_data);
+        Manager.GameEnd(info.master_seed, info.commitment, info.salt, info.player_final_data, info.sichuan_match);
     }
 
     protected virtual void OnReadyStatus(Response response) {
@@ -317,6 +344,19 @@ public class TurnBasedGameState : GameStateBase {
             return Clock.ForcedCutTiles.Contains(tileId);
         }
         return !Clock.ForbiddenCutTiles.Contains(tileId);
+    }
+
+    /// <summary>听牌声明统一进入选牌模式，由牌面点击提交带身份的 riichi_cut 请求。</summary>
+    public override bool TryHandleActionButtonClick(string actionType) {
+        if (actionType == "riichi_cut") {
+            RiichiCutSelectionController.Instance.EnterRiichiCutMode();
+            return true;
+        }
+        return false;
+    }
+
+    public override void OnAskWindowClosed(AskCloseReason reason) {
+        RiichiCutSelectionController.Instance?.ExitRiichiCutMode();
     }
 
     public override void OnSessionReset() {

@@ -3,24 +3,28 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// 暗杠/加杠手牌删收拢与杠后岭上摸牌走各家串行队列，保证「删牌 → 收拢 → 摸牌」顺序正确。
+/// 补花、暗杠/加杠与补摸走各家串行队列，保证「删牌 → 收拢 → 摸牌」顺序正确。
 /// 所有出牌（含普通出牌、牌谱与多张切）从第一张起入队，完整落河、收拢后再出下一张。
-/// 自由模式的结构变更按座位串行；空闲时摸牌立即入手，短收拢动画追随最新布局。
-/// 队列空闲时的普通摸牌 / 吃碰明杠等仍走 Change3DTileCoroutine，各家的队列互不阻塞。
+/// 普通对局与自由模式共用暗手增删队列；空闲摸牌立即入手，短收拢动画追随最新布局。
+/// 吃碰明杠及牌谱展开动画另行跟踪；各家的队列互不阻塞。
 /// </summary>
 public partial class Game3DManager {
     private enum HandAnimOpKind {
         RemoveCards,
         Rearrange,
+        Consolidate,
         DrawCard,
         DiscardTile,
         BuhuaTile,
         FreeMeld,
         FreeClaimRiver,
+        WashizuOrder,
         ChangshaOpenKongBatch,
         ChangshaOpenKongDiscard,
         ChangshaOpenKongRemoveHand,
         ChangshaOpenKongMeld,
+        HongqueKong,
+        DuocaiDeclareKong,
     }
 
     private sealed class HandAnimOp {
@@ -33,12 +37,16 @@ public partial class Game3DManager {
         public bool IsRiichi;
         public bool PlayCutPhysicsSound;
         public bool ConcealedDiscard;
-        public bool MergeBeforeDraw;
         public int MeldIndex;
         public int[] HandTiles;
+        public int[][] ReplacementMelds;
         public string ChangshaMeldAction;
         public HandAnimOp RiverClaim;
         public bool Completed;
+        public WashizuHandLayout WashizuLayout;
+        public System.Action AfterWork;
+        public int[] DuocaiPostBacks;
+        public bool FastForward;
     }
 
     private static readonly string[] HandAnimPlayerPositions = { "self", "left", "top", "right" };
@@ -52,7 +60,6 @@ public partial class Game3DManager {
 
     private readonly Dictionary<string, Coroutine> _handAnimProcessors = new Dictionary<string, Coroutine>();
     private int _handAnimationGeneration;
-
     private int _recordHandAnimationCount;
     private int _recordHandAnimationGeneration;
     private readonly Dictionary<string, int> _recordHandAnimationsByPlayer = new Dictionary<string, int>();
@@ -73,10 +80,11 @@ public partial class Game3DManager {
     }
 
     /// <summary>牌谱明牌的删牌、飞牌和收拢尚未结束；自动播放须等它们完成再修改下一笔手牌状态。</summary>
-    public bool HasPendingRecordHandAnimations => _recordHandAnimationCount > 0;
+    public bool HasPendingRecordHandAnimations => _recordHandAnimationCount > 0 || GameCanvas.Instance?.IsTableExchangeAnimating == true;
 
     public bool HasPendingRecordStepAnimations(string playerPosition) {
         return HasPendingHandAnimWork(playerPosition)
+            || _handDrawReflows.ContainsKey(playerPosition)
             || (_recordHandAnimationsByPlayer.TryGetValue(playerPosition, out int count) && count > 0);
     }
 
@@ -149,7 +157,8 @@ public partial class Game3DManager {
     }
 
     private void StopAllHandAnimationQueues() {
-        foreach (string position in HandAnimPlayerPositions) StopFreeDrawReflow(position, finish: false);
+        // 动画清理只取消后续动画，已经触发的短音效由 SoundManager 自然播完。
+        foreach (string position in HandAnimPlayerPositions) StopHandDrawReflow(position, finish: false);
         _handAnimationGeneration++;
         // 跳转/切局会中断嵌套动画；旧协程的 finally 不得扣减新一轮播放的计数。
         _recordHandAnimationGeneration++;
@@ -174,6 +183,12 @@ public partial class Game3DManager {
             return;
         }
         op.PlayerPosition = playerPosition;
+        if (TableCatchupMode.IsFastForwarding) {
+            op.FastForward = true;
+        }
+        op.AfterWork = DuocaiTableIndicators.CaptureHandBacks(playerPosition);
+        if(op.Kind==HandAnimOpKind.DrawCard)op.AfterWork+=DuocaiTableIndicators.CaptureVisibleDraw(playerPosition);
+        op.DuocaiPostBacks = DuocaiTableIndicators.CaptureHandBackState(playerPosition);
         _handAnimQueues[playerPosition].Enqueue(op);
         EnsureHandAnimProcessorRunning(playerPosition);
     }
@@ -200,7 +215,13 @@ public partial class Game3DManager {
         Queue<HandAnimOp> queue = _handAnimQueues[playerPosition];
         while (generation == _handAnimationGeneration && queue.Count > 0) {
             HandAnimOp op = queue.Dequeue();
+            // 轻度积压（<=15）仅快进整理类动作（Rearrange/Consolidate），保留出牌完整飞牌与音效；
+            // 仅在严重积压（>15）或处于 TableCatchupMode.IsFastForwarding 时才快进出牌等全部动作。
+            if (queue.Count > 15 || (queue.Count > 0 && (op.Kind == HandAnimOpKind.Rearrange || op.Kind == HandAnimOpKind.Consolidate))) {
+                op.FastForward = true;
+            }
             yield return ExecuteHandAnimOp(op);
+            if (generation == _handAnimationGeneration) op.AfterWork?.Invoke();
         }
         if (generation == _handAnimationGeneration) _handAnimProcessors[playerPosition] = null;
     }
@@ -210,10 +231,16 @@ public partial class Game3DManager {
         if (panel == null) {
             yield break;
         }
-        if (op.Kind != HandAnimOpKind.DrawCard || !op.MergeBeforeDraw)
-            StopFreeDrawReflow(op.PlayerPosition, finish: true);
+        if (op.Kind != HandAnimOpKind.DrawCard)
+            StopHandDrawReflow(op.PlayerPosition, finish: true);
 
         switch (op.Kind) {
+            case HandAnimOpKind.DuocaiDeclareKong:
+                RenderDuocaiDeclaredKong(op.PlayerPosition,op.RemoveCount);
+                break;
+            case HandAnimOpKind.WashizuOrder:
+                yield return AnimateWashizuRealtimeRow(op.PlayerPosition, panel, op.WashizuLayout);
+                break;
             case HandAnimOpKind.ChangshaOpenKongBatch:
                 RenderChangshaOpenKongTiles(op.PlayerPosition, op.HandTiles);
                 break;
@@ -226,27 +253,29 @@ public partial class Game3DManager {
             case HandAnimOpKind.ChangshaOpenKongMeld:
                 StartMeldPresentation(op.ChangshaMeldAction, op.PlayerPosition, op.CombinationMask);
                 break;
+            case HandAnimOpKind.HongqueKong:
+                yield return HongqueKongFromQueue(panel, op);
+                break;
             case HandAnimOpKind.RemoveCards:
                 yield return RemoveHandCardsFromQueue(panel.cardsPosition, op);
                 break;
             case HandAnimOpKind.Rearrange:
-                yield return Rearrange3DCardsWithAnimation(panel.cardsPosition);
+                yield return Rearrange3DCardsWithAnimation(panel.cardsPosition, op.FastForward);
+                break;
+            case HandAnimOpKind.Consolidate:
+                yield return ConsolidateHandFromQueue(op.PlayerPosition, panel);
                 break;
             case HandAnimOpKind.DrawCard:
                 if (op.PlayerPosition == "self") {
                     yield break;
                 }
-                if (op.MergeBeforeDraw) {
-                    PlayFreeDrawReflow(op.PlayerPosition);
-                    break;
-                }
-                yield return Get3DTileCoroutine(op.PlayerPosition, "get");
+                PlayHandDrawReflow(op.PlayerPosition);
                 break;
             case HandAnimOpKind.DiscardTile:
                 yield return DiscardTileFromQueue(panel, op);
                 break;
             case HandAnimOpKind.BuhuaTile:
-                yield return Change3DTileCoroutine("Buhua", op.TileId, 0, op.PlayerPosition, op.CutClass, null);
+                yield return Change3DTileCoroutine("Buhua", op.TileId, 0, op.PlayerPosition, op.CutClass, null, concealedDiscard: op.ConcealedDiscard);
                 break;
             case HandAnimOpKind.FreeMeld:
                 yield return FreeMeldFromQueue(panel, op);
@@ -260,7 +289,7 @@ public partial class Game3DManager {
 
     /// <summary>仅为服务器已确认的新副露播放动画；固定本次组号，连续广播不会串到末组。</summary>
     public void PlayFreeMeld(string playerPosition, int[] mask, int meldIndex, int[] handTiles,
-        string discarderPosition, int claimedTile) {
+        string discarderPosition, int claimedTile, int[][] replacementMelds = null) {
         if (mask == null || handTiles == null || meldIndex < 0) return;
         if (!IsHandAnimPlayer(playerPosition)) return;
         var op = new HandAnimOp {
@@ -268,6 +297,7 @@ public partial class Game3DManager {
             CombinationMask = (int[])mask.Clone(),
             MeldIndex = meldIndex,
             HandTiles = (int[])handTiles.Clone(),
+            ReplacementMelds = replacementMelds,
         };
         // 认牌也排进出牌者队列：在其上一张落河后、下一张出牌前回收，避免自由操作覆盖末张登记。
         if (IsHandAnimPlayer(discarderPosition) && claimedTile > 0) {
@@ -303,37 +333,49 @@ public partial class Game3DManager {
             if (generation != _handAnimationGeneration) yield break;
         }
 
-        yield return ActionAnimationCoroutine(op.PlayerPosition, FreeActionWords.Meld, op.CombinationMask, true, op.MeldIndex);
+        if (op.ReplacementMelds != null) {
+            EnsureMeldGroups(panel, op.ReplacementMelds.Length);
+            foreach (Transform group in panel.combination3DObjects) {
+                if (group == null) continue;
+                for (int i = group.childCount - 1; i >= 0; i--)
+                    MahjongObjectPool.Instance.Return(-1, group.GetChild(i).gameObject);
+            }
+            SetCombinationLastSlotWidth(op.PlayerPosition, 0f);
+            StoreCombinationCursor(op.PlayerPosition, panel.combinationsPosition.position);
+            for (int i = 0; i < op.ReplacementMelds.Length; i++)
+                yield return ActionAnimationCoroutine(op.PlayerPosition, FreeActionWords.Meld, op.ReplacementMelds[i], false, i);
+        } else {
+            yield return ActionAnimationCoroutine(op.PlayerPosition, FreeActionWords.Meld, op.CombinationMask, true, op.MeldIndex);
+        }
         if (generation != _handAnimationGeneration) yield break;
-        yield return Rearrange3DCardsWithAnimation(panel.cardsPosition);
+        yield return Rearrange3DCardsWithAnimation(panel.cardsPosition, op.FastForward);
     }
 
-    /// <summary>自由模式的他家摸牌、切牌和补花共用队列，避免旧摸牌尚未收拢就增删下一张。</summary>
-    private bool TryEnqueueFreeHandChange(string actionType, int tileId, string playerPosition,
-        bool cutClass, bool isRiichi, bool playCutPhysicsSound, bool concealedDiscard = false) {
-        if (FreeGameState.Active == null || playerPosition == "self" || !IsHandAnimPlayer(playerPosition)
+    /// <summary>各规则的暗手摸牌、补花共用逐家队列；补花的旧收拢不能吞入下一张摸牌。</summary>
+    private bool TryEnqueueHandDrawOrFlower(string actionType, int tileId, string playerPosition,
+        bool cutClass, bool concealedDiscard) {
+        if (playerPosition == "self" || !IsHandAnimPlayer(playerPosition)
                 || IsRecordShowCardsModeActive()) return false;
 
         switch (actionType) {
             case "GetCard":
                 if (!HasPendingHandAnimWork(playerPosition)) {
-                    PlayFreeDrawReflow(playerPosition);
+                    PlayHandDrawReflow(playerPosition);
+                    DuocaiTableIndicators.CaptureHandBacks(playerPosition)?.Invoke();
+                    DuocaiTableIndicators.CaptureVisibleDraw(playerPosition)?.Invoke();
                     return true;
                 }
                 EnqueueHandAnimOp(playerPosition, new HandAnimOp {
                     Kind = HandAnimOpKind.DrawCard,
                     TileId = tileId,
-                    MergeBeforeDraw = true,
                 });
-                return true;
-            case "Discard":
-                EnqueueDiscardHandWork(playerPosition, tileId, cutClass, isRiichi, playCutPhysicsSound);
                 return true;
             case "Buhua":
                 EnqueueHandAnimOp(playerPosition, new HandAnimOp {
                     Kind = HandAnimOpKind.BuhuaTile,
                     TileId = tileId,
                     CutClass = cutClass,
+                    ConcealedDiscard = concealedDiscard,
                 });
                 return true;
             default:
@@ -346,13 +388,13 @@ public partial class Game3DManager {
             yield return RemoveSelfHandCardsCoroutine(cardPosition, op.RemoveCount, op.CutClass, op.TileId, op.CombinationMask, skipRearrange: true, op.PlayerPosition);
         }
         else {
-            yield return RemoveHandCardsCoroutine(cardPosition, op.RemoveCount, op.CutClass, op.TileId, op.CombinationMask, skipRearrange: true, op.PlayerPosition);
+            yield return RemoveHandCardsCoroutine(cardPosition, op.RemoveCount, op.CutClass, op.TileId, op.CombinationMask, skipRearrange: true, op.PlayerPosition, op.DuocaiPostBacks);
         }
     }
 
     private IEnumerator DiscardTileFromQueue(PosPanel3D panel, HandAnimOp op) {
         if (IsRecordShowCardsModeActive() && op.PlayerPosition != "self") {
-            yield return RecordDiscardShowCardsCoroutine(op.PlayerPosition, op.TileId, op.CutClass, op.IsRiichi, op.ConcealedDiscard);
+            yield return RecordDiscardShowCardsCoroutine(op.PlayerPosition, op.TileId, op.CutClass, op.IsRiichi, op.ConcealedDiscard, op.PlayCutPhysicsSound);
             yield break;
         }
 
@@ -360,17 +402,16 @@ public partial class Game3DManager {
             yield return RemoveSelfHandCardsCoroutine(panel.cardsPosition, 1, op.CutClass, op.TileId, null, skipRearrange: true, op.PlayerPosition);
         }
         else {
-            yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, op.CutClass, op.TileId, null, skipRearrange: true, op.PlayerPosition);
-        }
-        if (op.PlayCutPhysicsSound) {
-            SoundManager.Instance.PlayPhysicsSound("cut");
+            yield return RemoveHandCardsCoroutine(panel.cardsPosition, 1, op.CutClass, op.TileId, null, skipRearrange: true, op.PlayerPosition, op.DuocaiPostBacks);
         }
         bool moqieGrayOnDiscard = ShouldApplyMoqieDiscardGray(op.CutClass);
-        yield return Set3DTileCoroutine(op.ConcealedDiscard ? 0 : op.TileId, panel.discardsPosition, "Discard", op.PlayerPosition, moqieGrayOnDiscard, isRiichi: op.IsRiichi);
-        if (op.PlayerPosition != "self" && DiscardSettlePauseSec > 0f) {
+        bool fastForward = op.FastForward;
+        if (op.PlayCutPhysicsSound && !fastForward) PlayDiscardSound(op.PlayerPosition, op.IsRiichi);
+        yield return Set3DTileCoroutine(op.ConcealedDiscard ? 0 : op.TileId, panel.discardsPosition, "Discard", op.PlayerPosition, moqieGrayOnDiscard, isRiichi: op.IsRiichi, fastForward: op.FastForward);
+        if (!fastForward && op.PlayerPosition != "self" && DiscardSettlePauseSec > 0f) {
             yield return new WaitForSeconds(DiscardSettlePauseSec);
         }
-        yield return Rearrange3DCardsWithAnimation(panel.cardsPosition);
+        yield return Rearrange3DCardsWithAnimation(panel.cardsPosition, op.FastForward);
     }
 
     private void EnqueueAnkanHandWork(string playerPosition, int[] combinationMask, bool isMoGang = false, int angangTileId = 0) {
@@ -527,29 +568,30 @@ public partial class Game3DManager {
         yield return ActionAnimationCoroutine(playerPosition, actionType, combinationMask, true);
     }
 
-    private IEnumerator RecordDiscardShowCardsCoroutine(string playerPosition, int tileId, bool fromDrawSlot, bool isRiichi, bool concealedDiscard = false) {
-        return TrackRecordHandAnimation(RecordDiscardShowCardsCore(playerPosition, tileId, fromDrawSlot, isRiichi, concealedDiscard), playerPosition);
+    private IEnumerator RecordDiscardShowCardsCoroutine(string playerPosition, int tileId, bool fromDrawSlot, bool isRiichi, bool concealedDiscard = false, bool playCutPhysicsSound = false) {
+        return TrackRecordHandAnimation(RecordDiscardShowCardsCore(playerPosition, tileId, fromDrawSlot, isRiichi, concealedDiscard, playCutPhysicsSound), playerPosition);
     }
 
-    private IEnumerator RecordDiscardShowCardsCore(string playerPosition, int tileId, bool fromDrawSlot, bool isRiichi, bool concealedDiscard = false) {
+    private IEnumerator RecordDiscardShowCardsCore(string playerPosition, int tileId, bool fromDrawSlot, bool isRiichi, bool concealedDiscard = false, bool playCutPhysicsSound = false) {
         PosPanel3D panel = GetPosPanel(playerPosition);
         yield return RemoveRecordShowHandCardCoroutine(panel.ShowCardsPosition, tileId, fromDrawSlot, playerPosition);
         if (fromDrawSlot) {
             ClearRecordPlayerDrawSlotState(playerPosition);
         }
         bool moqieGrayOnDiscard = ShouldApplyMoqieDiscardGray(fromDrawSlot);
+        if (playCutPhysicsSound) PlayDiscardSound(playerPosition, isRiichi);
         yield return Set3DTileCoroutine(concealedDiscard ? 0 : tileId, panel.discardsPosition, "Discard", playerPosition, moqieGrayOnDiscard, isRiichi: isRiichi);
         yield return RearrangeRecordShowMergeAllWithAnimation(panel.ShowCardsPosition, playerPosition);
     }
 
-    private IEnumerator RecordBuhuaShowCardsCoroutine(string playerPosition, int tileId, bool fromDrawSlot) {
+    private IEnumerator RecordBuhuaShowCardsCoroutine(string playerPosition, int tileId, bool fromDrawSlot, bool concealed) {
         int generation = _handAnimationGeneration;
         PosPanel3D panel = GetPosPanel(playerPosition);
         yield return RemoveRecordShowHandCardCoroutine(panel.ShowCardsPosition, tileId, fromDrawSlot, playerPosition);
         if (fromDrawSlot) {
             ClearRecordPlayerDrawSlotState(playerPosition);
         }
-        yield return Set3DTileCoroutine(tileId, panel.buhuaPosition, "Buhua", playerPosition);
+        yield return Set3DTileCoroutine(concealed ? 0 : tileId, panel.buhuaPosition, "Buhua", playerPosition);
         if (!fromDrawSlot) {
             yield return FinishBuhuaHandRearrange(playerPosition,
                 RearrangeRecordShowMergeAllWithAnimation(panel.ShowCardsPosition, playerPosition), generation);
@@ -591,9 +633,10 @@ public partial class Game3DManager {
     }
 
     private void StartHandRearrange(string playerPosition) {
+        StopHandDrawReflow(playerPosition, finish: true);
         PosPanel3D panel = GetPosPanel(playerPosition);
         if (panel != null) {
-            StartCoroutine(Rearrange3DCardsWithAnimation(panel.cardsPosition));
+            StartCoroutine(TrackRecordHandAnimation(Rearrange3DCardsWithAnimation(panel.cardsPosition), playerPosition));
         }
     }
 

@@ -3,29 +3,29 @@
     class="scoreboard-layer"
     role="dialog"
     aria-modal="true"
-    aria-label="计分板"
+    :aria-label="tr('计分板')"
     @click.self="$emit('close')"
   >
     <section class="scoreboard-panel">
       <header class="scoreboard-panel__header">
-        <h2>计分板</h2>
-        <button type="button" aria-label="关闭计分板" @click="$emit('close')">×</button>
+        <h2>{{ tr('计分板') }}</h2>
+        <button type="button" :aria-label="tr('关闭计分板')" @click="$emit('close')">×</button>
       </header>
 
       <div class="scoreboard-panel__scroll">
         <table class="scoreboard-table">
           <thead>
             <tr>
-              <th rowspan="2" class="scoreboard-table__round">局数</th>
-              <th rowspan="2" class="scoreboard-table__fan">主番</th>
+              <th rowspan="2" class="scoreboard-table__round">{{ tr('局数') }}</th>
+              <th rowspan="2" class="scoreboard-table__fan">{{ tr('主番') }}</th>
               <th v-for="player in orderedPlayers" :key="player.player_index" colspan="2" data-no-translate>
                 {{ player.username || `#${player.user_id}` }}
               </th>
             </tr>
             <tr>
               <template v-for="player in orderedPlayers" :key="`sub-${player.player_index}`">
-                <th>本局</th>
-                <th>分值</th>
+                <th>{{ tr('本局') }}</th>
+                <th>{{ tr('分值') }}</th>
               </template>
             </tr>
           </thead>
@@ -39,16 +39,14 @@
               @keydown.enter="selectable && !row.predicted && $emit('select-row', row.sourceIndex)"
             >
               <th>{{ row.roundLabel }}</th>
-              <td>{{ row.predicted ? '' : (row.mainFan || '—') }}</td>
+              <td>{{ row.predicted ? '' : translateFanName(row.mainFan || '—', locale, rule) }}</td>
               <template v-for="cell in row.players" :key="`${row.key}-${cell.seat}`">
                 <td :class="scoreClass(cell.deltaValue)">{{ cell.delta }}</td>
                 <td>{{ cell.total }}</td>
               </template>
             </tr>
             <tr v-if="!rows.length">
-              <td class="scoreboard-table__empty" :colspan="2 + orderedPlayers.length * 2">
-                尚无结算记录
-              </td>
+              <td class="scoreboard-table__empty" :colspan="2 + orderedPlayers.length * 2">{{ tr('尚无结算记录') }}</td>
             </tr>
           </tbody>
         </table>
@@ -60,10 +58,12 @@
 <script setup>
 import { computed } from 'vue'
 import { locale, roundLabelKey, tr } from '@/i18n'
+import { translateFanName } from '@/i18n/fanNames'
 
 const props = defineProps({
   players: { type: Array, default: () => [] },
   settlements: { type: Array, default: () => [] },
+  rule: { type: String, default: 'guobiao' },
   selectable: { type: Boolean, default: false },
   roundLabelFormat: { type: String, default: 'wind-seat' },
   roundLabeler: { type: Function, default: null },
@@ -274,11 +274,11 @@ const rows = computed(() => {
 }
 .scoreboard-table__empty { height: 88px !important; color: #444; }
 
-.scoreboard-panel:lang(fr) { max-height: min(100%, 660px); }
-.scoreboard-table:lang(fr) { min-width: 920px; }
-.scoreboard-table:lang(fr) .scoreboard-table__fan { width: 210px; }
-.scoreboard-table:lang(fr) th,
-.scoreboard-table:lang(fr) td {
+.scoreboard-panel:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) { max-height: min(100%, 660px); }
+.scoreboard-table:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) { min-width: 920px; }
+.scoreboard-table:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) .scoreboard-table__fan { width: 210px; }
+.scoreboard-table:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) th,
+.scoreboard-table:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) td {
   padding: 5px 6px;
   line-height: 1.35;
   white-space: normal;
@@ -286,6 +286,6 @@ const rows = computed(() => {
 }
 
 @media (max-width: 860px) {
-  .scoreboard-layer:lang(fr) { position: fixed; }
+  .scoreboard-layer:is(:lang(fr), :lang(de), :lang(ru), :lang(es)) { position: fixed; }
 }
 </style>

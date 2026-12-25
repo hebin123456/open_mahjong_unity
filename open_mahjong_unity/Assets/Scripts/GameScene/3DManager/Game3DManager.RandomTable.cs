@@ -96,7 +96,7 @@ public partial class Game3DManager : MonoBehaviour
         if (playerPosition == "self")
         {
             // 自家：明牌立姿，按牌面排序，沿 RightDirection 排列
-            closedHand.Sort(TileIdOrder.Comparer);
+            TileIdOrder.SortHand(closedHand);
             Vector3 direction = RightDirection.normalized;
             Quaternion rotation = SelfHandStandingRotation();
             for (int i = 0; i < closedHand.Count; i++)
@@ -105,7 +105,7 @@ public partial class Game3DManager : MonoBehaviour
                 spawn = PlaceTileOnTable(spawn, rotation);
                 GameObject cardObj = MahjongObjectPool.Instance.Spawn(closedHand[i], spawn, rotation);
                 if (cardObj == null) continue;
-                cardObj.transform.SetParent(cardsPosition, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, cardsPosition);
             }
             return;
         }
@@ -123,7 +123,7 @@ public partial class Game3DManager : MonoBehaviour
             spawn = PlaceTileOnTable(spawn, backRotation);
             GameObject cardObj = MahjongObjectPool.Instance.SpawnBlankTile(spawn, backRotation);
             if (cardObj == null) continue;
-            cardObj.transform.SetParent(cardsPosition, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, cardsPosition);
         }
     }
 
@@ -224,7 +224,7 @@ public partial class Game3DManager : MonoBehaviour
                     continue;
                 }
                 Card3DHoverManager.Instance.RegisterCard(cardObj, tileId);
-                cardObj.transform.SetParent(setParent, worldPositionStays: true);
+                TableWorldObjectMount.AttachPreservingWorld(cardObj.transform, setParent);
                 MahjongObjectPool.Instance.RefreshTileCollider(cardObj);
                 Tile3D tile3D = cardObj.GetComponent<Tile3D>();
                 tile3D?.ApplyCombinationPeekState(tileId, sign);
@@ -330,7 +330,8 @@ public partial class Game3DManager : MonoBehaviour
         // 吃：同花色连续三张（40%）
         if (roll >= 60 && TryTakeChi(counts, rng, out List<int> chi))
         {
-            return new List<int> { 0, chi[0], 1, chi[1], 0, chi[2] };
+            // 吃牌只能来自上家，横牌放在上家一端；中间横置表示对家来牌。
+            return new List<int> { 1, chi[0], 0, chi[1], 0, chi[2] };
         }
 
         // 杠：四张同牌（15%）

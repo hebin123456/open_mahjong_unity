@@ -3,6 +3,8 @@
 import type { WaitInfoData } from './WaitDisplay'
 
 export interface MeldSnapshot {
+  duocai_code?: string
+  duocai_physical?: number[]
   /** Physical face/mask pairs, used by fixed tile mappings such as Wenzhou white dragon. */
   physical_mask?: number[]
   /** Heterogeneous special kong: preserve actual tiles and declared substitutions. */
@@ -22,6 +24,7 @@ export interface MeldSnapshot {
 
 export interface SeatSnapshot {
   seat_index: number
+  dingque_suit?: number
   duplicate_remaining_tile_count?: number
   score: number
   afk: boolean
@@ -34,9 +37,15 @@ export interface SeatSnapshot {
   voice_id?: number
   discard_pile: number[]
   discard_drawn_flags?: boolean[]
+  discard_blue_flags?: boolean[]
   melds: MeldSnapshot[]
   flower_tiles?: number[]
+  /** Public kong replacement tiles, kept separate from the concealed hand. */
+  public_kong_tiles?: number[]
+  /** Explicit open hand, independent of the replay viewer reveal toggle. */
+  hand_revealed?: boolean
   hand_tiles?: number[]
+  reserved_hand_tile?: number
   drawn_tile?: number | null
 }
 
@@ -49,6 +58,7 @@ export interface ViewerAction {
 }
 
 export interface ViewerSnapshot {
+  forbidden_discard_tiles?: number[]
   seat_index: number
   pending?: string
   decision_timer_ms: number | null
@@ -93,4 +103,6 @@ export interface ActiveSessionSnapshot {
     scores?: number[]
   } | null
   reveal_all_hands?: boolean
+  /** Physical joker ids in the same encoding as hand_tiles; presentation only. */
+  hand_joker_tiles?: number[]
 }

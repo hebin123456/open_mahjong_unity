@@ -16,12 +16,26 @@ class MultiQueueTests(unittest.IsolatedAsyncioTestCase):
             room_manager=SimpleNamespace(rooms={}, event_seating_users=set()),
             db_manager=SimpleNamespace(get_rank_data=Mock(return_value={"guobiao_rank": "四段"}), get_user_sponsor_mcrpl=Mock(return_value={"is_beginner_qualified": True,"is_intermediate_qualified":True,"is_advanced_qualified":True,"is_mcrpl_qualified":True})),
         )
+        self.server.db_manager.active_account_bans = Mock(return_value={})
         self.manager = self.server.match_manager = MatchManager(self.server)
         self.manager._start_game = AsyncMock()
         self.a, self.b, self.c = ALL_QUEUE_TYPES[:3]
 
     async def join(self, uid, queue):
         return await self.manager.join_queue(str(uid), queue)
+
+    async def test_ban_after_join_removes_all_queues_before_commit(self):
+        await self.join(1, self.a)
+        await self.join(1, self.b)
+        self.server.db_manager.active_account_bans.side_effect = lambda users, types: {1: 'match'} if 1 in users else {}
+        for uid in (2, 3, 4):
+            await self.join(uid, self.a)
+        self.assertNotIn(1, self.manager.user_to_queues)
+        self.assertFalse(self.manager.committed_users)
+        self.assertFalse((await self.join(1, self.a)).success)
+        self.server.db_manager.active_account_bans.side_effect = None
+        self.assertTrue((await self.join(1, self.a)).success)
+        self.assertEqual(self.manager.committed_users, {1, 2, 3, 4})
 
     async def test_additive_idempotent_and_limit(self):
         for q in ALL_QUEUE_TYPES[:4]:
@@ -154,7 +168,7 @@ class MultiQueueTests(unittest.IsolatedAsyncioTestCase):
         ws = SimpleNamespace(send_json=AsyncMock())
         await handle_match_message(self.server, "1", {"type": "match/get_queue_status"}, ws)
         self.assertEqual(ws.send_json.call_args.args[0]["match_rule_player_counts"],
-                         {"guobiao": 14, "riichi": 5, "qingque": 0, "sichuan": 0, "riichi_sanma": 0, "sichuan_xueliu_exchange": 0})
+                         {"guobiao": 14, "riichi": 5, "qingque": 0, "sichuan": 0, "riichi_sanma": 0, "sichuan_xueliu_exchange": 0, "hongque": 0, "sichuan_doubles": 0})
         self.assertEqual(self.manager.get_queue_status()[self.b]["waiting"], 2)
         self.manager.player_disconnect(1)
         self.assertEqual(self.manager.get_rule_player_counts()["guobiao"], 13)

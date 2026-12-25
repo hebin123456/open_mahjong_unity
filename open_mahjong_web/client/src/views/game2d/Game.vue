@@ -1,8 +1,8 @@
 <template>
-  <div v-if="!session.player && !session.restoring" class="game-blocked">
+  <div v-if="!demo && !session.player && !session.restoring" class="game-blocked">
     <div class="game-blocked-card">
       <h1>需要先登录</h1>
-      <p>登录后才能恢复或进入国标对局。</p>
+    <p>登录后才能恢复或进入 2D 对局。</p>
       <div class="game-blocked-actions">
         <button type="button" @click="router.push('/2d')">返回大厅</button>
         <button type="button" @click="session.init()">重新检查</button>
@@ -60,7 +60,12 @@
                 </div>
               </div>
               <div v-if="!sceneReady || !hasSnapshot" class="game-loading">
-                {{ sceneReady ? '等待服务端恢复国标牌局…' : '正在加载中…' }}
+                {{ sceneReady ? '等待服务端恢复牌局…' : '正在加载中…' }}
+              </div>
+              <div v-if="exchangeSelectionActive" class="game-exchange-selection">
+                <span>已选 {{ exchangeSelection.length }} 张</span>
+                <button type="button" :disabled="exchangeSelection.length !== 3" @click="scene?.confirmExchangeSelection()">{{ discardThree ? '确认弃三张' : '确认换三张' }}</button>
+                <button type="button" @click="scene?.cancelExchangeSelection()">重新选择</button>
               </div>
 
               <GameScoreboardPanel
@@ -73,7 +78,9 @@
               <GameVotePanel
                 :info="voteInfo"
                 :players="sidebarPlayers"
-                :self-seat="selfSeat"
+                :self-seat="voteSeat"
+                :interactive="voteAvailable"
+                :pending="votePending"
                 :countdown="voteCountdown"
                 @respond="sendVoteResponse"
                 @resume="sendVoteResume"
@@ -225,12 +232,19 @@
 
                     <div
                       class="end-result-total"
-                      aria-label="总番数"
+                      :aria-label="translateRuleText('总番数', locale, resultRule)"
                       :class="{ 'is-visible': showResultTotal }"
                     >
                       <div class="end-result-total__line">
                         <span class="end-result-total__method">{{ winMethodLabel }}</span>
-                        <strong>{{ roundResult.hu_score ?? 0 }}</strong><span>番</span>
+                        <strong>{{ roundResult.hu_score ?? 0 }}</strong><span>{{ formatFanUnit(roundResult.hu_score ?? 0, locale, resultRule) }}</span>
+                      </div>
+                      <div v-if="roundResult.variant_winners?.length > 1" class="end-result-additional-winners">
+                        <div v-for="winner in roundResult.variant_winners.slice(1)" :key="winner.player">
+                          <strong data-no-translate>{{ playerName(winner.player) }}</strong>
+                          <span>{{ winner.points }} 分</span>
+                          <span>{{ winner.fan_entries.map(fan => fan.name).join(' · ') }}</span>
+                        </div>
                       </div>
                     </div>
 
@@ -244,7 +258,8 @@
                           {
                             'is-ready': !isMatchEndRoundResult && slot.player?.ready,
                             'is-winner': slot.player
-                              && slot.player.player_index === roundResult.hepai_player_index,
+                              && (slot.player.player_index === roundResult.hepai_player_index
+                                || roundResult.variant_winners?.some(winner => winner.player === slot.player.player_index)),
                           },
                         ]"
                       >
@@ -268,7 +283,7 @@
                       v-if="showReadyButton"
                       type="button"
                       class="end-result-ready-button"
-                      :disabled="!isMatchEndRoundResult && readySent"
+                      :disabled="!isMatchEndRoundResult && (voteSuspended || readySent || readyPending)"
                       @click="confirmRoundResult"
                     >
                       {{ readyButtonLabel }}
@@ -280,7 +295,7 @@
 
             <!-- 桌布内侧右侧轨：在 stage-shell 边框内，占用桌布空间而非盖住牌面 -->
             <aside class="game-felt-rail">
-              <div v-if="isCustomRoom" class="game-felt-rail__section game-vote-start">
+              <div v-if="isCustomRoom && !finalResult" class="game-felt-rail__section game-vote-start">
                 <button
                   type="button"
                   class="scene-appearance-toggle__button game-vote-start__button"
@@ -405,8 +420,20 @@
               </div>
 
               <div class="game-felt-rail__section game-fan-table-trigger">
-                <GuobiaoFanTable />
+                <GuobiaoFanTable :interface-theme="appearance.interfaceTheme" />
               </div>
+              <template v-if="demo">
+                <div class="game-felt-rail__section">
+                  <button type="button" class="scene-appearance-toggle__button" :disabled="!sceneReady" @click="randomizeDemoTable">
+                    随机牌桌
+                  </button>
+                </div>
+                <div class="game-felt-rail__section">
+                  <button type="button" class="scene-appearance-toggle__button game-demo-exit-button" @click="exitDemoTable">
+                    退出牌桌
+                  </button>
+                </div>
+              </template>
             </aside>
           </div>
         </div>
@@ -415,7 +442,7 @@
 
     <el-dialog
       :model-value="Boolean(finalResult)"
-      title="国标排位结束"
+      :title="`${ruleTitle}排位结束`"
       :show-close="false"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -436,6 +463,7 @@
 </template>
 
 <script setup>
+import { huahunFanPoints } from "../../utils/guobiaoHuahun.js"
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -446,11 +474,15 @@ import GamePlaySettingsPanel from './GamePlaySettingsPanel.vue'
 import GameTileSkipPanel from './GameTileSkipPanel.vue'
 import GameScoreboardPanel from './GameScoreboardPanel.vue'
 import GameVotePanel from './GameVotePanel.vue'
+import { useRoomVote } from '@/game2d/salasasa/roomVote'
 import GuobiaoFanTable from '@/components/GuobiaoFanTable.vue'
 import { useGame2dSessionStore } from '@/stores/game2dSession'
 import { MahjongScene } from '@/game2d/game/scene/MahjongScene'
+import { createDemoState, demoSnapshot, applyDemoInput, advanceDemoTurn, DEMO_PLAYERS } from '@/game2d/demo/tableDemo'
 import { GAME_SOUND_ASSETS, getPreloadedSoundUrl } from '@/game2d/game/resources'
 import { SalasasaGameAdapter } from '@/game2d/salasasa/gameAdapter'
+import { SalasasaVariantSceneAdapter } from '@/game2d/salasasa/variantSceneAdapter'
+import { tableRule } from '@/game2d/salasasa/rankedQueues'
 import { salasasaClient } from '@/game2d/salasasa/client'
 import { saveLocalGameRecord } from '@/utils/localGameRecordStore'
 import {
@@ -469,7 +501,7 @@ import {
 import { DEFAULT_SCENE_APPEARANCE, MAX_TILE_COVER_COLORS, normalizeSceneAppearanceSettings } from '@/game2d/lib/sceneAppearance'
 import { formatFanField, resolveFanLabel } from '@/constants/guessFanCatalog'
 import { lanshiFanPoints } from '@/game2d/calc/guobiao/lanshiV4'
-import { formatFanCount, translateFanName } from '@/i18n/fanNames'
+import { formatFanCount, formatFanUnit, translateFanName, translateRuleText } from '@/i18n/fanNames'
 import { locale, tr } from '@/i18n'
 import {
   buildSettlementMeldGroups,
@@ -478,6 +510,7 @@ import {
 } from '@/game2d/lib/settlementHand'
 import { mmcrFaceId, salasasaFaceId, tileFaceAssetUrl } from '@/game2d/lib/tileFaceAsset'
 import { shouldShowTileLabels } from '@/game2d/lib/tileLabels'
+import { relativeSeat } from '@/game2d/lib/seatLayout.js'
 import {
   clearStoredSceneBackgroundImage,
   loadStoredSceneBackgroundImage,
@@ -490,13 +523,18 @@ const HU_FAN_REVEAL_INTERVAL_MS = 500
 const HU_BEFORE_TOTAL_MS = 500
 const HU_CONFIRM_COUNTDOWN_SEC = 8
 
+const props = defineProps({ demo: Boolean, demoScenario: { type: String, default: 'random' } })
 const router = useRouter()
 const session = useGame2dSessionStore()
 const stageElement = ref(null)
 const sceneReady = ref(false)
 const hasSnapshot = ref(false)
 const roundResult = ref(null)
+const exchangeSelection = ref([])
+const exchangeSelectionActive = ref(false)
+const discardThree = ref(false)
 const readySent = ref(false)
+const readyPending = ref(false)
 const readyStatus = ref({})
 const resultContentVisible = ref(true)
 const finalResult = ref(null)
@@ -508,9 +546,6 @@ const ratingsExpanded = ref(false)
 const scoreboardOpen = ref(false)
 const scoreboardSettlements = ref([])
 const roomType = ref('')
-const voteInfo = ref(null)
-const voteCountdown = ref(0)
-const voteStartPending = ref(false)
 const sidebarPlayers = ref([])
 const volume = ref(loadStoredVolume())
 const appearance = ref(loadStoredSceneAppearance())
@@ -521,6 +556,9 @@ const reconnectPromptOpen = ref(false)
 let reconnectApproved = false
 let leavingActiveGame = false
 const backgroundImageLoading = ref(true)
+const ruleTitle = computed(() => ({
+  guobiao: '国标', riichi: '立直', qingque: '青雀', hongque: '虹雀', sichuan: '川麻',
+}[session.liveRule] ?? '麻将'))
 
 /** Staged win reveal: how many fan rows are visible. */
 const revealedFanCount = ref(0)
@@ -529,6 +567,8 @@ const showReadyButton = ref(false)
 const readyCountdown = ref(0)
 
 let scene = null
+let demoState = props.demo ? createDemoState(props.demoScenario === 'claim' ? 'claim' : props.demoScenario === 'discard' ? 'discard' : 'random') : null
+let demoTurnTimer = null
 let adapter = null
 let unsubscribe = null
 let mounted = false
@@ -540,7 +580,6 @@ let pendingGameResponses = []
 let resultTimers = []
 /** Invalidates pending reveal/countdown timers without relying on reactive Proxy identity. */
 let resultRevealToken = 0
-let voteCountdownTimer = null
 
 /** 国标局中错和：结算 ready 后服务端不回发新局快照，而是直接续打。 */
 let pendingCuoheResume = null
@@ -593,6 +632,7 @@ function clearRoundResultUi() {
   resetWinRevealState()
   resultContentVisible.value = true
   readySent.value = false
+  readyPending.value = false
   pendingCuoheResume = null
 }
 
@@ -612,7 +652,7 @@ function resumeAfterCuoheIfPending(targetScene) {
  * @param {object} result
  * @param {import('@/game2d/game/scene/MahjongScene').MahjongScene} targetScene
  */
-function revealRoundResultAfterHand(result, targetScene) {
+function revealRoundResultAfterHand(result, targetScene, restoring = false) {
   clearResultTimers()
   roundResult.value = null
   resetWinRevealState()
@@ -620,6 +660,13 @@ function revealRoundResultAfterHand(result, targetScene) {
   const token = ++resultRevealToken
 
   const isDraw = result?.hepai_player_index == null
+  if (restoring) {
+    roundResult.value = result
+    revealedFanCount.value = result.hu_fan?.length ?? 0
+    showResultTotal.value = true
+    if (!isDraw) beginReadyCountdown(token)
+    return
+  }
   if (isDraw) {
     if (!mounted || scene !== targetScene || finalResult.value || token !== resultRevealToken) return
     roundResult.value = result
@@ -673,25 +720,29 @@ function startWinFanRevealSequence(result, token, targetScene) {
  */
 function beginReadyCountdown(token) {
   showReadyButton.value = true
-  readyCountdown.value = HU_CONFIRM_COUNTDOWN_SEC
-  for (let tick = 1; tick <= HU_CONFIRM_COUNTDOWN_SEC; tick += 1) {
-    scheduleResultTimer(() => {
-      if (!mounted || token !== resultRevealToken) return
-      const remaining = Math.max(0, HU_CONFIRM_COUNTDOWN_SEC - tick)
-      readyCountdown.value = remaining
-    }, tick * 1000)
+  const legacyDeadline = performance.now() + HU_CONFIRM_COUNTDOWN_SEC * 1000
+  const tick = () => {
+    if (!mounted || token !== resultRevealToken) return
+    readyCountdown.value = adapter?.settlement.remainingSeconds()
+      ?? Math.max(0, Math.ceil((legacyDeadline - performance.now()) / 1000))
+    if (readyCountdown.value > 0) scheduleResultTimer(tick, 100)
   }
+  tick()
 }
 
-const selfSeat = computed(() => sidebarPlayers.value.find(
+const voteSeat = computed(() => sidebarPlayers.value.find(
   (player) => Number(player.user_id) === Number(session.player?.user_id),
-)?.player_index ?? 0)
+)?.player_index ?? -1)
+const selfSeat = computed(() => Math.max(0, voteSeat.value))
 
 const isCustomRoom = computed(() => roomType.value === 'custom')
-const voteIsBusy = computed(() => (
-  voteStartPending.value
-  || Boolean(voteInfo.value && voteInfo.value.phase !== 'idle')
-))
+const { voteInfo, voteCountdown, voteIsBusy, voteSuspended, pending: votePending, available: voteAvailable,
+  clearVoteState, applyVoteUpdate, sendVoteStart, sendVoteResponse, sendVoteResume } = useRoomVote({
+  gameId: () => adapter?.gamestateId, custom: () => isCustomRoom.value && !finalResult.value,
+  seat: () => voteSeat.value, online: () => session.status === 'online', unlimited: () => false,
+  send: message => salasasaClient.send(message), suspend: () => scene?.suspendForVote(),
+  notice: message => ElMessage.info(message),
+})
 
 const isDrawResult = computed(() => roundResult.value?.hepai_player_index == null)
 const isMatchEndRoundResult = computed(() => isMatchEndWinResult(roundResult.value))
@@ -702,7 +753,7 @@ const resultPlayers = computed(() => sidebarPlayers.value
     const score = Number(roundResult.value?.player_to_score?.[String(seat)] ?? player.score ?? 0)
     const changeKey = String(player.original_player_index ?? seat)
     const change = Number(roundResult.value?.score_changes?.[changeKey] ?? 0)
-    const relative = (seat - selfSeat.value + 4) % 4
+    const relative = relativeSeat(seat, selfSeat.value, sidebarPlayers.value.length || 4)
     return {
       ...player,
       duplicate_remaining_tile_count: adapter?.snapshot?.seats
@@ -731,11 +782,16 @@ const diamondSlots = computed(() => {
 
 const resultRawHand = computed(() => roundResult.value?.hepai_player_hand ?? [])
 const resultWinTile = computed(() => roundResult.value?.hepai_tile ?? resultRawHand.value.at(-1) ?? 0)
+function settlementTileSortKey(tile) {
+  return resultRule.value.startsWith('hongque/')
+    ? Number(tile) - 0x20000
+    : salasasaSettlementSortKey(tile)
+}
 const resultClosedTiles = computed(() => splitSettlementHand(
   resultRawHand.value,
   resultWinTile.value,
   roundResult.value?.hepai_player_combination_mask?.length ?? 0,
-  salasasaSettlementSortKey,
+  settlementTileSortKey,
 ))
 const resultMeldGroups = computed(() => buildSettlementMeldGroups(
   roundResult.value?.hepai_player_combination_mask ?? [],
@@ -762,19 +818,29 @@ function scrollSettlementHand(event) {
   hand.scrollLeft = nextScrollLeft
 }
 
-const resultFans = computed(() => (roundResult.value?.hu_fan ?? []).map((name) => {
+const resultRule = computed(() => roundResult.value?.rule || adapter?.gameInfo?.sub_rule || 'guobiao')
+const resultFans = computed(() => {
+  if (Array.isArray(roundResult.value?.fan_entries)) {
+    return roundResult.value.fan_entries.map((fan) => ({
+      name: translateFanName(fan.name, locale.value, resultRule.value),
+      value: fan.value === '' ? '' : String(fan.value),
+    }))
+  }
+  return (roundResult.value?.hu_fan ?? []).map((name) => {
+  if (adapter?.gameInfo?.sub_rule === "guobiao/huahun" && huahunFanPoints(name) != null) return { name: translateFanName(name, locale.value, resultRule.value), value: formatFanCount(huahunFanPoints(name), locale.value, resultRule.value) }
   if (adapter?.gameInfo?.sub_rule === 'guobiao/lanshi') {
     const points = lanshiFanPoints(name)
-    return { name: translateFanName(name), value: points == null ? '' : `${points}分` }
+    return { name: translateFanName(name, locale.value, resultRule.value), value: points == null ? '' : translateRuleText(`${points}分`, locale.value, resultRule.value) }
   }
   const { definition, totalValue } = resolveFanLabel(name, ['guobiao'])
   return {
-    name: translateFanName(name),
+    name: translateFanName(name, locale.value, resultRule.value),
     value: definition
-      ? formatFanCount(totalValue ?? formatFanField(definition.fan))
+      ? formatFanCount(totalValue ?? formatFanField(definition.fan), locale.value, resultRule.value)
       : '',
   }
-}))
+  })
+})
 function fanNameFontSize(value) {
   const units = Array.from(String(value || '')).reduce(
     (total, character) => total + (/^[\x00-\xff]$/.test(character) ? 0.55 : 1),
@@ -795,6 +861,7 @@ const fanGridMinHeight = computed(() => {
 const readyButtonLabel = computed(() => {
   if (isMatchEndRoundResult.value) return '确定'
   if (readySent.value) return '已准备，等待其他玩家'
+  if (readyPending.value) return '正在确认…'
   if (readyCountdown.value > 0) return `确定(${readyCountdown.value})`
   return '确定(0)'
 })
@@ -826,18 +893,24 @@ function updateSidebarPlayers() {
       score_history: [...(player.score_history ?? [])],
       round_number_history: [...(player.round_number_history ?? [])],
     }))
+  exchangeSelection.value = []
+  exchangeSelectionActive.value = false
+}
+
+function playerName(seat) {
+  return sidebarPlayers.value.find(player => player.player_index === seat)?.username ?? ''
 }
 
 function pickScoreboardMainFan(fans) {
-  if (fans.includes('错和')) return translateFanName('错和')
+  if (fans.includes('错和')) return '错和'
   const fan = [...fans]
     .filter((fan) => !String(fan).startsWith('花牌'))
     .sort((left, right) => {
-      const leftValue = adapter?.gameInfo?.sub_rule === 'guobiao/lanshi' ? lanshiFanPoints(left) ?? 0 : resolveFanLabel(left, ['guobiao']).totalValue ?? 0
-      const rightValue = adapter?.gameInfo?.sub_rule === 'guobiao/lanshi' ? lanshiFanPoints(right) ?? 0 : resolveFanLabel(right, ['guobiao']).totalValue ?? 0
+      const leftValue = adapter?.gameInfo?.sub_rule === 'guobiao/lanshi' ? lanshiFanPoints(left) ?? 0 : (adapter?.gameInfo?.sub_rule === 'guobiao/huahun' ? huahunFanPoints(left) : null) ?? resolveFanLabel(left, ['guobiao']).totalValue ?? 0
+      const rightValue = adapter?.gameInfo?.sub_rule === 'guobiao/lanshi' ? lanshiFanPoints(right) ?? 0 : (adapter?.gameInfo?.sub_rule === 'guobiao/huahun' ? huahunFanPoints(right) : null) ?? resolveFanLabel(right, ['guobiao']).totalValue ?? 0
       return rightValue - leftValue
     })[0]
-  return fan ? translateFanName(fan) : '—'
+  return fan || '—'
 }
 
 function appendScoreboardResult(result) {
@@ -869,72 +942,6 @@ function appendScoreboardResult(result) {
   scoreboardSettlements.value = settlements
 }
 
-function stopVoteCountdown() {
-  if (voteCountdownTimer !== null) {
-    window.clearInterval(voteCountdownTimer)
-    voteCountdownTimer = null
-  }
-}
-
-function clearVoteState() {
-  stopVoteCountdown()
-  voteStartPending.value = false
-  voteInfo.value = null
-  voteCountdown.value = 0
-}
-
-function applyVoteInfo(info) {
-  stopVoteCountdown()
-  voteStartPending.value = false
-  if (!info || !info.phase || info.phase === 'idle') {
-    clearVoteState()
-    return
-  }
-  voteInfo.value = { ...info, votes: { ...(info.votes ?? {}) } }
-  voteCountdown.value = Math.max(0, Number(info.countdown ?? 0))
-  if (voteCountdown.value > 0) {
-    const deadline = performance.now() + voteCountdown.value * 1000
-    voteCountdownTimer = window.setInterval(() => {
-      voteCountdown.value = Math.max(0, (deadline - performance.now()) / 1000)
-      if (voteCountdown.value <= 0) stopVoteCountdown()
-    }, 200)
-  }
-  if (['paused', 'resume_voting', 'resume_countdown'].includes(info.phase)) {
-    scene?.suspendForVote()
-  }
-}
-
-function sendVoteMessage(message) {
-  const gamestateId = adapter?.gamestateId
-  if (!gamestateId || !salasasaClient.send({ ...message, gamestate_id: gamestateId })) {
-    ElMessage.error('投票操作发送失败，请等待连接恢复')
-    return false
-  }
-  return true
-}
-
-function sendVoteStart(voteType) {
-  if (!isCustomRoom.value || voteIsBusy.value) return
-  if (sendVoteMessage({ type: 'gamestate/vote_start', vote_type: voteType })) {
-    voteStartPending.value = true
-  }
-}
-
-function sendVoteResponse(vote) {
-  if (!sendVoteMessage({ type: 'gamestate/vote_response', vote }) || !voteInfo.value) return
-  voteInfo.value = {
-    ...voteInfo.value,
-    votes: {
-      ...(voteInfo.value.votes ?? {}),
-      [String(selfSeat.value)]: vote,
-    },
-  }
-}
-
-function sendVoteResume() {
-  sendVoteMessage({ type: 'gamestate/vote_resume' })
-}
-
 function resetTimeoutAutoDiscardTracking() {
   consecutiveSelfTimeoutCuts = 0
 }
@@ -948,7 +955,21 @@ function resetRoundAssistUi(targetScene = scene) {
   tileSkipOpen.value = false
 }
 
+let serverAuthoritativeTimeoutHosting = false
+
+function applyServerTimeoutAutoMoqie(active) {
+  serverAuthoritativeTimeoutHosting = true
+  resetTimeoutAutoDiscardTracking()
+  const next = Boolean(active)
+  if (Boolean(assistSettings.value.autoDiscard) !== next) {
+    assistSettings.value = normalizeAssistSettings({ ...assistSettings.value, autoDiscard: next })
+    saveStoredAssistSettings(assistSettings.value)
+    scene?.setAssistSettings(assistSettings.value)
+  }
+}
+
 function registerSelfCutResponse(response, targetAdapter) {
+  if (serverAuthoritativeTimeoutHosting) return
   const info = response?.do_action_info
   if (
     !Array.isArray(info?.action_list)
@@ -967,9 +988,14 @@ function registerSelfCutResponse(response, targetAdapter) {
 
 function applyMessage(response, targetAdapter = adapter, targetScene = scene) {
   if (!targetAdapter || !targetScene) return
+  if (response?.type === 'gamestate/timeout_auto_moqie') {
+    applyServerTimeoutAutoMoqie(response.timeout_auto_moqie ?? response.active ?? false)
+    return
+  }
   try {
     const update = targetAdapter.accept(response)
     if (!update) return
+    targetScene.setRuleProfile(targetAdapter.gameInfo?.sub_rule ?? targetAdapter.gameInfo?.room_rule ?? session.liveRule ?? 'guobiao')
     const deferGameEnd = Boolean(
       update.ended && awaitingMatchEndConfirmation && !matchEndConfirmed,
     )
@@ -986,6 +1012,9 @@ function applyMessage(response, targetAdapter = adapter, targetScene = scene) {
       if (roundKey !== lastAssistRoundKey) {
         lastAssistRoundKey = roundKey
         resetRoundAssistUi(targetScene)
+      }
+      if (typeof response?.timeout_auto_moqie === 'boolean') {
+        applyServerTimeoutAutoMoqie(response.timeout_auto_moqie)
       }
       if (!matchStartDefaultsApplied) {
         matchStartDefaultsApplied = true
@@ -1036,7 +1065,7 @@ function applyMessage(response, targetAdapter = adapter, targetScene = scene) {
           score: update.result.player_to_score[String(player.player_index)] ?? player.score,
         }))
       }
-      appendScoreboardResult(update.result)
+      if (!update.restored) appendScoreboardResult(update.result)
       const resultHuFan = Array.isArray(update.result?.hu_fan) ? update.result.hu_fan : []
       pendingCuoheResume = typeof update.result.hepai_player_index === 'number'
         && resultHuFan.includes('错和')
@@ -1045,9 +1074,18 @@ function applyMessage(response, targetAdapter = adapter, targetScene = scene) {
           isSelfDraw: update.result.hu_class === 'hu_self',
         }
         : null
-      revealRoundResultAfterHand(update.result, targetScene)
+      revealRoundResultAfterHand(update.result, targetScene, update.restored)
     }
-    if (update.ready) readyStatus.value = { ...readyStatus.value, ...update.ready.player_to_ready }
+    if (update.sync) {
+      readyPending.value = false
+      readyStatus.value = { ...update.sync.player_to_ready }
+      readySent.value = Boolean(readyStatus.value[String(selfSeat.value)])
+      const seconds = targetAdapter.settlement.remainingSeconds()
+      if (seconds != null) readyCountdown.value = seconds
+    } else if (update.ready) {
+      readyStatus.value = { ...readyStatus.value, ...update.ready.player_to_ready }
+      readySent.value = Boolean(readyStatus.value[String(selfSeat.value)])
+    }
     if (update.ended && !deferGameEnd) {
       resetRoundAssistUi(targetScene)
       clearResultTimers()
@@ -1099,21 +1137,22 @@ function handleResponse(response) {
     return
   }
   if (response.type === 'gamestate/vote_update') {
-    applyVoteInfo(response.vote_info ?? null)
+    applyVoteUpdate(response)
     return
   }
   if (response.type === 'gamestate/closed' || response.type === 'gamestate/vote_end') {
-    if (response.gamestate_id && response.gamestate_id !== adapter?.gamestateId) return
+    if (adapter?.gamestateId && response.gamestate_id && response.gamestate_id !== adapter.gamestateId) return
     clearVoteState()
     // 服务端投票结束属于已完成的对局退出，不再弹出主动离桌确认。
     leavingActiveGame = true
     void router.push('/2d')
     return
   }
-  if (response.type === 'gamestate/guobiao/game_end') {
+  if (tableRule(response.type) && response.type.endsWith('/game_end')) {
+    clearVoteState()
     void saveLocalGameRecord(response.game_end_info?.record_detail)
   }
-  if (response.type.startsWith('gamestate/guobiao/')) {
+  if (tableRule(response.type)) {
     if (!sceneReady.value || !adapter || !scene) {
       pendingGameResponses.push(response)
     } else {
@@ -1121,7 +1160,7 @@ function handleResponse(response) {
     }
   }
   if (['tips', 'error_message'].includes(response.type) && response.message) {
-    if (response.type === 'error_message') voteStartPending.value = false
+    if (response.type === 'error_message') votePending.value = false
     response.success === false ? ElMessage.error(response.message) : ElMessage.info(response.message)
   }
 }
@@ -1136,20 +1175,69 @@ function flushPendingGameResponses(currentAdapter, currentScene) {
   for (const response of queued) applyMessage(response, currentAdapter, currentScene)
 }
 
+function randomizeDemoTable() {
+  if (!props.demo || !scene || !sceneReady.value) return
+  window.clearTimeout(demoTurnTimer)
+  demoState = createDemoState('random')
+  scene.flushFromSnapshot(demoSnapshot(demoState))
+}
+
+function exitDemoTable() {
+  if (!props.demo) return
+  window.clearTimeout(demoTurnTimer)
+  router.push('/2d')
+}
+
+function scheduleDemoTurn() {
+  window.clearTimeout(demoTurnTimer)
+  if (demoState?.phase !== 'opponents') return
+  demoTurnTimer = window.setTimeout(() => {
+    if (!mounted || !scene || !demoState) return
+    advanceDemoTurn(demoState)
+    scene.flushFromSnapshot(demoSnapshot(demoState))
+    scheduleDemoTurn()
+  }, 650)
+}
+
 async function mountScene() {
-  if (!mounted || scene || !session.player || !stageElement.value) return
-  const currentAdapter = new SalasasaGameAdapter(session.player.user_id)
+  if (!mounted || scene || (!props.demo && !session.player) || !stageElement.value) return
+  const startRule = props.demo ? 'guobiao'
+    : tableRule(salasasaClient.lastGameStart?.type) ?? session.liveRule ?? 'guobiao'
+  const currentAdapter = props.demo ? null : startRule === 'guobiao'
+    ? new SalasasaGameAdapter(session.player.user_id)
+    : new SalasasaVariantSceneAdapter(session.player.user_id)
   adapter = currentAdapter
   const currentScene = new MahjongScene((type, payload) => {
     if (type === 'appearance.lastTileCoverIndex' && typeof payload?.index === 'number') {
       onTileCoverIndexChosen(payload.index)
       return
     }
+    if (type === 'game.selection') {
+      if (payload?.kind === 'exchange_three') {
+        exchangeSelection.value = Array.from({ length: Math.max(0, Number(payload.count) || 0) })
+        discardThree.value = payload.server_action === 'xueliu_throw_three'
+        exchangeSelectionActive.value = payload.active !== false
+      }
+      return
+    }
     if (type === 'ping' || type !== 'game.input') return
+    if (demoState) {
+      if (applyDemoInput(demoState, payload)) {
+        currentScene.flushFromSnapshot(demoSnapshot(demoState))
+        scheduleDemoTurn()
+      }
+      return
+    }
+    if (voteSuspended.value) return
     const outgoing = currentAdapter.encodeSceneInput(payload)
     if (!outgoing || !salasasaClient.send(outgoing)) ElMessage.error('操作未发送，请等待连接恢复')
+    else if (payload?.kind === 'exchange_three') {
+      exchangeSelection.value = []
+      exchangeSelectionActive.value = false
+    }
   })
   scene = currentScene
+  currentScene.setRuleProfile(startRule)
   const mountedScene = await currentScene.mount(stageElement.value)
   if (!mountedScene || !mounted || scene !== currentScene) return
   currentScene.setVolume(volume.value)
@@ -1163,13 +1251,23 @@ async function mountScene() {
     currentScene.loadSound(sound.alias, audio)
   }
   sceneReady.value = true
+  if (demoState) {
+    sidebarPlayers.value = DEMO_PLAYERS.map((player, seat) => ({
+      player_index: seat, user_id: -(seat + 1), username: player.name,
+      guobiao_rank: '—', guobiao_score: 0, score: player.score,
+    }))
+    currentScene.flushFromSnapshot(demoSnapshot(demoState))
+    hasSnapshot.value = true
+    return
+  }
   flushPendingGameResponses(currentAdapter, currentScene)
   if (salasasaClient.lastVoteUpdate?.vote_info) {
-    applyVoteInfo(salasasaClient.lastVoteUpdate.vote_info)
+    applyVoteUpdate(salasasaClient.lastVoteUpdate)
   }
 }
 
 function destroyScene() {
+  window.clearTimeout(demoTurnTimer)
   resetMatchEndConfirmation()
   clearRoundResultUi()
   clearVoteState()
@@ -1314,14 +1412,13 @@ function confirmRoundResult() {
 }
 
 function sendReady() {
-  if (readySent.value) return
+  if (voteSuspended.value || readySent.value || readyPending.value) return
   const outgoing = adapter?.readyMessage()
   if (!outgoing || !salasasaClient.send(outgoing)) {
     ElMessage.error('暂时无法发送准备状态')
     return
   }
-  readySent.value = true
-  readyStatus.value = { ...readyStatus.value, [String(selfSeat.value)]: true }
+  readyPending.value = true
 }
 
 function scheduleFeltResize() {
@@ -1365,7 +1462,13 @@ function toggleGameSettingsPanel() {
 }
 
 function patchAssistSettings(partial) {
-  if (partial?.autoDiscard === false) resetTimeoutAutoDiscardTracking()
+  if (partial?.autoDiscard === false) {
+    resetTimeoutAutoDiscardTracking()
+    const gid = adapter?.snapshot?.session_id
+    if (gid && !props.demo) {
+      salasasaClient.send({ type: 'cancel_timeout_auto_moqie', gamestate_id: gid })
+    }
+  }
   assistSettings.value = normalizeAssistSettings({ ...assistSettings.value, ...partial })
   saveStoredAssistSettings(assistSettings.value)
   scene?.setAssistSettings(assistSettings.value)
@@ -1375,6 +1478,7 @@ function faceAssetOptions(faceId) {
   return {
     baseUrl: import.meta.env.BASE_URL,
     black: appearance.value.tileFaceTheme === 'black',
+    guobiao: appearance.value.tileFaceTheme === 'guobiao',
     unityFlower: appearance.value.flowerFaceTheme === 'unity' && faceId >= 51 && faceId <= 58,
   }
 }
@@ -1390,7 +1494,7 @@ function tileAsset(tile) {
 }
 
 watch(() => session.player?.user_id, async (userId) => {
-  if (!mounted) return
+  if (!mounted || props.demo) return
   if (!userId) {
     destroyScene()
     return
@@ -1400,8 +1504,10 @@ watch(() => session.player?.user_id, async (userId) => {
 }, { flush: 'post' })
 
 watch(() => session.status, (status, previousStatus) => {
+  if (status !== 'online') clearVoteState()
   if (
-    status !== 'offline'
+    props.demo
+    || status !== 'offline'
     || previousStatus === 'offline'
     || leavingActiveGame
     || finalResult.value
@@ -1437,7 +1543,7 @@ watch(locale, () => {
 })
 
 onBeforeRouteLeave(async () => {
-  if (!hasSnapshot.value || finalResult.value || leavingActiveGame) return true
+  if (props.demo || !hasSnapshot.value || finalResult.value || leavingActiveGame) return true
   try {
     await ElMessageBox.confirm(
       tr('游戏正在对局中，您确定要退出吗？'),
@@ -1459,7 +1565,7 @@ onBeforeRouteLeave(async () => {
 
 onMounted(async () => {
   mounted = true
-  unsubscribe = salasasaClient.subscribe(handleResponse)
+  if (!props.demo) unsubscribe = salasasaClient.subscribe(handleResponse)
   try {
     backgroundImage.value = await loadStoredSceneBackgroundImage()
   } catch {
@@ -1467,7 +1573,7 @@ onMounted(async () => {
   } finally {
     backgroundImageLoading.value = false
   }
-  await session.init()
+  if (!props.demo) await session.init()
   await nextTick()
   await mountScene()
 })

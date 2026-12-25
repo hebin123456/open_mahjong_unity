@@ -3,9 +3,13 @@ import asyncio
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
+from .connection_delivery import send_bounded
+
 logger = logging.getLogger(__name__)
+PUBLISH_INTERVAL = 0.25
 
 
 class SpectatorManager:
@@ -22,6 +26,10 @@ class SpectatorManager:
         self.enabled = enabled and not too_many_ai_for_spectator(gamestate.player_list)
         self.spectator_connections: Dict[int, Any] = {}
         self.spectator_send_tasks: Dict[int, asyncio.Task] = {}
+        self._joining_tasks: Dict[int, asyncio.Task] = {}
+        self._admission_lock = asyncio.Lock()
+        self._phase = "open"
+        self.send_timeout = 5.0
 
         self.game_title: dict = {}
         self.players_settings: list = []
@@ -29,6 +37,9 @@ class SpectatorManager:
         self.round_ticks: Dict[int, list] = {}
         self.current_round_index: int = 0
         self.spectator_progress: Dict[int, dict] = {}
+        self._final_packet = None
+        self._final_at = None
+        self._tails = {}
 
     def record_game_title(self):
         if not self.enabled or self.game_title:
@@ -66,7 +77,7 @@ class SpectatorManager:
         }
         self.round_ticks[round_idx] = []
 
-    def record_tick(self, tick):
+    def record_tick(self, tick, *, timestamp=None):
         """记录一条带时间戳的观战 tick（由 append_action_tick 或 ask 事件调用）。"""
         if not self.enabled:
             return
@@ -74,7 +85,7 @@ class SpectatorManager:
         if round_idx not in self.round_ticks:
             self.round_ticks[round_idx] = []
         self.round_ticks[round_idx].append({
-            "timestamp": time.time(),
+            "timestamp": time.time() if timestamp is None else timestamp,
             "tick": tick,
         })
 
@@ -90,6 +101,43 @@ class SpectatorManager:
         self.record_tick(["ask_other", cut_tile, info])
 
     async def add_spectator(self, user_id: int, connection: Any):
+        """Own initial delivery as well as the incremental stream until closure."""
+        from ...response import Response
+
+        # Replacing a subscription includes awaiting its cancelled writer. Keep
+        # that admission step atomic so simultaneous reconnects cannot orphan a
+        # second stream. Initial network delivery runs after releasing the lock.
+        async with self._admission_lock:
+            await self.remove_spectator(user_id)
+            accepting = self._phase == "open"
+            if accepting:
+                task = asyncio.create_task(self._initialize_spectator(user_id, connection))
+                self._joining_tasks[user_id] = task
+        if not accepting:
+            try:
+                await self._send(connection, Response(type="spectator/add_spectator",
+                    success=False, message="对局已结束，无法加入观战",
+                    gamestate_id=self.gamestate.gamestate_id))
+            except Exception:
+                logger.debug("发送观战结束提示失败 user_id=%s", user_id, exc_info=True)
+            return
+        try:
+            await task
+        except asyncio.CancelledError:
+            # Removing a subscription cancels its delivery, not the websocket
+            # request handler that happened to await it. Preserve caller cancellation.
+            if asyncio.current_task().cancelling():
+                if self._joining_tasks.get(user_id) is task:
+                    await self.remove_spectator(user_id)
+                raise
+        finally:
+            if self._joining_tasks.get(user_id) is task:
+                self._joining_tasks.pop(user_id, None)
+
+    async def _send(self, connection, response):
+        await send_bounded(connection.websocket, response.model_dump(exclude_none=True), timeout=self.send_timeout)
+
+    async def _initialize_spectator(self, user_id: int, connection: Any):
         from ...response import Response, MessageInfo
 
         if not self.enabled:
@@ -98,16 +146,14 @@ class SpectatorManager:
                 type="spectator/add_spectator",
                 success=False,
                 message=msg,
+                gamestate_id=self.gamestate.gamestate_id,
                 message_info=MessageInfo(title="观战不可用", content=msg),
             )
             try:
-                await connection.websocket.send_json(response.dict(exclude_none=True))
+                await self._send(connection, response)
             except Exception as e:
                 logger.error(f"发送观战禁用提示失败: {e}")
             return
-
-        if user_id in self.spectator_connections:
-            await self.remove_spectator(user_id)
 
         target_time = time.time() - self.spectator_delay
         record = self._build_spectator_record(target_time)
@@ -123,10 +169,11 @@ class SpectatorManager:
                 type="spectator/add_spectator",
                 success=False,
                 message=msg,
+                gamestate_id=self.gamestate.gamestate_id,
                 message_info=MessageInfo(title="观战延迟", content=msg),
             )
             try:
-                await connection.websocket.send_json(response.dict(exclude_none=True))
+                await self._send(connection, response)
             except Exception as e:
                 logger.error(f"发送观战等待提示失败: {e}")
             return
@@ -144,15 +191,29 @@ class SpectatorManager:
             "round_index": last_round_idx,
             "tick_index": last_tick_count,
         }
+        timing = self._round_timing(self.spectator_progress[user_id])
+        if timing is not None:
+            record["round_timing"] = timing
 
         try:
-            resp_ok = Response(type="spectator/add_spectator", success=True, message="已成功加入观战")
-            await connection.websocket.send_json(resp_ok.dict(exclude_none=True))
+            resp_ok = Response(
+                type="spectator/add_spectator",
+                success=True,
+                message="已成功加入观战",
+                gamestate_id=self.gamestate.gamestate_id,
+            )
+            await self._send(connection, resp_ok)
         except Exception as e:
             logger.error(f"发送观战成功响应失败: {e}")
+            await self.remove_spectator(user_id)
             return
 
         try:
+            record["released_at_ms"] = int(target_time * 1000)
+            record["round_starts_ms"] = {
+                str(i): int(h["timestamp"] * 1000) for i, h in self.round_headers.items()
+                if h["timestamp"] <= target_time
+            }
             record_json = json.dumps(record, ensure_ascii=False, default=str)
             init_resp = Response(
                 type="spectator/record_init",
@@ -162,77 +223,113 @@ class SpectatorManager:
                     title=self.gamestate.gamestate_id, content=record_json
                 ),
             )
-            await connection.websocket.send_json(init_resp.dict(exclude_none=True))
+            await self._send(connection, init_resp)
             logger.info(f"已向观战玩家 {user_id} 发送初始牌谱数据")
         except Exception as e:
             logger.error(f"发送观战初始数据失败: {e}")
             await self.remove_spectator(user_id)
             return
 
-        task = asyncio.create_task(self._delivery_loop(user_id))
-        self.spectator_send_tasks[user_id] = task
+        if self._phase == "open":
+            self.spectator_send_tasks[user_id] = asyncio.create_task(self._delivery_loop(user_id))
+
+    @staticmethod
+    async def _stop_tasks(tasks):
+        pending = [task for task in tasks if task is not asyncio.current_task() and not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def remove_spectator(self, user_id: int):
         self.spectator_connections.pop(user_id, None)
         self.spectator_progress.pop(user_id, None)
-        task = self.spectator_send_tasks.pop(user_id, None)
-        if task and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        tasks = [group.pop(user_id, None) for group in (self._joining_tasks, self.spectator_send_tasks)]
+        await self._stop_tasks(task for task in tasks if task is not None)
+        self._release_tail()
         logger.info(f"移除观战玩家 {user_id}")
 
     async def cleanup(self):
-        for task in list(self.spectator_send_tasks.values()):
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+        self._phase = "closed"
+        tasks = list(self._joining_tasks.values()) + list(self.spectator_send_tasks.values())
+        self._joining_tasks.clear()
         self.spectator_send_tasks.clear()
         self.spectator_connections.clear()
         self.spectator_progress.clear()
+        await self._stop_tasks(tasks)
         logger.info(f"已清理观战管理器，room_id: {self.gamestate.room_id}")
 
     async def send_final_record_and_close(self):
         from ...response import Response, MessageInfo
 
-        if not self.enabled or not self.spectator_connections:
+        if self._phase != "open":
             return
+        self._phase = "finishing"
+        try:
+            # A final record is meaningful only after record_init. Finish the
+            # bounded initial sends, then stop every incremental writer first.
+            if self._joining_tasks:
+                await asyncio.gather(*list(self._joining_tasks.values()), return_exceptions=True)
+            await self._stop_tasks(list(self.spectator_send_tasks.values()))
+            self.spectator_send_tasks.clear()
+            if self._phase != "finishing" or not self.enabled or not self.spectator_connections:
+                return
+            final_record = self._build_full_record()
+            if final_record is None:
+                return
+            last_at = max(max(h["timestamp"] for h in self.round_headers.values()),
+                          max((e["timestamp"] for ticks in self.round_ticks.values() for e in ticks), default=0))
+            final_record["final_at_ms"] = int(last_at * 1000)
+            resp = Response(type="spectator/record_complete", success=True,
+                message="游戏对局结束，已获取全部对局记录",
+                message_info=MessageInfo(title=self.gamestate.gamestate_id,
+                    content=json.dumps(final_record, ensure_ascii=False, default=str)))
 
-        final_record = self._build_full_record()
-        if final_record is None:
-            return
+            if last_at > time.time() - self.spectator_delay:
+                # Only retain the immutable replay and admitted viewers. The room,
+                # player state and live game can be reclaimed immediately.
+                owner = getattr(getattr(self.gamestate, "game_server", None), "gamestate_manager", None)
+                tails = getattr(owner, "spectator_tails", self._tails)
+                game_id = self.gamestate.gamestate_id
+                tail = SpectatorManager(SimpleNamespace(gamestate_id=game_id, room_id=self.gamestate.room_id, player_list=[]),
+                                        delay=self.spectator_delay)
+                tail._phase = "draining"
+                tail._tails = tails
+                tail.send_timeout = self.send_timeout
+                tail.round_headers = dict(self.round_headers)
+                tail.round_ticks = {i: tuple(entries) for i, entries in self.round_ticks.items()}
+                tail.spectator_progress = dict(self.spectator_progress)
+                tail.spectator_connections = dict(self.spectator_connections)
+                tail._final_packet = resp
+                tail._final_at = last_at
+                tails[game_id] = tail
+                for uid in tail.spectator_connections:
+                    tail.spectator_send_tasks[uid] = asyncio.create_task(tail._delivery_loop(uid))
+                return
 
-        record_json = json.dumps(final_record, ensure_ascii=False, default=str)
-        msg = "游戏对局结束，已获取全部对局记录"
-
-        gid = self.gamestate.gamestate_id
-        for user_id, conn in list(self.spectator_connections.items()):
-            try:
-                resp = Response(
-                    type="spectator/record_complete",
-                    success=True,
-                    message=msg,
-                    message_info=MessageInfo(title=gid, content=record_json),
-                )
-                await conn.websocket.send_json(resp.dict(exclude_none=True))
-            except Exception as e:
-                logger.error(f"向观战玩家 {user_id} 发送完整牌谱失败: {e}")
-
-        for task in list(self.spectator_send_tasks.values()):
-            if not task.done():
-                task.cancel()
+            async def send_final(user_id, connection):
                 try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-        self.spectator_send_tasks.clear()
-        self.spectator_progress.clear()
-        self.spectator_connections.clear()
+                    await self._send(connection, resp)
+                except Exception as exc:
+                    logger.warning("发送完整牌谱失败 user_id=%s: %s", user_id, exc)
+
+            # One slow viewer must not hold up other viewers or match release.
+            await asyncio.gather(*(send_final(uid, conn)
+                for uid, conn in list(self.spectator_connections.items())))
+        finally:
+            await self.cleanup()
+
+    def _round_record(self, index, target_time=None):
+        ticks, times = [], []
+        for entry in self.round_ticks.get(index, []):
+            if target_time is not None and entry["timestamp"] > target_time:
+                break
+            ticks.append(entry["tick"])
+            times.append(int(entry["timestamp"] * 1000))
+        data = {**self.round_headers[index]["data"], "action_ticks": ticks}
+        if times:
+            data["action_times_ms"] = times
+        return data
 
     def _build_spectator_record(self, target_time: float) -> Optional[dict]:
         if not self.game_title or not self.round_headers:
@@ -250,13 +347,7 @@ class SpectatorManager:
             if header["timestamp"] > target_time:
                 break
 
-            round_data = {**header["data"], "action_ticks": []}
-            for entry in self.round_ticks.get(ri, []):
-                if entry["timestamp"] <= target_time:
-                    round_data["action_ticks"].append(entry["tick"])
-                else:
-                    break
-            record["game_round"][f"round_index_{ri}"] = round_data
+            record["game_round"][f"round_index_{ri}"] = self._round_record(ri, target_time)
             found_any = True
 
         return record if found_any else None
@@ -274,16 +365,38 @@ class SpectatorManager:
         }
         apply_game_title_end_fields(self.gamestate, record["game_title"])
         for ri in sorted(self.round_headers.keys()):
-            header = self.round_headers[ri]
-            round_data = {**header["data"], "action_ticks": []}
-            for entry in self.round_ticks.get(ri, []):
-                round_data["action_ticks"].append(entry["tick"])
-            record["game_round"][f"round_index_{ri}"] = round_data
+            record["game_round"][f"round_index_{ri}"] = self._round_record(ri)
+        final_record = getattr(self.gamestate, "game_record", None) or {}
+        if final_record.get("match_result") is not None:
+            from copy import deepcopy
+            record["game_title"] = deepcopy(final_record["game_title"])
+            record["match_result"] = deepcopy(final_record["match_result"])
         complete = getattr(self.gamestate, "complete_spectator_record", None)
         return complete(record) if callable(complete) else record
 
-    def _get_new_updates(self, user_id: int, target_time: float) -> Optional[list]:
-        progress = self.spectator_progress.get(user_id)
+    def _round_timing(self, progress):
+        """Only after the released end, announce the recorded start of the next hand.
+
+        Keep this separate from new_round: no future header, seats or wall may
+        enter the visible record or advance the viewer's action cursor here.
+        """
+        current = progress["round_index"]
+        if progress.get("announced_after") == current:
+            return None
+        following = self.round_headers.get(current + 1)
+        count = progress["tick_index"]
+        if following is None or not count:
+            return None
+        entries = self.round_ticks.get(current, ())
+        if count > len(entries) or entries[count - 1]["tick"][0] != "end":
+            return None
+        progress["announced_after"] = current
+        return {"type": "round_timing", "round_index": current,
+                "next_round_start_ms": int(following["timestamp"] * 1000)}
+
+    def _get_new_updates(self, user_id: int, target_time: float, *, progress=None) -> Optional[list]:
+        if progress is None:
+            progress = self.spectator_progress.get(user_id)
         if not progress:
             return None
 
@@ -292,22 +405,29 @@ class SpectatorManager:
             header = self.round_headers[ri]
 
             if ri > progress["round_index"] and header["timestamp"] <= target_time:
-                round_data = {**header["data"], "action_ticks": []}
-                for entry in self.round_ticks.get(ri, []):
-                    if entry["timestamp"] <= target_time:
-                        round_data["action_ticks"].append(entry["tick"])
-                updates.append({"type": "new_round", "round_index": ri, "round_data": round_data})
+                round_data = self._round_record(ri, target_time)
+                updates.append({"type": "new_round", "round_index": ri, "round_data": round_data,
+                                "round_start_ms": int(header["timestamp"] * 1000)})
                 progress["round_index"] = ri
                 progress["tick_index"] = len(round_data["action_ticks"])
 
             elif ri == progress["round_index"]:
                 ticks = self.round_ticks.get(ri, [])
                 start = progress["tick_index"]
-                new_ticks = [t["tick"] for t in ticks[start:] if t["timestamp"] <= target_time]
-                if new_ticks:
-                    updates.append({"type": "ticks", "round_index": ri, "new_ticks": new_ticks})
-                    progress["tick_index"] = start + len(new_ticks)
+                end = start
+                while end < len(ticks) and ticks[end]["timestamp"] <= target_time:
+                    end += 1
+                if end > start:
+                    entries = ticks[start:end]
+                    updates.append({"type": "ticks", "round_index": ri,
+                                    "new_ticks": [e["tick"] for e in entries],
+                                    "action_times_ms": [int(e["timestamp"] * 1000) for e in entries]})
+                    progress["tick_index"] = end
 
+        # Also handles a next hand that started after the end was already sent.
+        timing = self._round_timing(progress)
+        if timing is not None:
+            updates.append(timing)
         return updates or None
 
     async def _delivery_loop(self, user_id: int):
@@ -316,10 +436,14 @@ class SpectatorManager:
         try:
             while user_id in self.spectator_connections:
                 target_time = time.time() - self.spectator_delay
-                updates = self._get_new_updates(user_id, target_time)
+                # Cancellation while sending must not move the detached tail past
+                # an update the viewer never received.
+                progress = dict(self.spectator_progress.get(user_id, {}))
+                updates = self._get_new_updates(user_id, target_time, progress=progress)
 
                 if updates:
                     try:
+                        updates[0]["released_at_ms"] = int(target_time * 1000)
                         update_json = json.dumps(updates, ensure_ascii=False, default=str)
                         resp = Response(
                             type="spectator/record_update",
@@ -331,16 +455,34 @@ class SpectatorManager:
                         )
                         conn = self.spectator_connections.get(user_id)
                         if conn:
-                            await conn.websocket.send_json(resp.dict(exclude_none=True))
+                            await self._send(conn, resp)
+                            if self.spectator_connections.get(user_id) is conn:
+                                self.spectator_progress[user_id] = progress
                     except Exception as e:
                         logger.error(f"向观战玩家 {user_id} 发送增量数据失败: {e}")
                         await self.remove_spectator(user_id)
                         return
 
-                await asyncio.sleep(1.0)
+                if self._final_at is not None and target_time >= self._final_at:
+                    conn = self.spectator_connections.get(user_id)
+                    if conn:
+                        await self._send(conn, self._final_packet)
+                    return
+                await asyncio.sleep(PUBLISH_INTERVAL)
         except asyncio.CancelledError:
             logger.info(f"观战玩家 {user_id} 的发送任务已取消")
         except Exception as e:
             logger.error(f"观战玩家 {user_id} 的发送任务出错: {e}")
         finally:
-            self.spectator_send_tasks.pop(user_id, None)
+            if self.spectator_send_tasks.get(user_id) is asyncio.current_task():
+                self.spectator_send_tasks.pop(user_id, None)
+                if self._phase == "draining":
+                    self.spectator_connections.pop(user_id, None)
+                    self.spectator_progress.pop(user_id, None)
+                    self._release_tail()
+
+    def _release_tail(self):
+        if self._phase == "draining" and not self.spectator_connections:
+            game_id = self.gamestate.gamestate_id
+            if self._tails.get(game_id) is self:
+                del self._tails[game_id]

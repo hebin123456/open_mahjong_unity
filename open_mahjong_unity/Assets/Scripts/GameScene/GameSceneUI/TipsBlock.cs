@@ -22,15 +22,31 @@ public class TipsBlock : MonoBehaviour, IPointerEnterHandler, IPointerExitHandle
         // 听牌提示由族自行计算的规则（如虹雀）：不能走通用 TingpaiCheck，
         // 这里若清空缓存会把刚算好的提示抹掉。
         if (RuleRegistry.Current != null && RuleRegistry.Current.TipsProvidedByGameState) return;
-        HashSet<int> waitingTiles = RuleTips.ComputeWaiting(RuleRegistry.Current, new TingpaiQuery {
+        selfHandTiles = new List<int>(selfHandTiles);
+        var sourceHand = new List<int>(selfHandTiles);
+        combinationTiles = new List<string>(combinationTiles);
+        string subRule = GameSession.Current.SubRule;
+        RuleManifest manifest = RuleRegistry.Current;
+        int actualDraw = RuleRegistry.ActiveGameState?.GetCurrentHintDrawTile(null) ?? 0;
+        int fullHandCount = manifest?.FullHandTileCount?.Invoke(subRule) ?? 14;
+        bool currentDrawHand = actualDraw > 0
+            && selfHandTiles.Count + combinationTiles.Count * 3 == fullHandCount;
+        if (currentDrawHand && !selfHandTiles.Remove(actualDraw)) currentDrawHand = false;
+        HashSet<int> waitingTiles = RuleTips.ComputeWaiting(manifest, new TingpaiQuery {
+            OnReady = () => {
+                if (this != null && GameSession.Current.Tips && GameSession.Current.SubRule == subRule && TableMirror.Current.SelfHandTiles != null
+                    && TableMirror.Current.SelfHandTiles.OrderBy(t => t).SequenceEqual(sourceHand.OrderBy(t => t)))
+                    ShowTipsBlock(sourceHand, combinationTiles);
+            },
             SubRule = GameSession.Current.SubRule,
             Hand = selfHandTiles,
             Melds = combinationTiles,
             DetailedConfig = GameSession.Current.DetailedConfig,
             ExcludedSuit = RuleRegistry.ActiveGameState?.ExcludedSuit ?? 0,
         });
+        int normalizedDraw = manifest?.NormalizeTileId != null ? manifest.NormalizeTileId(actualDraw) : actualDraw;
         // 如果听牌列表不为空，则显示提示
-        if (waitingTiles.Count > 0){
+        if (waitingTiles.Count > 0 && (!currentDrawHand || waitingTiles.Contains(normalizedDraw))){
             var waitingList = waitingTiles.ToList();
             gameObject.SetActive(true);
             TipsContainer.Instance.CacheTenpaiTips(selfHandTiles, waitingList);
@@ -52,15 +68,8 @@ public class TipsBlock : MonoBehaviour, IPointerEnterHandler, IPointerExitHandle
         TipsContainer.Instance.SetTipsWithRecordContext(ctx, handTiles, waitingTiles);
     }
 
-    public void ShowHongqueTips(HongqueScoreHintInfo[] waitHints, HongqueScoreHintInfo winHint) {
-        bool hasWaits = waitHints != null && waitHints.Any(hint => hint != null);
-        if (!hasWaits && winHint == null) {
-            HideTipsBlock();
-            return;
-        }
+    public void ShowProvidedTips() {
         gameObject.SetActive(true);
-        TipsContainer.Instance.CacheHongqueTips(waitHints, winHint);
-        TipsContainer.Instance.SetHongqueTips(waitHints, winHint);
     }
 
     public void HideTipsBlock(){
@@ -84,6 +93,6 @@ public class TipsBlock : MonoBehaviour, IPointerEnterHandler, IPointerExitHandle
     public void OnPointerExit(PointerEventData eventData){
         Debug.Log("鼠标离开提示棱形");
         // 鼠标离开时隐藏TipsContainer（内部会先清空内容）
-        TipsContainer.Instance.HideTips();
+        TipsContainer.Instance.HideTipsAfterPointerExit(eventData);
     }
 }

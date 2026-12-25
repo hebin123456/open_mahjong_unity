@@ -1,3 +1,4 @@
+const { replayDDL, insertReplay } = require('./testFixtures/replay');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Pool } = require('pg');
@@ -6,7 +7,9 @@ const { RIICHI_STATS_VERSION, BASE_KEYS, DETAIL_KEYS } = require('./riichiStats'
 test('home rule statistics keep personal denominators, subrules and every scene aligned', {
   skip: !process.env.RECORD_METADATA_TEST_DATABASE_URL,
 }, async (t) => {
-  const pool = new Pool({ connectionString: process.env.RECORD_METADATA_TEST_DATABASE_URL, max: 1 });
+  const connectionPool = new Pool({ connectionString: process.env.RECORD_METADATA_TEST_DATABASE_URL, max: 1 });
+  // Keep temporary tables on the same connection after intentional missing-table errors.
+  const pool = await connectionPool.connect();
   const databasePath = require.resolve('../config/database');
   const previous = require.cache[databasePath];
   require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded: true, exports: pool };
@@ -15,7 +18,8 @@ test('home rule statistics keep personal denominators, subrules and every scene 
   delete require.cache[servicePath];
   try {
     const metricKeys = BASE_KEYS.filter(key => key !== 'total_games');
-    await pool.query(`CREATE TEMP TABLE game_records(game_id text PRIMARY KEY,record jsonb DEFAULT '{}');
+    await pool.query(`${replayDDL(true)};
+
       CREATE TEMP TABLE game_player_records(game_id text,user_id bigint,rule text,sub_rule text,
         room_type text,match_type text,match_tier text,event_id text,rank int,PRIMARY KEY(game_id,user_id));
       CREATE TEMP TABLE riichi_player_game_stats(game_id text,user_id bigint,version int,stats jsonb,PRIMARY KEY(game_id,user_id));
@@ -30,7 +34,7 @@ test('home rule statistics keep personal denominators, subrules and every scene 
       mode = '1/4', tier = null, count = 4, rounds = 2, wins = [1,1,0,0],
       declarations = [1,1,0,0], fulu = [0,1,0,1], winPoints = [6000,6000,0,0],
       winTurns = [6,6,0,0], net = null, version = RIICHI_STATS_VERSION, missing = [], metrics = false } = {}) {
-      await pool.query('INSERT INTO game_records(game_id) VALUES($1)', [id]);
+      await insertReplay(pool,[id,{}]);
       for (let seat = 0; seat < count; seat += 1) {
         await pool.query('INSERT INTO game_player_records VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8)',
           [id, 101 + seat, rule, subRule, room, mode, tier, seat + 1]);
@@ -69,7 +73,6 @@ test('home rule statistics keep personal denominators, subrules and every scene 
     await seed('guangdong-legacy-default', { rule: 'guangdong', subRule: null, metrics: true, wins: [0,1,0,0] });
     await seed('zhongyong-standard', { rule: 'zhongyong', subRule: 'zhongyong/standard', metrics: true });
     await seed('nanque-new', { rule: 'zhongyong', subRule: 'zhongyong/nanque', metrics: true });
-    await seed('nanque-legacy', { rule: 'jiandan', subRule: 'jiandan/standard', metrics: true });
     await seed('guobiao-three', { rule: 'guobiao', subRule: 'guobiao/sanma', count: 3, metrics: true });
     await seed('qingque-real', { rule: 'qingque', subRule: 'qingque/standard', room: 'match',
       mode: '4/4_rank', tier: 'beginner', metrics: true });
@@ -79,7 +82,7 @@ test('home rule statistics keep personal denominators, subrules and every scene 
     await seed('shanghai-qinghunpeng', { rule: 'shanghai', subRule: 'shanghai/qinghunpeng', metrics: true, rounds: 6, wins: [2,1,0,0] });
     await seed('shanghai-old-default', { rule: 'shanghai', subRule: null, metrics: true, rounds: 2, wins: [0,1,0,0] });
     await seed('shanghai-header-only', { rule: 'shanghai', subRule: null, metrics: true, rounds: 1, wins: [0,0,1,0] });
-    await pool.query("UPDATE game_records SET record=$1 WHERE game_id='shanghai-header-only'", [{ game_title: { rule: 'shanghai', sub_rule: 'shanghai/qinghunpeng' } }]);
+    await pool.query("UPDATE game_replays SET record=jsonb_set(record,'{tables,main,payload}',$1::jsonb) WHERE game_id='shanghai-header-only'", [{ game_title: { rule: 'shanghai', sub_rule: 'shanghai/qinghunpeng' } }]);
     await pool.query("INSERT INTO riichi_history_stats(mode,total_games,total_rounds,win_count) VALUES('1/4_rank',999,999,999)");
     await pool.query("INSERT INTO qingque_history_stats(mode,total_games,total_rounds) VALUES('4/4_rank',4,16)");
     // A legacy mixed accumulator is not an independent source of platform games.
@@ -171,7 +174,7 @@ test('home rule statistics keep personal denominators, subrules and every scene 
       assert.equal(selectHomeStats(rows, 'guangdong_tuidao', 'custom').win_count, 4);
       assert.equal(selectHomeStats(rows, 'guangdong_tuidao', 'custom').total_games, 2);
       assert.equal(selectHomeStats(rows, 'zhongyong', 'custom').total_games, 1);
-      assert.equal(selectHomeStats(rows, 'nanque', 'custom').total_games, 2);
+      assert.equal(selectHomeStats(rows, 'nanque', 'custom').total_games, 1);
       assert.equal(rows.some(row => row.rule === 'jiandan'), false);
       const three = selectHomeStats(rows, 'guobiao_sanma', 'custom');
       assert.equal(three.total_games, 1);
@@ -202,6 +205,7 @@ test('home rule statistics keep personal denominators, subrules and every scene 
   } finally {
     if (previous) require.cache[databasePath] = previous; else delete require.cache[databasePath];
     if (previousService) require.cache[servicePath] = previousService; else delete require.cache[servicePath];
-    await pool.end();
+    pool.release();
+    await connectionPool.end();
   }
 });

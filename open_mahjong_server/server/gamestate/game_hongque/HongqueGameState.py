@@ -6,8 +6,9 @@ import random
 import time
 from typing import Any, Optional, Sequence
 
-from .rules import classify_meld
-from .scoring import best_win_result
+from .profile import heavenly, rules_for
+from .settlement import win_score_changes
+from .w_rules import is_w
 from .player import HongquePlayer
 from .action_check import (
     can_self_draw_win,
@@ -17,7 +18,7 @@ from .init_tiles import (
     draw_for_current_player as init_draw_for_current_player,
     init_hongque_tiles,
 )
-from .boardcast import (
+from .broadcast import (
     broadcast_state as hongque_broadcast_state,
     build_state as build_hongque_state,
     send_state_to as hongque_send_state_to,
@@ -92,11 +93,12 @@ class HongqueGameState:
         self.gamestate_id = gamestate_id
         self.room_rule = "hongque"
         self.sub_rule = room_data.get("sub_rule", "hongque/v1.6")
+        self.hongque_colourless = room_data.get("hongque_colourless", True) is not False
+        self.hongque_min_fan = int(room_data.get("hongque_min_fan", 0) or 0)
+        self.hongque_min_points = int(room_data.get("hongque_min_points", 0) or 0)
         self.room_type = room_data.get("room_type", "custom")
-        self.allow_spectator_config = False
-        self.spectator_enabled = False
+        self.allow_spectator_config = bool(room_data.get("allow_spectator", True))
         self.realtime_spectators: list = []
-        self.spectator_manager = None
         self.game_record: dict = {}
         self.player_action_tick = 0
         self.tiles_list: list[int] = []
@@ -145,6 +147,9 @@ class HongqueGameState:
         self.current_player_index = 0
         self.state_machine = HongqueStateMachine()
         self.action_priority = dict(HONGQUE_ACTION_PRIORITY)
+        from .w_rules import is_w, PRIORITY
+        if is_w(self):
+            self.action_priority.update(PRIORITY)
         self.wall: list[str] = []
         self.backward_tiles_list_type = "double"
         self.last_discard: Optional[dict] = None
@@ -173,6 +178,7 @@ class HongqueGameState:
         self.action_dict: dict[int, list] = {index: [] for index in range(4)}
         self.waiting_players_list: list[int] = []
         self._in_wait_action = False
+        self._restoring_after_pause = False
         self._driving_local = False
         self._starting_round = False
         self.players: list[HongquePlayer] = []
@@ -191,6 +197,10 @@ class HongqueGameState:
             ))
         self.player_list = self.players
         capture_player_entry_order(self)
+        from ..public.spectator_rules import too_many_ai_for_spectator
+        from ..public.spectator_manager import SpectatorManager
+        self.spectator_enabled = self.allow_spectator_config and not too_many_ai_for_spectator(self.players)
+        self.spectator_manager = SpectatorManager(self, delay=180.0, enabled=self.spectator_enabled)
 
     @property
     def round_index(self) -> int:
@@ -224,7 +234,7 @@ class HongqueGameState:
         """国标式主循环：历时状态推进，询问状态阻塞 wait_action，超时在等待结束后处理。"""
         await self._start_round()
         while self.state_machine.status is not HongqueStatus.END:
-            await vote_checkpoint(self)
+            await self._pause_checkpoint()
             if self._starting_round:
                 await asyncio.sleep(0.05)
                 continue
@@ -246,6 +256,43 @@ class HongqueGameState:
                     break
                 case _:
                     await asyncio.sleep(0.05)
+
+        # END ends the action loop, not the lifetime of the game. Keep terminal
+        # delivery and cleanup owned by game_task so GameStateManager.run_game
+        # cannot cancel a still-running round task as an early-return failure.
+        if self._round_task is not None:
+            await self._round_task
+        await self._complete_game_lifecycle()
+
+    async def _pause_checkpoint(self) -> None:
+        vote = getattr(self, "vote_manager", None)
+        if vote is None or vote.phase != "pause_pending":
+            return
+        self._restoring_after_pause = True
+        started = time.monotonic()
+        try:
+            await vote_checkpoint(self)
+            # Hongque opens clocks before the next checkpoint. Preserve their
+            # remaining budget and refresh actions cleared by the pause UI.
+            paused_for = time.monotonic() - started
+            for field in ("turn_started_at", "turn_deadline", "claim_started_at"):
+                value = getattr(self, field)
+                if value is not None:
+                    setattr(self, field, value + paused_for)
+            self.claim_deadlines = {seat: deadline + paused_for
+                                    for seat, deadline in self.claim_deadlines.items()}
+            if self.claim_window is not None and self.claim_window.deadline is not None:
+                self.claim_window.deadline += paused_for
+            self._advance_tick()
+            if self.claim_window is not None:
+                self.claim_window.note_asked(self.claim_window.pending, self.action_tick)
+            await self.broadcast_state(events_override=[])
+            if self.claim_window is not None:
+                for seat in tuple(self.claim_window.pending):
+                    if self.players[seat].user_id in (2, 3):
+                        self._schedule_bot_claim(seat, self.action_tick)
+        finally:
+            self._restoring_after_pause = False
 
     def _record_event(self, event_type: str, **payload: Any) -> dict:
         self.event_sequence += 1
@@ -439,7 +486,7 @@ class HongqueGameState:
             player.drawn_tile = None
         claimed_tile = player.melds[candidate["meld_index"]].get("claimed_tile")
         player.melds[candidate["meld_index"]]["tiles"] = list(candidate["tiles"])
-        player.melds[candidate["meld_index"]]["kind"] = classify_meld(
+        player.melds[candidate["meld_index"]]["kind"] = rules_for(self).classify_meld(
             candidate["tiles"]
         ).kind
         self._record_event(
@@ -474,16 +521,25 @@ class HongqueGameState:
         self.turn_started_at = None
         self.claim_started_at = None
         self.claim_deadlines.clear()
+        history_rows = []
         if winners:
             score_changes: dict[str, int] = {}
             winner_results = []
+            discarder = self.last_discard["player"] if reason == "ron" and not is_w(self) else None
             for winner, result in winners:
+                result.setdefault("winning_tile", winner.drawn_tile if reason == "self_draw"
+                                  else (self.last_discard or {}).get("tile"))
                 points = result["points"]
-                winner.score += points
-                score_changes[str(winner.index)] = points
+                changes = win_score_changes(winner.index, points, discarder)
+                history_rows.append(changes)
+                for player in self.players:
+                    delta = changes.get(str(player.index), 0)
+                    player.score += delta
+                    score_changes[str(player.index)] = score_changes.get(str(player.index), 0) + delta
                 winner_results.append({
                     "player": winner.index,
                     "hand": result["winning_hand"],
+                    "winning_tile": result["winning_tile"],
                     "partition": result["partition"],
                     "groups": result["groups"],
                     "pair": result.get("pair", []),
@@ -491,6 +547,7 @@ class HongqueGameState:
                     "fans": result["fans"],
                     "fan_total": result["fan_total"],
                     "points": points,
+                    "score_changes": changes,
                     "melds": list(winner.melds),
                 })
             # Ron winners are ordered by distance from the discarder.  The
@@ -518,19 +575,14 @@ class HongqueGameState:
                 "scores": {str(player.index): player.score for player in self.players},
             }
             self._record_event("draw_game", players=[])
-        record_round_result(self, winners, reason)
+        record_round_result(self, winners, reason, history_rows)
         # 与通用计分板一致：多家和的每位赢家各占一行，局号可重复；流局占一行 0。
-        history_rows = [
-            {str(winner.index): int(result["points"])}
-            for winner, result in winners
-        ] or [{}]
-        for row in history_rows:
+        for row in history_rows or [{}]:
             for player in self.players:
                 delta = int(row.get(str(player.index), 0) or 0)
                 player.score_history.append(f"+{delta}" if delta > 0 else str(delta))
                 player.round_number_history.append(self.current_round)
         self._advance_tick()
-        await self.broadcast_state()
         # 客户端按服务端 fans 数组逐条展示；最后面板的时长只取最后一位赢家的条目数。
         fan_count = len(winners[-1][1].get("fans", ())) if winners else 0
         # round_end 后允许提前接收 ready，以容忍客户端与服务端动画时钟的小偏移；
@@ -540,6 +592,21 @@ class HongqueGameState:
             player.index for player in self.players if player.is_bot
         }
         self._ready_event.clear()
+        from ..public.settlement_sync import begin_ready, prepare_packet
+        # Establish the result identity and the complete presentation deadline
+        # before any recipient sees the round-end snapshot.
+        from .broadcast import state_packet
+        prepare_packet(self, state_packet(self, 0), 0)
+        duration = liuju_ready_wait_seconds()
+        if winners:
+            duration = hu_result_ready_wait_seconds(fan_count)
+            if len(winners) > 1:
+                duration = hu_result_ready_pre_panel_seconds() + sum(
+                    sichuan_settle_hu_panel_wait_seconds(len(item[1].get("fans", ())), is_final=False)
+                    for item in winners[:-1]
+                ) + hu_result_ready_wait_seconds(fan_count, pre_panel_delay_sec=0.0)
+        begin_ready(self, duration, clock=time.monotonic)
+        await self.broadcast_state()
         self._round_task = asyncio.create_task(
             self._complete_round_after_result(
                 bool(winners), fan_count, multi_ron=len(winners) > 1
@@ -555,14 +622,8 @@ class HongqueGameState:
         self._ready_event.set()
         await self.broadcast_ready_status()
 
-    async def send_ready_status_to(self, player_index: int) -> None:
-        player = self.players[player_index]
-        if player.is_bot or not player.online or self.game_server is None:
-            return
-        connection = getattr(self.game_server, "user_id_to_connection", {}).get(player.user_id)
-        if connection is None or getattr(connection, "websocket", None) is None:
-            return
-        await connection.websocket.send_json({
+    def _ready_status_packet(self) -> dict:
+        return {
             "type": "gamestate/hongque/ready_status",
             "success": True,
             "message": "准备状态更新",
@@ -572,7 +633,11 @@ class HongqueGameState:
                     for item in self.players
                 },
             },
-        })
+        }
+
+    async def send_ready_status_to(self, player_index: int) -> None:
+        from .broadcast import send_player_packet
+        await send_player_packet(self, player_index, self._ready_status_packet())
 
     async def broadcast_ready_status(self) -> None:
         await asyncio.gather(*(
@@ -587,7 +652,10 @@ class HongqueGameState:
         wait_time = hu_result_ready_wait_seconds(
             fan_count, pre_panel_delay_sec=pre_panel_delay_sec
         ) + extra_seconds
-        deadline = time.monotonic() + wait_time
+        from ..public.settlement_sync import begin_ready, ready_remaining
+        remaining = ready_remaining(self)
+        deadline = (begin_ready(self, wait_time, clock=time.monotonic) if remaining is None
+                    else time.monotonic() + remaining)
         panel_visible_at = (
             time.monotonic()
             + pre_panel_delay_sec
@@ -652,7 +720,12 @@ class HongqueGameState:
                     await self._wait_for_hu_ready(fan_count)
             else:
                 await asyncio.sleep(liuju_ready_wait_seconds())
-            game_ended = False
+            # Ready handling runs in its own task. It must not deal the next
+            # round while the main loop is suspended at the shared checkpoint.
+            while self._restoring_after_pause or getattr(getattr(self, "vote_manager", None), "phase", "idle") in {
+                "paused", "resume_voting", "resume_countdown"
+            }:
+                await asyncio.sleep(0.05)
             async with self._lock:
                 if self.phase != "round_end":
                     return
@@ -663,17 +736,17 @@ class HongqueGameState:
                     self.message = "虹雀对局结束"
                     self._advance_tick()
                     await self.broadcast_state()
-                    game_ended = True
                 else:
                     await self._start_round()
-            if game_ended:
-                await self._complete_game_lifecycle()
         except asyncio.CancelledError:
-            return
+            # The main game task awaits the final round. Cancellation must reach
+            # that owner instead of turning an interrupted round into a normal end.
+            raise
 
     async def _complete_game_lifecycle(self) -> None:
         persist_and_remember(self)
         await hongque_broadcast_game_end(self)
+        await self.spectator_manager.send_final_record_and_close()
         await asyncio.sleep(4)
         if self.game_server is None:
             return
@@ -682,39 +755,24 @@ class HongqueGameState:
             await manager.cleanup_game_state_complete(gamestate_id=self.gamestate_id)
 
 
-    @staticmethod
-    def _score_hint(result: Optional[dict], tile: Optional[str] = None) -> Optional[dict]:
-        if result is None:
-            return None
-        return {
-            "tile": tile,
-            "base": result["base"],
-            "fan_total": result["fan_total"],
-            "points": result["points"],
-            "fans": result["fans"],
-            "self_draw_only": False,
-        }
-
-    def _viewer_win_hint(self, viewer: HongquePlayer, actions: Sequence[str]) -> Optional[dict]:
+    def _viewer_win_context(self, viewer: HongquePlayer, actions: Sequence[str]) -> Optional[dict]:
+        """Send public scoring conditions; display-only scoring belongs to the client."""
         if self.phase == "turn" and "win" in actions:
-            return self._score_hint(best_win_result(
-                viewer.hand,
-                viewer.melds,
-                self_draw=True,
-                before_first_discard=not any(item.discards for item in self.players),
-                wall_empty=not self.wall,
-                allow_kong_win=True,
-            ), viewer.drawn_tile or (viewer.hand[-1] if viewer.hand else None))
+            return {
+                "tile": viewer.drawn_tile,
+                "self_draw": True,
+                "before_first_discard": heavenly(self, viewer),
+                "wall_empty": not self.wall,
+            }
         if self.phase == "claim" and "claim" in actions and self.last_discard is not None:
             options = self.claim_options.get(viewer.index, ())
             if any(option.get("kind") == "win" for option in options):
-                return self._score_hint(best_win_result(
-                    viewer.hand + [self.last_discard["tile"]],
-                    viewer.melds,
-                    self_draw=False,
-                    before_first_discard=False,
-                    wall_empty=not self.wall,
-                ), self.last_discard["tile"])
+                return {
+                    "tile": self.last_discard["tile"],
+                    "self_draw": False,
+                    "before_first_discard": False,
+                    "wall_empty": not self.wall,
+                }
         return None
 
 
@@ -758,6 +816,7 @@ class HongqueGameState:
             await self.broadcast_state(events_override=[presence])
 
     async def cleanup_game_state(self) -> None:
+        await self.spectator_manager.cleanup()
         current = asyncio.current_task()
         self._cancel_bot_claim_tasks()
         for task in (
@@ -771,10 +830,16 @@ class HongqueGameState:
             await asyncio.gather(self.game_task, return_exceptions=True)
 
     async def add_spectator(self, user_id: int, connection: Any) -> None:
-        raise ValueError("虹雀规则不支持观战")
+        await self.spectator_manager.add_spectator(user_id, connection)
 
     async def remove_spectator(self, user_id: int) -> None:
-        return None
+        await self.spectator_manager.remove_spectator(user_id)
+
+    async def send_realtime_spectator_snapshot(self, spectator_user_id: int, host_player_index: int) -> None:
+        from .broadcast import state_packet, send_to_connection
+        await send_to_connection(self, spectator_user_id, state_packet(self, host_player_index, sync_mode="reconnect"))
+        if self._ready_phase_active:
+            await send_to_connection(self, spectator_user_id, self._ready_status_packet())
 
 
 # 发牌/摸牌、广播、机器人和战术鸣牌都走拆分模块；鸣牌权威在 wait_action。

@@ -8,11 +8,16 @@ public partial class NormalGameStateManager {
         lastAskHandPlayerIndex = -1;
         // 新对局（gamestate_id 变化）才清空本地结算快照；同一场对局的下一局 game_start 不应清空，
         // 否则会抹掉已累积的主番快照（国标每局都会广播 game_start），导致计分板主番列整列变 —。
-        // 重连时若本地快照行数与服务端 score_history 不一致，仍清空以免与分值行错位。
         bool isNewMatch = string.IsNullOrEmpty(gamestateId) || gamestateId != gameInfo.gamestate_id;
+        List<RoundSettlementSnapshot> preservedHistory = !IsRealtimeSpectator
+            ? AutoReconnect.ConsumePreservedSettlementHistory(gameInfo.gamestate_id)
+            : null;
         if (isNewMatch) {
             GameSceneUIManager.ResetRealtimeSpectatorUi();
             ClearRoundSettlementHistory();
+            if (preservedHistory != null) {
+                roundSettlementHistory.AddRange(preservedHistory);
+            }
             ClearStickerMutes();
         }
         if (!IsRealtimeSpectator) {
@@ -29,28 +34,39 @@ public partial class NormalGameStateManager {
         MatchFoundedPanel.Instance?.StopCountdownAndHide();
         GameHost.Current.SwitchWindow("game"); // 切换到游戏场景
 
+        // A reconnect snapshot already contains completed flowers and rivers.
+        // Cancel direct draw/flower coroutines as well as queued hand work before rebuilding it.
+        Game3DManager.Instance.StopAllRunningAnimations();
         Game3DManager.Instance.Clear3DTile(); // 清空3D手牌
 
-        InitializeSetInfo(gameInfo, isNewMatch); // 初始化对局数据
+        InitializeSetInfo(gameInfo); // 初始化对局数据
         GameCanvas.Instance.InitializeUIInfo(gameInfo,indexToPosition); // 初始化面板信息
         BoardCanvas.Instance.InitializeBoardInfo(gameInfo,indexToPosition); // 初始化桌面信息
+
+        // 先恢复操作区和自动行为，再创建手牌。局末隐藏的操作区不能在理牌已启动后
+        // 才 OnEnable，也不能让开局按上局尚未初始化的自动行为抢先执行。
+        if (IsRealtimeSpectator) {
+            GameSceneUIManager.Instance.InitRealtimeSpectatorStart(isNewMatch);
+        } else {
+            GameSceneUIManager.Instance.InitGameStart(isNewMatch, gameInfo.use_flowers != false);
+        }
+        UnlimitedRoundPanel.Instance?.Initialize(gameInfo, !IsRealtimeSpectator);
 
         // 获取自己的手牌信息（从 PlayerInfo 中获取）
         PlayerInfo selfPlayerInfo = GetSelfPlayerInfo(gameInfo);
         int[] selfHandTilesArray = selfPlayerInfo.hand_tiles;
 
+        RuleRegistry.Current?.PrepareHandDisplay?.Invoke(gameInfo);
+
         // 初始化手牌区域
-        GameCanvas.Instance.ChangeHandCards("InitHandCards",0,selfHandTilesArray,null);
+        bool openingDrawSlot = RuleRegistry.Current?.OpeningHandHasDrawSlot?.Invoke(gameInfo) == true;
+        GameCanvas.Instance.ChangeHandCards(openingDrawSlot ? "InitHandCardsWithDrawSlot" : "InitHandCards",
+            0,selfHandTilesArray,null);
 
         // 初始化他人手牌区域
         Game3DManager.Instance.Change3DTile("InitHandCards",0,0,null,false,null);
 
         // 初始化游戏开始UI（观战者不显示自动操作）
-        if (IsRealtimeSpectator) {
-            GameSceneUIManager.Instance.InitRealtimeSpectatorStart();
-        } else {
-            GameSceneUIManager.Instance.InitGameStart();
-        }
 
         // InitGameStart内的HideGameRecord 会将鼠标输入置为 Idle，在此之后进入对局输入模式
         GameSceneMouseInputController.Instance.SetState(GameSceneMouseInputController.StateGame);
@@ -84,10 +100,12 @@ public partial class NormalGameStateManager {
             // 1. 生成弃牌（同时复原立直横置标记，重连/初始化时与服务器一致）
             if (player.discard_tiles != null && player.discard_tiles.Length > 0){
                 bool[] flags = player.discard_riichi_flags;
+                bool[] moqieFlags = player.discard_moqie_flags;
                 for (int idx = 0; idx < player.discard_tiles.Length; idx++){
                     int tileId = player.discard_tiles[idx];
                     bool horizontal = flags != null && idx < flags.Length && flags[idx];
-                    Game3DManager.Instance.Change3DTile("SetDiscardWithoutAnimation", tileId, 0, position, false, null, horizontal);
+                    bool isMoqie = moqieFlags != null && idx < moqieFlags.Length && moqieFlags[idx];
+                    Game3DManager.Instance.Change3DTile("SetDiscardWithoutAnimation", tileId, 0, position, isMoqie, null, horizontal);
                     Debug.Log($"生成弃牌: {tileId} horizontal={horizontal}");
                 }
             }
@@ -142,7 +160,7 @@ public partial class NormalGameStateManager {
     }
 
     // 设置游戏信息
-    private void InitializeSetInfo(GameInfo gameInfo, bool isNewMatch){
+    private void InitializeSetInfo(GameInfo gameInfo){
         // 清空操作列表与切牌约束
         allowActionList = new List<string>();
         TurnClock.Current.SetCutConstraints(null, null, null);
@@ -205,6 +223,8 @@ public partial class NormalGameStateManager {
         }
         roomId = gameInfo.room_id; // 存储房间ID
         roomType = gameInfo.room_type;
+        Session.MatchTier = gameInfo.match_tier;
+        Session.MatchQueueType = gameInfo.match_queue_type;
         roomRule = gameInfo.room_rule;
         subRule = gameInfo.sub_rule;
         // 规则清单/族 GameState 与 roomRule 同步：核心其余部分通过 RuleRegistry.Current / ActiveGameState 取规则差异
@@ -213,11 +233,16 @@ public partial class NormalGameStateManager {
             ? new Dictionary<string, object>(gameInfo.detailed_config)
             : new Dictionary<string, object>();
         hepaiLimit = gameInfo.hepai_limit ?? RuleRegistry.Current?.DefaultHepaiLimit ?? 8;
+        Session.LoadGuobiaoConfig(gameInfo);
+        Session.JokerMultiWait = gameInfo.joker_multi_wait;
+        Session.NoJokerBonus = gameInfo.no_joker_bonus ?? "add8";
+        Session.BlackFlowerProgressive = gameInfo.black_flower_progressive;
         roomStepTime = gameInfo.step_time; // 存储步时
         roomRoundTime = gameInfo.round_time; // 存储局时
         remainTiles = gameInfo.tile_count; // 存储剩余牌数
         currentRound = gameInfo.current_round; // 存储当前轮数
         maxRound = gameInfo.max_round;
+        Mirror.UnlimitedRounds = gameInfo.unlimited_rounds;
 
         // 获取自己的手牌信息（从 PlayerInfo 中获取）
         PlayerInfo selfPlayerInfo = GetSelfPlayerInfo(gameInfo);
@@ -230,7 +255,7 @@ public partial class NormalGameStateManager {
 
         Session.FanTips = gameInfo.tips;
         Session.CountTips = gameInfo.count_tips;
-        tips = gameInfo.tips || gameInfo.count_tips; // 任一种提示开启即可显示听牌入口
+        Session.PointerTips = gameInfo.pointer_tips;
         showMoqieHint = gameInfo.show_moqie_hint; // 手摸切灰显
         isOpenCuoHe = gameInfo.open_cuohe; // 存储是否开启错和
         isSetRandomSeed = gameInfo.isPlayerSetRandomSeed; // 存储是否设置随机种子
@@ -362,17 +387,19 @@ public partial class NormalGameStateManager {
                 : new List<int>();
         }
 
-        // 重连兜底：同一对局重连时，若本地快照行数与服务端恢复的 score_history 不一致，清空以免错位。
-        // 正常下一局 game_start 时两者同步增长，不会进入此分支，主番快照得以保留。
-        if (!isNewMatch) {
-            int scoreRows = 0;
-            foreach (var info in player_to_info.Values) {
-                if (info.score_history != null) scoreRows = Mathf.Max(scoreRows, info.score_history.Count);
-            }
-            if (roundSettlementHistory.Count != scoreRows) {
-                ClearRoundSettlementHistory();
-            }
+        AlignSettlementSnapshots(roundSettlementHistory, player_to_info.Values);
+    }
+
+    internal static void AlignSettlementSnapshots(
+        List<RoundSettlementSnapshot> snapshots, IEnumerable<PlayerInfoClass> players) {
+        // A reconnect can restore scores without any local settlement details.
+        // Reserve those rows so later settlements append at their actual index.
+        int scoreRows = 0;
+        foreach (var player in players) {
+            scoreRows = Mathf.Max(scoreRows, player?.score_history?.Count ?? 0);
         }
+        if (snapshots.Count > scoreRows) snapshots.Clear();
+        while (snapshots.Count < scoreRows) snapshots.Add(null);
     }
 
     // 获取自己的 PlayerInfo

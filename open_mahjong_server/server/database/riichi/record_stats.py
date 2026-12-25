@@ -1,12 +1,8 @@
-"""日麻逐对局统计。牌谱是事实来源；摘要可重建，旧累计表保持兼容。"""
-import json
-import logging
-from collections import defaultdict
-from psycopg2.extras import Json, RealDictCursor
+"""日麻逐对局统计：实时写入当前牌谱摘要，旧累计表保持兼容。"""
+from psycopg2.extras import Json
 from .store_riichi import FAN_FIELDS, _accumulate_yaku_stats
 from ...game_calculation.riichi.sanma import player_count
 
-logger = logging.getLogger(__name__)
 VERSION = 3
 DETAIL_KEYS = (
     "riichi_round_count", "total_riichi_turn", "riichi_win_count", "riichi_deal_in_count",
@@ -97,6 +93,17 @@ def analyze_riichi_record(record, original_index, final_score=None, rank=None):
                 changes = tick[2]
                 if isinstance(changes, list) and len(changes) == count:
                     round_net += int(changes[seat])
+                if len(tick) > 4 and tick[3] == 'nagashi_yakuman':
+                    if seat in tick[4]:
+                        won = True
+                        out['win_count'] += 1
+                        out['self_draw_count'] += 1
+                        out['total_fan_score'] += 13
+                        out['total_win_turn'] += cuts[seat] + 1
+                        details['total_win_points'] += (34000 if seat == 0 else 26000) + 2000 * (rd.get('riichi') or {}).get('honba', 0)
+                        _accumulate_yaku_stats(fans, ['流局役满'])
+                    tsumo_lost = any(w != seat for w in tick[4])
+                    continue
                 if not drawn:
                     details["draw_round_count"] += 1
                     if len(tick) < 4 or tick[3] == "exhaustive":
@@ -110,7 +117,9 @@ def analyze_riichi_record(record, original_index, final_score=None, rank=None):
                 if not isinstance(changes, list) or len(changes) != count:
                     continue
                 round_net += int(changes[seat])
-                if any("错和" in str(y) for y in yaku):
+                if len(tick) > 16 and tick[16] and hu_class != 'hu_self':
+                    current = (winner - ('hu_self', 'hu_first', 'hu_second').index(hu_class)) % count
+                if any("错和"  in str(y) for y in yaku):
                     if winner == seat:
                         out["cuohe_count"] += 1
                     # 错和返还本局立直棒；实际结算 tick 不含这部分返还。
@@ -149,7 +158,11 @@ def analyze_riichi_record(record, original_index, final_score=None, rank=None):
     if final_score is not None:
         details["final_score_total"] = int(final_score)
         details["final_score_count"] = 1
-        details["busted_count"] = int(final_score < 0)
+        if title.get('sub_rule') == 'riichi/kansai':
+            busted = title.get("kansai_busted") or []
+            details["busted_count"] = int(final_score <= 0 or (len(busted) == count and busted[original_index]))
+        else:
+            details["busted_count"] = int(final_score < 0)
         # 结算分涵盖终局供托分配，自定义起始分不能默认为 25000。
         if start is not None:
             out["total_round_score"] = int(final_score) - int(start)
@@ -162,7 +175,7 @@ def analyze_riichi_record(record, original_index, final_score=None, rank=None):
 
 def ensure_schema(cursor):
     cursor.execute("""CREATE TABLE IF NOT EXISTS riichi_player_game_stats (
-        game_id VARCHAR(16) NOT NULL REFERENCES game_records(game_id) ON DELETE CASCADE,
+        game_id VARCHAR(16) NOT NULL REFERENCES game_record_tables(game_id) ON DELETE CASCADE,
         user_id BIGINT NOT NULL, version INT NOT NULL, stats JSONB NOT NULL,
         PRIMARY KEY(game_id, user_id));
         CREATE INDEX IF NOT EXISTS riichi_player_game_stats_user ON riichi_player_game_stats(user_id);""")
@@ -186,65 +199,7 @@ def resolve_original_index(record, user_id, original_index):
     return original_index if isinstance(original_index, int) and 0 <= original_index < count else -1
 
 
-def backfill_stats(db, batch_size=200):
-    """启动维护中增量重建摘要；每批提交，可重试且不会累加两次。"""
-    conn = db._get_connection()
-    count = 0
-    try:
-        while True:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("""SELECT gpr.game_id,gpr.user_id,gpr.original_player_index,gpr.score,gpr.rank,gr.record
-                    FROM game_player_records gpr JOIN game_records gr USING(game_id)
-                    LEFT JOIN riichi_player_game_stats s ON s.game_id=gpr.game_id AND s.user_id=gpr.user_id
-                    WHERE gpr.rule='riichi' AND (s.version IS NULL OR s.version<>%s)
-                    ORDER BY gpr.game_id,gpr.user_id LIMIT %s""", (VERSION, batch_size))
-                rows = cur.fetchall()
-                if not rows:
-                    break
-                for row in rows:
-                    record = row["record"]
-                    if isinstance(record, str):
-                        record = json.loads(record)
-                    index = resolve_original_index(record, row["user_id"], row["original_player_index"])
-                    if index < 0:
-                        logger.warning("无法重建日麻摘要 game_id=%s user_id=%s", row["game_id"], row["user_id"])
-                    write_stats(cur, row["game_id"], row["user_id"], record, index, row["score"], row["rank"])
-                    count += 1
-            conn.commit()
-        logger.info("日麻统计摘要增量重建 %s 条", count)
-        return count
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        db._put_connection(conn)
-
-
 def get_history_stats(db, user_id, ranked=None, sanma=None):
-    conn = db._get_connection()
-    try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""SELECT gpr.match_type AS mode,s.stats FROM game_player_records gpr
-                JOIN riichi_player_game_stats s USING(game_id,user_id)
-                WHERE gpr.rule='riichi' AND gpr.user_id=%s
-                AND s.version=%s
-                AND (gpr.room_type='match' OR gpr.room_type='custom')
-                AND (%s IS NULL OR (gpr.room_type='match')=%s)
-                AND (%s IS NULL OR (COALESCE(gpr.sub_rule,'')='riichi/sanma')=%s)
-                ORDER BY gpr.match_type""", (user_id, VERSION, ranked, ranked, sanma, sanma))
-            totals = defaultdict(empty_stats)
-            for row in cur.fetchall():
-                if row["stats"] is None:
-                    continue
-                total = totals[row["mode"]]
-                for key in BASE_KEYS:
-                    total[key] += row["stats"].get(key, 0)
-                for group in ("riichi_details", "fan_stats"):
-                    for key, value in row["stats"].get(group, {}).items():
-                        total[group][key] = total[group].get(key, 0) + value
-            return [dict(rule="riichi_sanma" if sanma else "riichi", mode=mode, **stats) for mode, stats in totals.items()]
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        db._put_connection(conn)
+    from ..get_rule_stats import get_rule_history
+    return get_rule_history(db, user_id, "riichi_sanma" if sanma else "riichi",
+                            "match" if ranked is True else "custom" if ranked is False else None)

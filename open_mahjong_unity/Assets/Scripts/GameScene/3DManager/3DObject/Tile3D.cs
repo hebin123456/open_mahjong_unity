@@ -8,9 +8,11 @@ public class Tile3D : MonoBehaviour
 {
     /// <summary>池对象每次取出/归还都改变版本，旧动画不能再驱动同一个 Transform 的新用途。</summary>
     public uint PoolLeaseVersion { get; private set; }
-    internal void InvalidatePoolLease() { unchecked { PoolLeaseVersion++; } }
+    internal void InvalidatePoolLease() { unchecked { PoolLeaseVersion++; } ruleBackColor = null; }
 
     private static readonly int FrontTilingOffsetId = Shader.PropertyToID("_FrontTilingOffset");
+    private static readonly int ArtworkLayoutId = Shader.PropertyToID("_ArtworkLayout");
+    private static readonly int ArtworkBaselineId = Shader.PropertyToID("_ArtworkBaseline");
     private static readonly int BackRotationId = Shader.PropertyToID("_BackRotation");
     private static readonly int FrontColorId = Shader.PropertyToID("_FrontColor");
     private static readonly int BackColorId = Shader.PropertyToID("_BackColor");
@@ -33,6 +35,7 @@ public class Tile3D : MonoBehaviour
     private int currentPoolTileId = -1;
     private int currentVisibleFaceTileId = -1;
     private MaterialPropertyBlock propBlock;
+    private Vector4 frontBounds = new Vector4(0, 0, 1, 1);
     private Vector4 frontTilingOffset = new Vector4(1f, 1f, 0f, 0f);
     private float backRotation;
     private Color baseFrontColor = Color.white;
@@ -42,12 +45,17 @@ public class Tile3D : MonoBehaviour
     private Color baseFrontEdgeColor = Color.white;
     private Color instanceFrontColor = Color.white;
     private Color instanceBackColor = Color.white;
+    private Color? ruleBackColor;
+    public Color? RuleBackColor => ruleBackColor;
     private Color instanceSideColor = Color.white;
     private Color instanceBackEdgeColor = Color.white;
     private Color instanceFrontEdgeColor = Color.white;
     private float baseGrayScale;
     private float instanceGrayScale;
     private float instanceTableImageScale;
+    private bool frontFaceHalfTurn;
+    private bool usesUnifiedArtwork;
+    private Vector2 atlasArtworkFit = Vector2.one;
     private bool materialDefaultsCached;
 
     /// <summary>立直横置标记：用于河中后续牌偏移计算与重连/牌谱重建。
@@ -113,6 +121,12 @@ public class Tile3D : MonoBehaviour
         }
     }
 
+    public void RefreshRuleBadge() {
+        bool visible = !IsConcealedFaceDown || isPeekFaceUp;
+        RuleTileBadge3D.Apply(cardRenderer, currentVisibleFaceTileId, visible, frontFaceHalfTurn);
+        DoraTileSheen.Apply3D(cardRenderer, currentVisibleFaceTileId, visible, frontFaceHalfTurn);
+    }
+
     public void SetPeekFaceUp(bool peek) {
         if (peek && !CanPeekOnHover) return;
         if (!IsConcealedFaceDown || !hasFaceRotationBaseline) return;
@@ -120,7 +134,7 @@ public class Tile3D : MonoBehaviour
         isPeekFaceUp = peek;
         Transform mesh = GetFaceMeshTransform();
         mesh.localRotation = peek ? faceUpLocalRotation : faceDownLocalRotation;
-        RuleTileBadge3D.Apply(cardRenderer, currentVisibleFaceTileId, !IsConcealedFaceDown || isPeekFaceUp);
+        RefreshRuleBadge();
     }
 
     /// <summary>单张暗牌的查看权限；已知牌值不代表当前视角有权翻开。</summary>
@@ -142,6 +156,7 @@ public class Tile3D : MonoBehaviour
         }
         hasFaceRotationBaseline = false;
         faceMeshTransform = null;
+        SetFrontFaceHalfTurn(false);
         ResetBackOrientation();
         RefreshPeekCollider();
     }
@@ -159,7 +174,10 @@ public class Tile3D : MonoBehaviour
         return cardRenderer.GetComponent<BoxCollider>();
     }
 
+    private void OnDestroy() => TileInstances<Tile3D>.Unregister(this);
+
     private void Awake() {
+        TileInstances<Tile3D>.Register(this);
         InitializeComponents();
     }
 
@@ -235,30 +253,51 @@ public class Tile3D : MonoBehaviour
 
     private void ApplyPropertyBlock() {
         if (cardRenderer == null || tileMaterialIndex < 0) return;
+        if (currentTileId >= 10 && DuocaiTileVisual.TryBack(currentTileId, out int ruleBack))
+            ruleBackColor = DuocaiTileVisual.BackColor(ruleBack);
         if (propBlock == null) {
             propBlock = new MaterialPropertyBlock();
         }
         propBlock.Clear();
         // MPB 中只放 Shader 声明为 instanced 的属性，否则 Unity 会拆散 GPU Instancing。
+        propBlock.SetVector("_FrontAtlasBounds", frontBounds);
         propBlock.SetVector(FrontTilingOffsetId, frontTilingOffset);
+        var art = TableFaceLayoutSettings.ForTile(currentVisibleFaceTileId);
+        propBlock.SetVector(ArtworkLayoutId, new Vector4(art.x, art.y, art.scale, 0));
+        bool configuredArtwork = TilePackLayoutConfig.TryImageLayout(null, currentVisibleFaceTileId, true, out _);
+        var baseline = usesUnifiedArtwork || configuredArtwork || DuocaiTileVisual.IsColoredStandard(currentVisibleFaceTileId) ? LegacyFacePlacement.Table(currentVisibleFaceTileId) : LegacyFacePlacement.Placement.Identity;
+        baseline.scale = Vector2.Scale(baseline.scale, atlasArtworkFit);
+        propBlock.SetVector(ArtworkBaselineId, new Vector4(baseline.offset.x, baseline.offset.y, baseline.scale.x, baseline.scale.y));
         propBlock.SetFloat(BackRotationId, backRotation);
         propBlock.SetColor(FrontColorId, instanceFrontColor);
-        propBlock.SetColor(BackColorId, instanceBackColor);
+        propBlock.SetColor(BackColorId, ruleBackColor ?? instanceBackColor);
         propBlock.SetColor(SideColorId, instanceSideColor);
-        propBlock.SetColor(BackEdgeColorId, instanceBackEdgeColor);
+        propBlock.SetColor(BackEdgeColorId, ruleBackColor ?? instanceBackEdgeColor);
         propBlock.SetColor(FrontEdgeColorId, instanceFrontEdgeColor);
-        // x 为灰化，y 为图片区域尺度（0 沿用材质默认值）；zw 预留。
+        // x 灰化，y 图片尺度，z 正面半周旋转，w 规则牌背禁用自选贴图。
         propBlock.SetVector(
             TileInstanceParamsId,
-            new Vector4(instanceGrayScale, instanceTableImageScale, 0f, 0f));
+            new Vector4(instanceGrayScale, instanceTableImageScale, frontFaceHalfTurn ? 1f : 0f, ruleBackColor.HasValue ? 1f : 0f));
         cardRenderer.SetPropertyBlock(propBlock, tileMaterialIndex);
-        RuleTileBadge3D.Apply(cardRenderer, currentVisibleFaceTileId, !IsConcealedFaceDown || isPeekFaceUp);
+        if (glassInkRenderer != null && glassInkRenderer.enabled) glassInkRenderer.SetPropertyBlock(propBlock);
+        RefreshRuleBadge();
+    }
+
+    public void RefreshArtworkLayout() => ApplyPropertyBlock();
+
+    internal int VisibleFaceTileId => currentVisibleFaceTileId;
+
+    internal void ReleasePooledFace(int poolId) {
+        RestoreAtlasMaterial();
+        if (glassInkRenderer != null) glassInkRenderer.sharedMaterial = null;
+        currentVisibleFaceTileId = -1;
+        usesUnifiedArtwork = false;
+        SetTileIds(poolId, poolId);
     }
 
     /// <summary>
     /// 设置牌面纹理（使用缓存的Sprite）
-    /// 额外做 90° 逆时针旋转补偿（向左旋转 90°）
-    /// 内置图集已经使用 1:1.33 画布，直接采样完整 Sprite，不叠加制版补偿。
+    /// 模型导入时已统一牌面 UV，图集直接使用 Sprite 矩形。
     /// </summary>
     public void SetCardSprite(int tileId, Sprite sprite) {
         InitializeComponents();
@@ -267,6 +306,8 @@ public class Tile3D : MonoBehaviour
         currentTileId = tileId;
         currentPoolTileId = tileId;
         currentVisibleFaceTileId = tileId;
+        usesUnifiedArtwork = false;
+        atlasArtworkFit = Vector2.one;
         Texture2D atlasTexture = sprite.texture;
         Texture currentAtlas = sharedTileMaterial.GetTexture(FrontTexId);
         if (currentAtlas == null) {
@@ -282,26 +323,24 @@ public class Tile3D : MonoBehaviour
 
         sharedTileMaterial.SetFloat("_FrontTexContain", 0f);
         instanceTableImageScale = TileTextureLayout.SnowTableImageScale;
+        frontBounds = UnityEngine.Sprites.DataUtility.GetOuterUV(sprite);
         frontTilingOffset = ComputeSpriteTiling(sprite);
         ApplyPropertyBlock();
     }
 
-    /// <summary>完整官方画布的图集偏移与旋转补偿，由正式牌和模型预览共用。</summary>
+    /// <summary>完整官方画布的图集区域，由正式牌和模型预览共用。</summary>
     public static Vector4 ComputeSpriteTiling(Sprite sprite) {
-        Rect uvRect = sprite.textureRect;
-        Texture2D atlasTexture = sprite.texture;
+        var uv = UnityEngine.Sprites.DataUtility.GetOuterUV(sprite);
+        var padding = UnityEngine.Sprites.DataUtility.GetPadding(sprite);
+        var size = sprite.rect.size;
+        float x = (uv.z - uv.x) / Mathf.Max(1f, size.x - padding.x - padding.z);
+        float y = (uv.w - uv.y) / Mathf.Max(1f, size.y - padding.y - padding.w);
+        return new Vector4(x * size.x, y * size.y, uv.x - x * padding.x, uv.y - y * padding.y);
+    }
 
-        float tilingX = uvRect.width / atlasTexture.width;
-        float tilingY = uvRect.height / atlasTexture.height;
-        float offsetX = uvRect.x / atlasTexture.width;
-        float offsetY = uvRect.y / atlasTexture.height;
-
-        float newTilingX = tilingY;
-        float newTilingY = tilingX;
-        float newOffsetX = 1f - (offsetY + tilingY);
-        float newOffsetY = offsetX;
-
-        return new Vector4(newTilingX, newTilingY, newOffsetX, newOffsetY);
+    public static Vector2 ComputeSpriteCanvasFit(Sprite sprite) {
+        Vector2 uv = TileTextureLayout.ContainUvScale(sprite.rect.width / sprite.rect.height);
+        return new Vector2(1f / uv.x, 1f / uv.y);
     }
 
     /// <summary>
@@ -309,8 +348,9 @@ public class Tile3D : MonoBehaviour
     /// 虹雀牌在牌库中各一张，这条低频路径不会影响普通麻将的 GPU Instancing。
     /// </summary>
     public void SetStandaloneCardTexture(int tileId, Texture2D texture, Material faceMaterial, bool contain = false,
-        float imageScale = TileTextureLayout.TableImageScale) {
-        SetStandaloneCardMapping(tileId, texture, faceMaterial, ComputeStandaloneTiling(texture, contain), contain, imageScale);
+        float imageScale = 1f) {
+        FixedFacePack.TryGetArtworkAspect(tileId, null, true, out float authoredAspect);
+        SetStandaloneCardMapping(tileId, texture, faceMaterial, ComputeStandaloneTiling(texture, contain, authoredAspect), contain, imageScale);
     }
 
     private void SetStandaloneCardMapping(int tileId, Texture2D texture, Material faceMaterial, Vector4 tiling, bool contain,
@@ -321,30 +361,117 @@ public class Tile3D : MonoBehaviour
         materials[tileMaterialIndex] = faceMaterial;
         cardRenderer.sharedMaterials = materials;
         sharedTileMaterial = faceMaterial;
+        SetTransparentPresentation(false);
         // 标准麻将的独立图片统一等比留白；虹雀沿用原独立映射。
         faceMaterial.SetFloat("_FrontTexContain", contain ? 1f : 0f);
         instanceTableImageScale = contain ? imageScale : 0f;
         currentTileId = tileId;
         currentPoolTileId = tileId;
         currentVisibleFaceTileId = tileId;
-        frontTilingOffset = tiling;
+        var sharedFace = TileFaceResolver.LoadSharedTableSprite(tileId);
+        usesUnifiedArtwork = sharedFace != null && sharedFace.texture == texture;
+        atlasArtworkFit = usesUnifiedArtwork ? ComputeSpriteCanvasFit(sharedFace) : Vector2.one;
+        frontBounds = usesUnifiedArtwork ? UnityEngine.Sprites.DataUtility.GetOuterUV(sharedFace) : new Vector4(0,0,1,1);
+        frontTilingOffset = usesUnifiedArtwork ? ComputeSpriteTiling(sharedFace) : tiling;
+        // Contain the sprite before sampling its atlas region, so neighboring tiles never enter its margins.
+        if (usesUnifiedArtwork) faceMaterial.SetFloat("_FrontTexContain", 0f);
         ApplyPropertyBlock();
     }
 
-    public static Vector4 ComputeStandaloneTiling(Texture2D texture, bool contain) {
+    public static Vector4 ComputeStandaloneTiling(Texture2D texture, bool contain, float authoredAspect = 0f) {
         return contain
-            ? TileTextureLayout.FrontContainTiling(texture)
-            : new Vector4(1f / 1.1f, 1f, (1f - 1f / 1.1f) * 0.5f, 0f);
+            ? TileTextureLayout.FrontContainTiling(texture, authoredAspect)
+            : new Vector4(1f, 1f / HongqueTileVisual.TableVerticalScale, 0f,
+                (1f - 1f / HongqueTileVisual.TableVerticalScale) * 0.5f);
     }
 
     /// <summary>独立标准牌面保留原图比例完整居中；Shader 用牌底填补越界 UV。</summary>
     public void SetStandaloneCardTextureContain(int tileId, Texture2D texture, Material faceMaterial,
-        float imageScale = TileTextureLayout.TableImageScale) {
+        float imageScale = 1f) {
         SetStandaloneCardTexture(tileId, texture, faceMaterial, true, imageScale);
+    }
+
+    public Material TileMaterial { get { InitializeComponents(); return sharedTileMaterial; } }
+
+    /// <summary>补偿暗牌立牌的正面朝向；按实例保存，换皮肤保留、回池清除。</summary>
+    public void SetFrontFaceHalfTurn(bool halfTurn) {
+        if (frontFaceHalfTurn == halfTurn) return;
+        InitializeComponents();
+        frontFaceHalfTurn = halfTurn;
+        ApplyPropertyBlock();
+    }
+
+    private Renderer[] opaqueOutlines;
+    private bool[] opaqueOutlineEnabled;
+    private TileContactShadow opaqueContactShadow;
+    private float opaqueContactShadowOpacity;
+    private MeshRenderer glassInkRenderer;
+    private bool hasTransparentPresentation;
+
+    // Hide opaque support strokes, while preserving the pooled shadow policy.
+    private void SetTransparentPresentation(bool transparent) {
+        if (transparent == hasTransparentPresentation) return;
+        if (transparent) {
+            var outlines = new System.Collections.Generic.List<Renderer>();
+            foreach (Renderer r in GetComponentsInChildren<Renderer>(true)) {
+                if (r == cardRenderer) continue;
+                foreach (Material m in r.sharedMaterials) {
+                    if (m != null && m.shader != null && m.shader.name == "Hidden/Mahjong/TileOutlineRibbon") {
+                        outlines.Add(r); break;
+                    }
+                }
+            }
+            opaqueOutlines = outlines.ToArray();
+            opaqueOutlineEnabled = new bool[opaqueOutlines.Length];
+            for (int i=0;i<opaqueOutlines.Length;i++) {
+                opaqueOutlineEnabled[i]=opaqueOutlines[i].enabled;
+                opaqueOutlines[i].enabled=false;
+            }
+            opaqueContactShadow=GetComponent<TileContactShadow>();
+            if (opaqueContactShadow != null) {
+                opaqueContactShadowOpacity=opaqueContactShadow.OpacityMultiplier;
+            }
+        } else {
+            if (opaqueOutlines != null) for (int i=0;i<opaqueOutlines.Length;i++)
+                if (opaqueOutlines[i] != null) opaqueOutlines[i].enabled=opaqueOutlineEnabled[i];
+            if (opaqueContactShadow != null) opaqueContactShadow.OpacityMultiplier=opaqueContactShadowOpacity;
+            if (glassInkRenderer != null) glassInkRenderer.enabled=false;
+        }
+        hasTransparentPresentation=transparent;
+    }
+
+    public void SetGlassMaterial(Material material, Material inkMaterial = null) {
+        InitializeComponents();
+        if (material == null || cardRenderer == null || tileMaterialIndex < 0) return;
+        Material[] materials = cardRenderer.sharedMaterials;
+        materials[tileMaterialIndex] = material;
+        cardRenderer.sharedMaterials = materials;
+        sharedTileMaterial = material;
+        SetTransparentPresentation(true);
+        if (opaqueContactShadow != null)
+            opaqueContactShadow.OpacityMultiplier=inkMaterial != null ? .38f : 0f;
+        if (inkMaterial != null && glassInkRenderer == null) {
+            var inkObject=new GameObject("Washizu opaque paint");
+            inkObject.layer=cardRenderer.gameObject.layer;
+            inkObject.transform.SetParent(cardRenderer.transform, false);
+            inkObject.AddComponent<MeshFilter>().sharedMesh=cardRenderer.GetComponent<MeshFilter>().sharedMesh;
+            glassInkRenderer=inkObject.AddComponent<MeshRenderer>();
+            glassInkRenderer.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.Off;
+            glassInkRenderer.receiveShadows=false;
+        }
+        if (glassInkRenderer != null) {
+            glassInkRenderer.enabled=inkMaterial != null;
+            if (inkMaterial != null) {
+                glassInkRenderer.GetComponent<MeshFilter>().sharedMesh=cardRenderer.GetComponent<MeshFilter>().sharedMesh;
+                glassInkRenderer.sharedMaterial=inkMaterial;
+            }
+        }
+        ApplyPropertyBlock();
     }
 
     public void RestoreAtlasMaterial() {
         InitializeComponents();
+        SetTransparentPresentation(false);
         if (originalAtlasMaterial == null || cardRenderer == null || tileMaterialIndex < 0) {
             return;
         }
@@ -372,9 +499,25 @@ public class Tile3D : MonoBehaviour
         ApplyPropertyBlock();
     }
 
+    public void SetRuleBackColor(Color color) {
+        if (ruleBackColor.HasValue && ruleBackColor.Value == color) return;
+        InitializeComponents();
+        ruleBackColor=color;
+        ApplyPropertyBlock();
+    }
+
     /// <summary>
     /// 应用牌背颜色与牌背贴图：颜色走实例 MPB，贴图写共享材质（所有牌共享同一张背图）。
     /// </summary>
+    public void ApplyAppearanceColors(Color back, Color side, Color backEdge, Color frontEdge) {
+        InitializeComponents();
+        instanceBackColor = baseBackColor = back;
+        instanceSideColor = baseSideColor = side;
+        instanceBackEdgeColor = baseBackEdgeColor = backEdge;
+        instanceFrontEdgeColor = baseFrontEdgeColor = frontEdge;
+        ApplyPropertyBlock();
+    }
+
     public void ApplyBackVisual(Color backColor, Texture2D backTexture) {
         InitializeComponents();
         if (cardRenderer == null || tileMaterialIndex < 0) return;
@@ -520,6 +663,8 @@ public class Tile3D : MonoBehaviour
     public void SetTileIds(int tileId, int poolTileId) {
         currentTileId = tileId;
         currentPoolTileId = poolTileId;
+        if (tileId >= 10 && DuocaiTileVisual.TryBack(tileId, out int back))
+            SetRuleBackColor(DuocaiTileVisual.BackColor(back));
     }
 
     /// <summary>

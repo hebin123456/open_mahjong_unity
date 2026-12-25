@@ -1,5 +1,6 @@
 """国标副露掩码按视角脱敏：暗杠对他人隐藏真实牌 id。"""
 from typing import List, Optional, Tuple
+from ...game_calculation.riichi.washizu_tiles import is_transparent
 
 
 def _is_full_concealed_kong_mask(mask: List[int]) -> bool:
@@ -20,7 +21,8 @@ def sanitize_angang_mask(mask: Optional[List[int]], owner_index: int, viewer_ind
         return mask
     out = list(mask)
     for i in range(1, len(out), 2):
-        out[i] = 0
+        if not is_transparent(out[i]):
+            out[i] = 0
     return out
 
 
@@ -31,7 +33,7 @@ def sanitize_combination_target_for_viewer(
         return None
     if owner_index == viewer_index:
         return target
-    if target.startswith("G"):
+    if target.startswith("G") and target != "G51":
         return "G0"
     return target
 
@@ -41,7 +43,7 @@ def sanitize_combination_tiles_for_viewer(
 ) -> List[str]:
     if owner_index == viewer_index:
         return combination_tiles
-    return ["G0" if t.startswith("G") else t for t in combination_tiles]
+    return ["G0" if t.startswith("G") and t != "G51" else t for t in combination_tiles]
 
 
 def sanitize_combination_masks_for_viewer(

@@ -50,6 +50,7 @@ public sealed class ActionPlayback {
         coreHandlers["gang"] = ApplyClaimMeld;
         coreHandlers["angang"] = ApplyAngang;
         coreHandlers["jiagang"] = ApplyJiagang;
+        // 此帧属于被抢者，只扣回牌张。赢家在自己的和牌帧宣告。
         coreHandlers["rob_kan"] = ApplyRobKan;
         coreHandlers["buzhang"] = ApplyBuzhang;
     }
@@ -62,11 +63,15 @@ public sealed class ActionPlayback {
     /// </summary>
     public void AnnounceClaim(TableAction action) {
         if (action.HasWord("jiagang") || action.HasWord("angang")) Clock.PendingAskFromJiagang = true;
-        foreach (string word in action.Words) {
-            SoundManager.Instance.PlayActionSound(action.Seat, word);
-            SoundManager.Instance.PlayPhysicsSound(word);
-            // 和牌飘字文案由 ShowActionDisplay 按当前 RuleManifest 解析
-            GameCanvas.Instance.ShowActionDisplay(action.Seat, word, Session.RoomRule);
+        // 重连补发的静音申请仍要恢复抢杠状态和清理按钮。
+        if (!action.Silent && !TableCatchupMode.IsFastForwarding) {
+            foreach (string word in action.Words) {
+                SoundManager.Instance?.TraceAudioAction(action.ActionTick, word, action.Seat, action.Silent, action.IsClaim);
+                SoundManager.Instance.PlayActionSound(action.Seat, word);
+                SoundManager.Instance.PlayPhysicsSound(word);
+                // 和牌飘字文案由 ShowActionDisplay 按当前 RuleManifest 解析
+                GameCanvas.Instance.ShowActionDisplay(action.Seat, word, Session.RoomRule, action.ReadyQualification);
+            }
         }
         // 申请-停顿期间隐藏本家操作按钮；可抢断玩家会在 ask_other 再次询问时重新弹出按钮。
         GameCanvas.Instance.ClearActionButton();
@@ -81,9 +86,11 @@ public sealed class ActionPlayback {
             Debug.LogError($"ActionPlayback: 行动者 {action.PlayerIndex} 无座位映射，忽略 {string.Join(",", action.Words)}");
             return;
         }
+        bool fastForward = TableCatchupMode.IsFastForwarding;
         foreach (string word in action.Words) {
-            Debug.Log($"执行DoAction操作: {word} (silent={action.Silent})");
-            if (!action.Silent) {
+            SoundManager.Instance?.TraceAudioAction(action.ActionTick, word, action.Seat, action.Silent, action.IsClaim);
+            Debug.Log($"执行DoAction操作: {word} (silent={action.Silent}, ff={fastForward})");
+            if (!action.Silent && !fastForward) {
                 Announce(action, word);
             }
             ApplyWord(action, word, intercept);
@@ -94,12 +101,19 @@ public sealed class ActionPlayback {
         if (action.Words.Any(IsTransferMeldWord)) {
             Clock.ApplyCurrentPlayerIndicator(action.Seat);
         }
-        Clock.ShowActing(action.Seat);
-        RefreshTableTipsAfterAction(action);
+        bool preserveCutConstraints = action.Words.Any() && action.Words.All(IsSameTurnConstraintPreservingWord);
+        Clock.ShowActing(action.Seat, preserveCutConstraints);
+        if (!fastForward) {
+            RefreshTableTipsAfterAction(action);
+        }
     }
+
+    private static bool IsSameTurnConstraintPreservingWord(string word) =>
+        word == "buhua" || word == "deal_buhua_tile" || word == "deal_tile" || word == "deal_gang_tile";
 
     /// <summary>发声与动作字。补张按其实际形态（G 暗杠 / k 加杠）取音效。</summary>
     private static void Announce(TableAction action, string word) {
+        if (word == "rob_kan") return;
         string soundAction = word == "buzhang"
             ? (!string.IsNullOrEmpty(action.CombinationTarget) && action.CombinationTarget.StartsWith("G") ? "angang" : "jiagang")
             : word;
@@ -108,7 +122,9 @@ public sealed class ActionPlayback {
         if (word != "cut") {
             SoundManager.Instance.PlayPhysicsSound(soundAction);
         }
-        GameCanvas.Instance.ShowActionDisplay(action.Seat, word, Session.RoomRule);
+        string displayWord = TableActionCatalog.ReplacementWord(word, Session.RoomRule, action.BuhuaTile);
+        displayWord = TableActionCatalog.MeldAnnouncement(displayWord, Session.RoomRule, action.CombinationMask);
+        GameCanvas.Instance.ShowActionDisplay(action.Seat, displayWord, Session.RoomRule, action.ReadyQualification);
     }
 
     /// <summary>族拦截 → 词表登记的处理器 → 核心处理器。</summary>
@@ -165,9 +181,11 @@ public sealed class ActionPlayback {
         string seat = action.Seat;
         bool horizontal = action.IsRiichiHorizontal;
         bool playPhysics = !action.Silent;
+        bool ghostDiscard = playPhysics && IsGuangdongGhostDiscard(action, cutTiles);
         int claimedOrLastCutTile = action.CutTile ?? cutTiles[cutTiles.Length - 1];
         Mirror.LastCutCardID = action.ConcealedDiscard ? 0 : claimedOrLastCutTile;
         Mirror.LastDiscardPlayerPosition = seat;
+        Mirror.LastDiscardWasSeaBottom = action.SeaBottomDiscard;
         foreach (int discardedTile in cutTiles) {
             Mirror.AddDiscard(seat, action.ConcealedDiscard ? 0 : discardedTile, horizontal);
         }
@@ -193,6 +211,17 @@ public sealed class ActionPlayback {
             Mirror.Info(seat).hand_tiles_count -= cutTiles.Length;
             Game3DManager.Instance.Change3DDiscardTiles(cutTiles, seat, action.CutClass, horizontal, playCutPhysicsSound: playPhysics, concealedDiscard: action.ConcealedDiscard);
         }
+        if (ghostDiscard) SoundManager.Instance.PlayActionSound(seat, "ghost_discard");
+    }
+
+    private static bool IsGuangdongGhostDiscard(TableAction action, IReadOnlyCollection<int> cutTiles) {
+        if (GameSession.Current == null || GameSession.Current.RoomRule != "guangdong"
+            || !GuangdongMilRules.IsMil(GameSession.Current.SubRule)) return false;
+        if (action.CutTile.HasValue && GuangdongMilRules.IsGhost(action.CutTile.Value)) return true;
+        foreach (int tile in cutTiles) {
+            if (GuangdongMilRules.IsGhost(tile)) return true;
+        }
+        return false;
     }
 
     /// <summary>补花。</summary>
@@ -205,9 +234,17 @@ public sealed class ActionPlayback {
         string seat = action.Seat;
         Mirror.Info(seat).huapai_list.Add(buhuaTileId);
         if (seat == "self") {
-            Mirror.SelfHandTiles.Remove(buhuaTileId);
-            // 摸补/手补统一走 RemoveBuhuaCard：摸牌区花牌会转为 RemoveBuhuaGetCard，不触发全手收拢
-            GameCanvas.Instance.ChangeHandCards("RemoveBuhuaCard", buhuaTileId, null, null);
+            if (action.IsMoBuhua && Mirror.SelfHandTiles.Count > 0
+                && Mirror.SelfHandTiles[Mirror.SelfHandTiles.Count - 1] == buhuaTileId) {
+                Mirror.SelfHandTiles.RemoveAt(Mirror.SelfHandTiles.Count - 1);
+            } else {
+                Mirror.SelfHandTiles.Remove(buhuaTileId);
+            }
+            if (action.IsMoBuhua || Mirror.LastDealTileId == buhuaTileId) {
+                Mirror.LastDealTileId = 0;
+            }
+            // 传入移除花牌后的镜像快照作为一致性校验基准，防止任何时序偏差导致 2D 手牌多牌（大相公）
+            GameCanvas.Instance.ChangeHandCards("RemoveBuhuaCard", buhuaTileId, Mirror.SelfHandTiles.ToArray(), null);
         } else {
             Mirror.Info(seat).hand_tiles_count--;
         }
@@ -249,9 +286,12 @@ public sealed class ActionPlayback {
     private void ApplyAngang(TableAction action, string word) {
         string seat = action.Seat;
         PlayerInfoClass player = Mirror.Info(seat);
+        int drawTile = action.CutTile ?? (seat == "self" ? Mirror.LastDealTileId : 0);
         TableMirror.AppendMeld(player, action.CombinationTarget, action.CombinationMask);
         if (seat == "self") {
             List<int> removeList = GameRecordMeldCodec.ExtractHandTilesFromMask(action.CombinationMask);
+            if (action.IsMoGang && removeList.Contains(Mirror.LastDealTileId)) drawTile = Mirror.LastDealTileId;
+            if (action.IsMoGang && removeList.Remove(drawTile)) removeList.Insert(0, drawTile);
             foreach (int tileId in removeList) {
                 Mirror.SelfHandTiles.Remove(tileId);
             }
@@ -259,7 +299,7 @@ public sealed class ActionPlayback {
         } else {
             player.hand_tiles_count -= GameRecordMeldCodec.AngangHandTileCount;
         }
-        Game3DManager.Instance.Change3DTile(word, 0, GameRecordMeldCodec.AngangHandTileCount, seat, false, action.CombinationMask, isMoGang: action.IsMoGang);
+        Game3DManager.Instance.Change3DTile(word, drawTile, GameRecordMeldCodec.AngangHandTileCount, seat, false, action.CombinationMask, isMoGang: action.IsMoGang);
     }
 
     /// <summary>加杠：碰升杠；下一次鸣牌询问即抢杠询问。</summary>
@@ -329,6 +369,7 @@ public sealed class ActionPlayback {
 
     private static bool AffectsVisibleTiles(string word) {
         switch (word) {
+            case "nuki":
             case "cut":
             case "chi_left":
             case "chi_mid":

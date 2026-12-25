@@ -8,6 +8,7 @@ export interface SalasasaLoginInfo {
 }
 
 export interface SalasasaRankData {
+  ratings?: Record<string, { system?: string; rank_name?: string; rank_score?: number; elo?: number; games?: number }>
   guobiao_rank: string
   guobiao_score: number
   is_sponsor?: boolean
@@ -18,6 +19,14 @@ export interface SalasasaRankData {
 }
 
 export interface SalasasaResponse {
+  received_monotonic_ms?: number
+  settlement_sync?: {
+    gamestate_id: string; round_id: string; result_id: string
+    sequence: number; revision: number; phase: string; restore: boolean
+    remaining_ms: number | null; server_time_ms: number; deadline_ms: number | null
+    player_to_ready: Record<string, boolean>
+  }
+  settlement_restore?: SalasasaResponse[]
   type: string
   success?: boolean
   message?: string
@@ -65,6 +74,7 @@ export interface SalasasaPlayerInfo {
 }
 
 export interface SalasasaGameInfo {
+  four_jokers_hints?: import('../calc/guobiao/fourJokers').FourJokersSnapshot
   room_id: number
   gamestate_id: string
   current_player_index: number
@@ -84,11 +94,15 @@ export interface SalasasaGameInfo {
   sub_rule?: string
   tips?: boolean
   hepai_limit?: number
+  joker_multi_wait?: boolean
+  no_joker_bonus?: string
+  black_flower_progressive?: boolean
   dealer_index?: number
   players_info: SalasasaPlayerInfo[]
 }
 
 export interface SalasasaAskHandInfo {
+  four_jokers_hints?: import('../calc/guobiao/fourJokers').FourJokersSnapshot
   action_list: string[]
   remaining_time: number
   step_remaining?: number | null
@@ -97,6 +111,7 @@ export interface SalasasaAskHandInfo {
   player_index: number
   remain_tiles: number
   forced_cut_tiles?: number[]
+  forbidden_cut_tiles?: number[]
   action_tick: number
   dealer_index?: number
   opening_buhua_complete?: boolean
@@ -172,6 +187,11 @@ export interface SalasasaVoteInfo {
 export interface SalasasaGameEndInfo {
   duplicate_remaining_tiles?: number[]
   player_final_data: Record<string, {
+    user_id?: number
+    rating_rule?: string
+    rating_games?: number
+    score_after?: number
+    elo_after?: number
     username?: string
     rank?: number
     score?: number

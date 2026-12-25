@@ -1089,9 +1089,9 @@ export class Chinese_Hepai_Check {
             + countOccurrences(combination_str, 'k')
             + countOccurrences(combination_str, 'g')
           if (
-            combination_str.length > 0 &&
+            player_tiles.initial_combination_count === 4 &&
             [...combination_str].every((c) => !['S', 'K', 'G', 'z'].includes(c)) &&
-            way_to_hepai.includes('和单张')
+            player_tiles.combination_list.includes(`q${get_tile}`)
           ) {
             player_tiles.fan_list.push('quanqiuren')
           } else if (small_count === 0) {
@@ -1146,7 +1146,7 @@ export class Chinese_Hepai_Check {
           }
         }
       } else if (zimo_or_not) {
-        for (let i of REPEL_MODEL_DICT[`${fan}_zimo`]) {
+        for (let i of REPEL_MODEL_DICT[`${fan}_zimo`] ?? []) {
           if ((i !== "yaojiuke")) {
             need_to_remove.push(i)
           } else if ((i === "yaojiuke")) {
@@ -1157,7 +1157,7 @@ export class Chinese_Hepai_Check {
           }
         }
       } else {
-        for (let i of REPEL_MODEL_DICT[`${fan}_dianhe`]) {
+        for (let i of REPEL_MODEL_DICT[`${fan}_dianhe`] ?? []) {
           if ((i !== "yaojiuke")) {
             need_to_remove.push(i)
           } else if ((i === "yaojiuke")) {
@@ -1280,12 +1280,12 @@ export class Chinese_Hepai_Check {
     return [fan_score, fan_count_list]
   }
   
-  fan_count(player_tiles: PlayerTiles, get_tile: number, way_to_hepai: string[]): [number, string[]] {
+  fan_count(player_tiles: PlayerTiles, get_tile: number, way_to_hepai: string[], resolvedRon = false): [number, string[]] {
     let zimo_or_not = false
     if (([...way_to_hepai].some((i) => ((containsIn(["last_deal", "妙手回春", "自摸", "杠上开花"], i)))))) {
       zimo_or_not = true
     }
-    if ((zimo_or_not === false)) {
+    if ((zimo_or_not === false) && !resolvedRon) {
       for (let i of player_tiles.combination_list) {
         if ((i === `G${get_tile}`)) {
           if (([...[`S${get_tile}`, `S${(get_tile + 1)}`, `S${(get_tile - 1)}`]].some((i) => ((containsIn(player_tiles.combination_list, i)))))) {

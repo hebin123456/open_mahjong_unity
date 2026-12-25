@@ -175,6 +175,8 @@ class HongKongHandFlow:
             bumped = [i for i in winners if i not in selected] if self.rules.is_remix else ()
             return self.settle_winners(selected,"discard",tile,payer=discarder,head_bumped=bumped)
         for index,data in responses.items():
+            if data.get("is_priority_auto_pass"):
+                continue
             if "hu" in window["actions"][index]:
                 self.remember_pass(index,tile,payer=discarder)
             if self.rules.is_lianhuise and "peng" in window["actions"][index] and data["action_type"] not in ("peng","gang"):
@@ -312,7 +314,10 @@ class HongKongHandFlow:
             p.combination_mask[position] = mask
             action = "jiagang"
         p.has_draw_slot = False
-        p.kong_liability_payer = None
+        # Lianhuise's uninterrupted kong chain keeps the first kong's payer,
+        # including when later kongs are concealed or upgrade an exposed pung.
+        if not (self.rules.use_kong_liability and p.replacement_kind == "kong" and p.consecutive_kongs > 0):
+            p.kong_liability_payer = None
         p.consecutive_kongs += 1
         self._event(action,actor,tile=tile,meld_code=code,combination_mask=mask,is_mo_gang=pending["is_mo_gang"])
         if pending["concealed"] and self.rules.is_sixteen:

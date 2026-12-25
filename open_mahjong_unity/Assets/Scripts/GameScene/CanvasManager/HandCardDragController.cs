@@ -35,6 +35,7 @@ public class HandCardDragController : MonoBehaviour {
     private Vector2 dragOffsetLocal;
     private Vector2 dragStartScreenPos;
     private Camera pointerPressCamera;
+    private int activePointerId = -1;
     private bool pendingPress;
     private bool dragSessionActive;
     private bool isFinishingDrag;
@@ -110,16 +111,39 @@ public class HandCardDragController : MonoBehaviour {
         if (!pendingPress || isFinishingDrag) {
             return;
         }
+        Vector2 pointerPosition = Input.mousePosition;
+        if (activePointerId >= 0) {
+            if (!TryGetActiveTouch(out Touch touch)) return;
+            if (touch.phase == TouchPhase.Canceled) {
+                AbortPressSession("触摸已取消");
+                return;
+            }
+            if (touch.phase == TouchPhase.Ended) return;
+            pointerPosition = touch.position;
+        }
         if (!dragSessionActive) {
-            if (ShouldActivate(Input.mousePosition)) {
-                ActivateDragSession(Input.mousePosition, pointerPressCamera);
+            if (ShouldActivate(pointerPosition)) {
+                ActivateDragSession(pointerPosition, pointerPressCamera);
             }
             return;
         }
-        UpdateDragCardScreenPosition(Input.mousePosition, pointerPressCamera);
+        UpdateDragCardScreenPosition(pointerPosition, pointerPressCamera);
     }
 
-    private static bool IsPhysicalPointerDown() {
+    private bool TryGetActiveTouch(out Touch touch) {
+        for (int i = 0; i < Input.touchCount; i++) {
+            touch = Input.GetTouch(i);
+            if (touch.fingerId == activePointerId) return true;
+        }
+        touch = default;
+        return false;
+    }
+
+    private bool IsPhysicalPointerDown() {
+        if (activePointerId >= 0) {
+            return TryGetActiveTouch(out Touch touch)
+                && touch.phase != TouchPhase.Ended && touch.phase != TouchPhase.Canceled;
+        }
         if (Input.GetMouseButton(0)) {
             return true;
         }
@@ -182,6 +206,11 @@ public class HandCardDragController : MonoBehaviour {
         }
     }
 
+    internal void CancelMouseGesture() {
+        if (activePointerId < 0 && !isFinishingDrag && (pendingPress || dragSessionActive))
+            AbortPressSession("切离游戏窗口", forceRelayout: true);
+    }
+
     private void AbortPressSession(string reason, bool forceRelayout = false) {
         Debug.LogWarning($"[HandInput] 强制复位拖拽输入状态 | 原因={reason}");
         StopGapAnimation();
@@ -215,7 +244,7 @@ public class HandCardDragController : MonoBehaviour {
         if (gameCanvas.HandCardsContainer == null) {
             return false;
         }
-        if (gameCanvas.IsHandRecordPlayback()) {
+        if (gameCanvas.IsHandRecordPlayback() || NanchangGameState.Active?.IsSelfLocked == true) {
             return false;
         }
         // 询问吃碰杠（无 cut）时仍允许理牌；真正出牌由 CanTryDiscard 要求 cut。
@@ -285,6 +314,7 @@ public class HandCardDragController : MonoBehaviour {
         isFinishingDrag = false;
         wasArmedAtPress = HandCardSelectionController.Instance.IsArmed(card);
         dragStartScreenPos = eventData.position;
+        activePointerId = eventData.pointerId;
         pointerPressCamera = eventData.pressEventCamera;
         pressStartUnscaledTime = Time.unscaledTime;
         lastPointerDownUnscaledTime = Time.unscaledTime;
@@ -314,7 +344,7 @@ public class HandCardDragController : MonoBehaviour {
     }
 
     public void OnDrag(TileCard card, PointerEventData eventData) {
-        if (!pendingPress || dragCard != card || isFinishingDrag) {
+        if (!pendingPress || dragCard != card || isFinishingDrag || activePointerId != eventData.pointerId) {
             return;
         }
         pointerPressCamera = eventData.pressEventCamera;
@@ -331,6 +361,11 @@ public class HandCardDragController : MonoBehaviour {
     public bool OnPointerUp(TileCard card, PointerEventData eventData) {
         if (!pendingPress || dragCard != card) {
             return false;
+        }
+        if (activePointerId != eventData.pointerId) return true;
+        if (TileCard.IsCanceledTouch(eventData)) {
+            AbortPressSession("触摸已取消");
+            return true;
         }
         pendingPress = false;
         pointerPressCamera = eventData.pressEventCamera;
@@ -409,7 +444,7 @@ public class HandCardDragController : MonoBehaviour {
     private void ApplyHandLayoutForDiscard(TileCard discardCard) {
         List<TileCard> main;
         TileCard draw;
-        if (OrderChanged(activeGapIndex, activeMergeDraw)) {
+        if (OrderChanged(activeGapIndex, activeMergeDraw) && !WashizuTile.IsRealtimeHandOrder) {
             main = BuildOrderForInsert(activeGapIndex, activeMergeDraw);
             draw = gameCanvas.GetPinnedDrawTile();
             gameCanvas.SetHandArranged(true);
@@ -546,6 +581,7 @@ public class HandCardDragController : MonoBehaviour {
         activeGapIndex = -1;
         activeMergeDraw = false;
         wasArmedAtPress = false;
+        activePointerId = -1;
     }
 
     private IEnumerator EnableHoverNextFrame() {
@@ -734,6 +770,7 @@ public class HandCardDragController : MonoBehaviour {
         Dictionary<RectTransform, Vector2> positions = gameCanvas.BuildHandLayoutPositions(order, draw, null);
         gameCanvas.ApplyHandLayoutPositions(positions, order, draw);
         gameCanvas.SetHandArranged(true);
+        gameCanvas.PublishWashizuHandOrder();
         if (AutoAction.Instance.IsAutoArrangeHandCards) {
             AutoAction.Instance.SetAutoArrangeHandCards(false);
         }

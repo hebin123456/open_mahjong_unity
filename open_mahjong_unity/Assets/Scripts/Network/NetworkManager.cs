@@ -8,6 +8,9 @@ using Newtonsoft.Json;
 using System.Collections;
 using System.Net;
 using System.Net.Sockets;
+#if UNITY_WEBGL && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+#endif
 
 [Serializable]
 public class GameEvent : UnityEvent<bool, string> {} // 标准通知类
@@ -15,6 +18,12 @@ public class GameEvent : UnityEvent<bool, string> {} // 标准通知类
 public partial class NetworkManager : MonoBehaviour {
 
     public static NetworkManager Instance { get; private set; }
+#if UNITY_WEBGL && !UNITY_EDITOR
+    [DllImport("__Internal")]
+    private static extern void InstallWebGLPageVisibility(string gameObjectName);
+    [DllImport("__Internal")]
+    private static extern void NotifyWebGLMatchFound(float volume);
+#endif
     private WebSocket websocket; // 定义websocket
 
     /// <summary>
@@ -29,17 +38,25 @@ public partial class NetworkManager : MonoBehaviour {
     private Coroutine loginConnectionRestartCoroutine;
     private int loginConnectionRestartVersion;
     private readonly struct IncomingMessage {
-        public readonly byte[] Bytes;
+        public readonly string Json;
         public readonly double ReceivedAt;
-        public IncomingMessage(byte[] bytes) {
-            Bytes = bytes;
+        public readonly string Type;
+        public IncomingMessage(string json) {
+            Json = json;
+            Type = Response.ReadMessageType(json);
             ReceivedAt = System.Diagnostics.Stopwatch.GetTimestamp()
                 / (double)System.Diagnostics.Stopwatch.Frequency;
         }
     }
-    private Queue<IncomingMessage> messageQueue = new Queue<IncomingMessage>();
+    private readonly Queue<IncomingMessage> messageQueue = new Queue<IncomingMessage>();
     private readonly Queue<IncomingMessage> priorityMessageQueue = new Queue<IncomingMessage>();
-    private const string MatchFoundTypeJson = "\"type\":\"match/match_found\"";
+    private long probeTimestamp;
+    private const int LocalCatchupReplayLimit = 15;
+    private const int StaleBacklogCountThreshold = 25;
+    private const int StaleBacklogAgeMinCount = 16;
+    private const double StaleBacklogAgeSeconds = 10.0d;
+    private const int MaxMessagesPerFrame = 8;
+    private const double MaxFrameDispatchBudgetSeconds = 0.004d;
 
     public GameEvent ErrorResponse = new GameEvent(); // 定义错误响应事件
 
@@ -62,6 +79,8 @@ public partial class NetworkManager : MonoBehaviour {
     public int LatencyMs => _latencyMs;
     /// <summary>当前 WebSocket 是否处于已连接状态。</summary>
     public bool IsWebSocketOpen => websocket != null && websocket.State == WebSocketState.Open;
+    private WebSocket versionedSocket;
+    public bool IsReadyForLogin => IsWebSocketOpen && versionedSocket == websocket;
     /// <summary>主游戏连接的权威生命周期事件，供聊天等从属连接订阅。</summary>
     public event Action<bool> ConnectionAvailabilityChanged;
     /// <summary>延迟变更事件。每次收到 pong 或 ping 超时时触发，参数为最新延迟（毫秒）。</summary>
@@ -72,7 +91,12 @@ public partial class NetworkManager : MonoBehaviour {
     // 断线弹窗状态：仅 Disconnected 时弹窗；NoMatch 等状态不弹
     private enum DisconnectDialogState { Start, Connected, Disconnected, Shown, NoMatch }
     private DisconnectDialogState _disconnectDialogState = DisconnectDialogState.Start;
+    private MessagePrefab disconnectDialog;
     private bool connectionAvailable;
+    private bool sessionRevoked;
+    private string _sessionLoginPassword;
+    public string SessionLoginPassword => _sessionLoginPassword;
+    public void ClearSessionCredentials() { _sessionLoginPassword = null; }
     // 解析后的 WebSocket URL（用于存储 DNS 解析结果）
 
     // 1.Awake方法用于实例化单例进入DontDestroyOnLoad，并配置WebSocket基础的方法
@@ -88,18 +112,44 @@ public partial class NetworkManager : MonoBehaviour {
         BindWebSocketEvents(websocket);
     }
 
-    private static bool IsMatchFoundMessage(byte[] bytes) {
-        if (bytes == null || bytes.Length == 0) return false;
-        return System.Text.Encoding.UTF8.GetString(bytes).Contains(MatchFoundTypeJson);
+    private static bool IsLoginKickoutMessage(string json) {
+        if (!json.Contains("login_kickout")) return false;
+        try {
+            var control = Newtonsoft.Json.Linq.JObject.Parse(json);
+            return (string)control["type"] == "message" && (string)control["message"] == "login_kickout";
+        } catch (Newtonsoft.Json.JsonException) { return false; }
     }
 
-    private void EnqueueIncomingMessage(byte[] bytes) {
-        var incoming = new IncomingMessage(bytes);
+    private void EnqueueIncomingMessage(string json) {
+        var incoming = new IncomingMessage(json);
         lock (messageQueue) {
-            if (IsMatchFoundMessage(bytes)) {
+            // These three packet types are fully covered by a seat snapshot and its pending ask.
+            // Keep round boundaries, settlements, terminal controls and other streams in order.
+            if (tableEpoch != null && !AwaitingTableSync && AutoReconnect.HoldTableQueue
+                && IsSeatAction(incoming.Type) && (incoming.Type.EndsWith("/do_action", StringComparison.Ordinal)
+                    || incoming.Type.EndsWith("/broadcast_hand_action", StringComparison.Ordinal)
+                    || incoming.Type.EndsWith("/ask_other_action", StringComparison.Ordinal))
+                && Response.ReadEnvelopeString(json, "table_epoch") == tableEpoch
+                && ++heldSeatActions > StaleBacklogCountThreshold) {
+                heldActionsRequireSnapshot = true;
+                return;
+            }
+            if (incoming.Type == "match/match_found" || incoming.Type == "pong") {
                 priorityMessageQueue.Enqueue(incoming);
+#if UNITY_WEBGL && !UNITY_EDITOR
+                if (incoming.Type == "match/match_found") {
+                    bool enabled = ConfigManager.Instance == null || ConfigManager.Instance.MatchSuccessSoundEnabled;
+                    float volume = enabled && ConfigManager.Instance != null
+                        ? ConfigManager.Instance.GetSoundEffectVolumeRatio()
+                        : (enabled ? 1f : 0f);
+                    NotifyWebGLMatchFound(volume);
+                }
+#endif
             } else {
                 messageQueue.Enqueue(incoming);
+#if OM_SEAT_LIFECYCLE_QA
+                QaQueuePeak = Math.Max(QaQueuePeak, messageQueue.Count);
+#endif
             }
         }
     }
@@ -110,7 +160,7 @@ public partial class NetworkManager : MonoBehaviour {
                 message = priorityMessageQueue.Dequeue();
                 return true;
             }
-            if (messageQueue.Count > 0) {
+            if (messageQueue.Count > 0 && !AutoReconnect.HoldTableQueue) {
                 message = messageQueue.Dequeue();
                 return true;
             }
@@ -122,7 +172,26 @@ public partial class NetworkManager : MonoBehaviour {
     private void BindWebSocketEvents(WebSocket ws) {
         ws.OnMessage += bytes => {
             if (ws != websocket) return;
-            EnqueueIncomingMessage(bytes);
+            string json = System.Text.Encoding.UTF8.GetString(bytes);
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+            // Record version rejection before OnClose, even if UI dispatch is queued.
+            if (json.Contains("error_version")) {
+                try {
+                    var control = Newtonsoft.Json.Linq.JObject.Parse(json);
+                    if ((string)control["type"] == "message" && (string)control["message"] == "error_version")
+                        suppressConnectionFailureUi = true;
+                } catch (Newtonsoft.Json.JsonException) { }
+            }
+#endif
+            // Revocation must precede reconnect decisions, even when normal
+            // response processing is backlogged behind other game messages.
+            if (IsLoginKickoutMessage(json)) {
+                sessionRevoked = true;
+                AutoReconnect.CancelForSessionReset();
+                ChatManager.Instance?.EndSession(false);
+            }
+            try { EnqueueIncomingMessage(json); }
+            catch (JsonException e) { Debug.LogWarning($"Invalid message envelope: {e.Message}"); }
         };
 
         ws.OnOpen += () => {
@@ -130,13 +199,8 @@ public partial class NetworkManager : MonoBehaviour {
             Debug.Log("WebSocket连接成功");
             isConnecting = false;
             suppressConnectionFailureUi = false;
+            sessionRevoked = false;
             OnConnectionEstablished();
-            ExecuteOnMainThread(() => {
-                if (ws != websocket) return;
-                if (IsOnLoginPage()) {
-                    LoginPanel.Instance?.ShowConnectedState();
-                }
-            });
             SendReleaseVersion();
         };
 
@@ -147,6 +211,9 @@ public partial class NetworkManager : MonoBehaviour {
             if (suppressConnectionFailureUi) return;
             ExecuteOnMainThread(() => {
                 if (ws != websocket) return;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                if (suppressConnectionFailureUi) return;
+#endif
                 if (IsOnLoginPage()) {
                     LoginPanel.Instance?.ShowConnectionError(errorMsg);
                 }
@@ -156,14 +223,22 @@ public partial class NetworkManager : MonoBehaviour {
 
         ws.OnClose += (code) => {
             if (ws != websocket) return;
+#if !UNITY_WEBGL || UNITY_EDITOR
+            ws.DispatchMessageQueue();
+#endif
             Debug.Log($"WebSocket已关闭: {code}");
             isConnecting = false;
             SetConnectionAvailable(false);
-            if (suppressConnectionFailureUi) return;
+            if (suppressConnectionFailureUi || sessionRevoked) return;
             ExecuteOnMainThread(() => {
                 if (ws != websocket) return;
-                GameSceneUIManager.ResetRealtimeSpectatorUi();
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                if (suppressConnectionFailureUi) return;
+#endif
                 if (AutoReconnect.TryHandleOnClose()) return;
+                GameSceneUIManager.ResetRealtimeSpectatorUi();
+                PartyNetworkManager.Instance?.ResetState();
+                MatchNetworkManager.Instance?.ClearLocalMatchState();
                 if (IsOnLoginPage()) {
                     LoginPanel.Instance?.ShowConnectionError("连接已关闭");
                 }
@@ -218,7 +293,7 @@ public partial class NetworkManager : MonoBehaviour {
     private void TryShowDisconnectDialog() {
         if (_disconnectDialogState != DisconnectDialogState.Disconnected) return;
         _disconnectDialogState = DisconnectDialogState.Shown;
-        NotificationManager.Instance.ShowMessage(
+        disconnectDialog = NotificationManager.Instance.ShowMessage(
             "连接已断开",
             "与服务器的连接已断开。如正处于一场游戏对局中，点击重连即可回到登录界面并尝试重新连接服务器；游客无法重连至游戏。",
             "disconnect"
@@ -226,32 +301,36 @@ public partial class NetworkManager : MonoBehaviour {
     }
 
     private void OnApplicationPause(bool pause) {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        return;
+#else
         if (pause) {
             AutoReconnect.OnEnterBackground();
             return;
         }
         // 先派发积压消息让 OnClose 尽早触发，再交 AutoReconnect 处理
-#if !UNITY_WEBGL || UNITY_EDITOR
         websocket?.DispatchMessageQueue();
-#endif
         AutoReconnect.OnEnterForeground();
         if (!AutoReconnect.IsActive) {
             CheckDisconnectOnForeground();
         }
+#endif
     }
 
     private void OnApplicationFocus(bool hasFocus) {
-        if (hasFocus) {
-#if !UNITY_WEBGL || UNITY_EDITOR
-            websocket?.DispatchMessageQueue();
-#endif
-            AutoReconnect.OnEnterForeground();
-            if (!AutoReconnect.IsActive) {
-                CheckDisconnectOnForeground();
-            }
-        } else {
-            AutoReconnect.OnEnterBackground();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // WebGL 下点输入框/地址栏会频繁触发 canvas 失焦；仅由 JS visibilitychange 驱动前后台切换。
+        return;
+#else
+        // 失焦不等于退到后台：安卓浮窗小屏/分屏/下拉通知栏以及桌面端切窗口时，游戏仍在前台可见运行，
+        // 不得调用 OnEnterBackground() 冻结 HoldTableQueue（真正切后台由 OnApplicationPause(true) 驱动）。
+        if (!hasFocus) return;
+        websocket?.DispatchMessageQueue();
+        AutoReconnect.OnEnterForeground();
+        if (!AutoReconnect.IsActive) {
+            CheckDisconnectOnForeground();
         }
+#endif
     }
 
     private void CheckDisconnectOnForeground() {
@@ -270,9 +349,12 @@ public partial class NetworkManager : MonoBehaviour {
     public WebSocket BeginNewConnection() {
         SetConnectionAvailable(false);
         WebSocket oldSocket = websocket;
+        versionedSocket = null;
         websocket = null;
 
         lock (messageQueue) {
+            supportsTableSync = false;
+            ResetTableStream();
             messageQueue.Clear();
             priorityMessageQueue.Clear();
         }
@@ -312,6 +394,12 @@ public partial class NetworkManager : MonoBehaviour {
         }
 
         int version = ++loginConnectionRestartVersion;
+        if (disconnectDialog != null) disconnectDialog.CloseMessage();
+        disconnectDialog = null;
+        if (initialConnectCoroutine != null) {
+            StopCoroutine(initialConnectCoroutine);
+            initialConnectCoroutine = null;
+        }
         if (loginConnectionRestartCoroutine != null) {
             StopCoroutine(loginConnectionRestartCoroutine);
         }
@@ -328,6 +416,8 @@ public partial class NetworkManager : MonoBehaviour {
         _disconnectDialogState = DisconnectDialogState.Start;
 
         lock (messageQueue) {
+            supportsTableSync = false;
+            ResetTableStream();
             messageQueue.Clear();
             priorityMessageQueue.Clear();
         }
@@ -398,6 +488,8 @@ public partial class NetworkManager : MonoBehaviour {
         }
     }
 
+    private Coroutine initialConnectCoroutine;
+
     private IEnumerator InitialConnectRoutine() {
         suppressConnectionFailureUi = true;
 
@@ -425,7 +517,7 @@ public partial class NetworkManager : MonoBehaviour {
                 if (attemptSocket != websocket) {
                     yield break;
                 }
-                if (attemptSocket.State == WebSocketState.Open) {
+                if (IsReadyForLogin) {
                     suppressConnectionFailureUi = false;
                     Debug.Log($"[NetworkManager] 首次连接成功（第 {attempt} 次尝试）");
                     yield break;
@@ -458,8 +550,104 @@ public partial class NetworkManager : MonoBehaviour {
     // 2.Start方法用于连接到服务器
     private void Start() {
         if (Instance == this && !isConnecting) {
+#if !UNITY_WEBGL || UNITY_EDITOR
             LocalRecordStore.EnsureReady(null);
-            StartCoroutine(InitialConnectRoutine());
+#else
+            InstallWebGLPageVisibility(gameObject.name);
+#endif
+            initialConnectCoroutine = StartCoroutine(InitialConnectRoutine());
+        }
+    }
+
+    private static double MonotonicNow() =>
+        System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+
+    private static bool IsSeatAction(string type) =>
+        type != null && type.StartsWith("gamestate/", StringComparison.Ordinal)
+        && type.IndexOf('/', "gamestate/".Length) >= 0;
+
+    private static bool IsSnapshot(string type) => IsSeatAction(type)
+        && (type.EndsWith("/game_start", StringComparison.Ordinal) || type.EndsWith("/reconnect", StringComparison.Ordinal));
+
+    /// <summary>WebGL JS visibilitychange 回调：0 表示进入后台，正数表示离开前台的毫秒数。</summary>
+    public void OnWebGLVisibilityChanged(string payload) {
+        if (string.IsNullOrEmpty(payload) || payload == "0") {
+            AutoReconnect.OnEnterBackground();
+            return;
+        }
+        double awaySeconds = 0d;
+        if (double.TryParse(payload, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double awayMs) && awayMs > 0d) {
+            awaySeconds = awayMs / 1000d;
+        }
+        AutoReconnect.OnEnterForeground(awaySeconds);
+        if (!AutoReconnect.IsActive) {
+            CheckDisconnectOnForeground();
+        }
+    }
+
+    /// <summary>WebGL 后台 Web Worker 心跳回调：仅发送轻量 ping 保活主连接与聊天连接。</summary>
+    public void OnWebGLBackgroundHeartbeat() {
+        if (IsWebSocketOpen) {
+            _pingTimer = 0f;
+            SendPing();
+        }
+        ChatManager.Instance?.SendBackgroundHeartbeat();
+    }
+
+    // Only evaluated after an actual foreground return, before draining the held FIFO.
+    private bool HasStaleGameBacklog(out double lastActionAt, out int seatActionCount) {
+        lastActionAt = 0;
+        seatActionCount = 0;
+        double oldest = double.PositiveInfinity;
+        bool boundary = false;
+        lock (messageQueue) {
+            foreach (var item in messageQueue) {
+                if (!IsSeatAction(item.Type)) continue;
+                try {
+                    string gid = Response.ReadEnvelopeString(item.Json, "gamestate_id");
+                    if (!string.IsNullOrEmpty(gid) && gid != GameSession.Current.GamestateId) continue;
+                } catch (JsonException) { continue; }
+                seatActionCount++;
+                lastActionAt = item.ReceivedAt;
+                oldest = Math.Min(oldest, item.ReceivedAt);
+                boundary |= IsSnapshot(item.Type) || item.Type.EndsWith("/show_result")
+                    || item.Type.EndsWith("/show_shuhewei") || item.Type.EndsWith("/game_end");
+            }
+        }
+        double age = MonotonicNow() - oldest;
+        return seatActionCount >= StaleBacklogCountThreshold
+            || (seatActionCount >= StaleBacklogAgeMinCount && age >= StaleBacklogAgeSeconds)
+            || (boundary && seatActionCount >= 2 && age >= 1.5d);
+    }
+
+    public void ResumeTableQueue() {
+        historicalUntil = MonotonicNow();
+        if (AwaitingTableSync) syncDeadline = historicalUntil + TableSyncTimeoutSeconds;
+        bool stale = HasStaleGameBacklog(out lastHistoricalAction, out int seatActionCount);
+        // 轻度堆积（<= 15 条且未触发快照重建）在本地按正常动画/飘字/音效播放，不开静默快进。
+        if (!heldActionsRequireSnapshot && !stale && seatActionCount <= LocalCatchupReplayLimit) {
+            lastHistoricalAction = 0;
+        }
+        if (tableEpoch != null && GameSession.Current.IsGameActive && !GameSession.Current.IsRealtimeSpectator) {
+            // A native callback can arrive after thaw. The server's journal preserves the original ask age.
+            if (heldActionsRequireSnapshot || stale) BeginTableSync(true);
+            else if (advertisedSeq > appliedSeq || lastHistoricalAction > 0) BeginTableSync(false);
+        }
+        heldActionsRequireSnapshot = false;
+        heldSeatActions = 0;
+    }
+
+    public void SendCancelTimeoutAutoMoqie(string gamestateId) {
+        if (!IsWebSocketOpen || string.IsNullOrEmpty(gamestateId)) return;
+        try {
+            var payload = new Dictionary<string, object> {
+                ["type"] = "cancel_timeout_auto_moqie",
+                ["gamestate_id"] = gamestateId,
+            };
+            _ = websocket.SendText(JsonConvert.SerializeObject(payload));
+        } catch (Exception e) {
+            Debug.LogWarning($"[NetworkManager] 发送 cancel_timeout_auto_moqie 失败: {e.Message}");
         }
     }
 
@@ -470,9 +658,18 @@ public partial class NetworkManager : MonoBehaviour {
         websocket?.DispatchMessageQueue();
 #endif
 
-        // 处理消息队列（match/match_found 等优先消息先于普通队列）
-        if (TryDequeueNextMessage(out IncomingMessage message)) {
-            Get_Message(message.Bytes, message.ReceivedAt);
+        CheckTableSyncTimeout();
+        double dispatchStart = MonotonicNow();
+        for (int processed = 0; processed < MaxMessagesPerFrame; processed++) {
+            if (!TryDequeueNextMessage(out IncomingMessage message)) break;
+            bool historical = message.ReceivedAt < lastHistoricalAction && IsSeatAction(message.Type);
+            try {
+                TableCatchupMode.SetFastForwarding(historical);
+                Get_Message(message.Json, message.ReceivedAt, message.Type);
+            } finally {
+                TableCatchupMode.SetFastForwarding(false);
+            }
+            if (IsSnapshot(message.Type) || MonotonicNow() - dispatchStart >= MaxFrameDispatchBudgetSeconds) break;
         }
 
         // 处理主线程调度器
@@ -502,9 +699,10 @@ public partial class NetworkManager : MonoBehaviour {
 
     private async void SendPing() {
         try {
-            _lastPingTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _lastPingTs = Math.Max(_lastPingTs + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             var request = new PingRequest {
                 type = "ping",
+                table_epoch = tableEpoch, table_seq = appliedSeq,
                 client_ts = _lastPingTs,
             };
             await websocket.SendText(JsonConvert.SerializeObject(request));
@@ -521,21 +719,24 @@ public partial class NetworkManager : MonoBehaviour {
         int rtt = (int)Math.Max(0, now - sendTs);
         _latencyMs = rtt;
         _lastPongElapsed = 0f;
-        ProbePongReceived = true;
+        if (probeTimestamp != 0 && response.client_ts == probeTimestamp) ProbePongReceived = true;
         OnLatencyChanged?.Invoke(_latencyMs);
     }
 
     public void ResetProbePongFlag() {
         ProbePongReceived = false;
+        probeTimestamp = 0;
     }
 
     public bool SendProbePing() {
         if (websocket == null || websocket.State != WebSocketState.Open) return false;
         try {
             ProbePongReceived = false;
-            _lastPingTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _lastPingTs = Math.Max(_lastPingTs + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            probeTimestamp = _lastPingTs;
             var request = new PingRequest {
                 type = "ping",
+                table_epoch = tableEpoch, table_seq = appliedSeq,
                 client_ts = _lastPingTs,
             };
             // fire-and-forget，异常由 SendPing 内部处理
@@ -561,7 +762,14 @@ public partial class NetworkManager : MonoBehaviour {
             if (UserDataManager.Instance.UserId != response.login_info.user_id) {
                 MatchNetworkManager.Instance?.ClearLocalMatchState();
             }
-            WindowsManager.Instance.SwitchWindow("menu");
+            // AutoReconnect 期间若原本就在大厅子页/房间页/牌谱页，不强行跳回 menu；
+            // 仅在登录页或普通手动登录时切换至 menu。
+            bool preserveWindowOnAutoReconnect = AutoReconnect.IsActive
+                && WindowsManager.Instance != null
+                && WindowsManager.Instance.GetCurrentWindow() != "login";
+            if (!preserveWindowOnAutoReconnect) {
+                WindowsManager.Instance.SwitchWindow("menu");
+            }
             // 设置用户信息
             MeunPanel.Instance.SetUserInfo(
                 response.login_info.username,
@@ -572,10 +780,9 @@ public partial class NetworkManager : MonoBehaviour {
             if (!AutoReconnect.IsActive) {
                 RoomNetworkManager.Instance?.CancelPendingRoomEntry();
                 RoomListPanel.Instance?.ResetSessionCaches();
+                RecordPanel.Instance?.ResetSessionCaches();
                 CreatePanel.ResetAllSessionCaches();
             }
-            HeaderPanel.Instance?.RefreshMatchButtonVisibility();
-            HeaderPanel.Instance?.RefreshEventButtonVisibility();
             // 保存用户信息
             if (response.user_settings != null) {
                 UserDataManager.Instance.SetUserSettings(
@@ -603,6 +810,10 @@ public partial class NetworkManager : MonoBehaviour {
             FriendNetworkManager.Instance?.ListFriends();
             FriendNetworkManager.Instance?.ListFriendRequests();
             StartCoroutine(LoadNoticeBadgeIndex());
+            // 完全重新登录也要恢复服务端保留的房间；自动重连有自己的同步阶段。
+            SharedRoomInvite.OnLoginSucceeded();
+            if (!AutoReconnect.IsActive) RoomNetworkManager.Instance?.SyncMyRoom();
+            ConfigManager.Instance?.OfferEnglishTileLabels();
         }
     }
 
@@ -619,29 +830,73 @@ public partial class NetworkManager : MonoBehaviour {
                 stats.online_players,
                 stats.waiting_rooms,
                 stats.playing_rooms,
-                stats.match_playing_games
+                stats.match_playing_games,
+                stats.venue_waiting_rooms
             );
         }
     }
 
     // 3.Get_Message方法用于处理服务器返回的消息
-    private void Get_Message(byte[] bytes, double? receivedAt = null){
-        try{
-            string jsonStr = System.Text.Encoding.UTF8.GetString(bytes);
-            // 心跳响应频繁出现，跳过日志避免刷屏
-            if (!jsonStr.Contains("\"type\":\"pong\"")) {
-                Debug.Log($"收到服务器消息: {jsonStr}");
+    private void Get_Message(string jsonStr, double receivedAt, string type) {
+        try {
+            if (type == "data/get_record_by_id") {
+                Response parsed = null;
+                ReplayFrameLoader.Begin(GameRecordJsonDecoder.ReadArchiveJson(jsonStr, envelope => parsed = GameRecordJsonDecoder.TakeArchiveResponse(envelope)),
+                    error => {
+                        Debug.LogException(error);
+                        NotificationManager.Instance?.ShowTip("牌谱", false, "牌谱数据无法读取");
+                    },
+                    () => DispatchResponse(parsed, null, receivedAt));
+                return;
             }
-            var response = JsonConvert.DeserializeObject<Response>(jsonStr);
-            response.received_monotonic = receivedAt ?? (System.Diagnostics.Stopwatch.GetTimestamp()
-                / (double)System.Diagnostics.Stopwatch.Frequency);
+            DispatchResponse(Response.Decode(jsonStr, type), jsonStr, receivedAt);
+        } catch (Exception error) {
+            Debug.LogException(error);
+        }
+    }
 
+    private void DispatchResponse(Response response, string jsonStr, double receivedAt) {
+        try {
+            if (HandleMatchSpectatorMessage(jsonStr, response.type)) return;
+            // Login responses contain the chat credential; do not persist it in logs.
+            if (response.type == "login") Debug.Log($"收到登录响应: success={response.success}");
+            else if (response.type == "data/get_record_by_id") Debug.Log($"收到牌谱响应: {response.record_detail?.game_id}");
+            else if (response.type == "table/sync_delta") Debug.Log(
+                $"收到补发对局消息: game={response.gamestate_id}, seq={response.table_seq}, count={response.table_events?.Length ?? 0}");
+            else if (response.type != "pong") Debug.Log($"收到服务器消息: {jsonStr}");
+            response.received_monotonic = receivedAt;
+
+            if (HandleSeatStream(response)) return;
+            AcceptRewardReceipt(response);
+            if (response.type == "reward/redeem") {
+                RedeemResponseReceived?.Invoke(response);
+                return;
+            }
+            if (response.type == "reward/received") return;
+
+            if (response.type != null && response.type.StartsWith("chat/")) {
+                ChatManager.Instance?.HandleConversationResponse(JsonConvert.DeserializeObject<ChatConversationResponse>(jsonStr));
+                return;
+            }
+            if (response.type != null && response.type.StartsWith("mail/")) {
+                HandleMailResponse(response);
+                return;
+            }
             if (response.type != null && response.type.StartsWith("inventory/")) {
                 HandleInventoryResponse(response);
                 return;
             }
+            if (response.type != null && (response.type.StartsWith("shop/") || response.type.StartsWith("wallet/"))) {
+                HandleCommerceResponse(response);
+                return;
+            }
             if (response.type != null && response.type.StartsWith("title/")) {
                 HandleTitleResponse(response);
+                return;
+            }
+
+            if (response.type != null && response.type.StartsWith("party/")) {
+                PartyNetworkManager.Instance?.Handle(response);
                 return;
             }
 
@@ -659,6 +914,7 @@ public partial class NetworkManager : MonoBehaviour {
 
             // 对局消息统一交由 GameStateNetworkManager 按 gamestate/{rule}/{suffix} 路由
             if (response.type != null && response.type.StartsWith("gamestate/")) {
+                if (response.game_end_info != null) RefreshWallet();
                 GameStateNetworkManager.Instance.HandleGameStateMessage(response);
                 return;
             }
@@ -683,6 +939,10 @@ public partial class NetworkManager : MonoBehaviour {
                     ErrorResponse.Invoke(response.success, response.message);
                     NotificationManager.Instance.ShowTip("error_message",false,response.message);
                     break;
+                case "room/resolve_invite":
+                case "room/join_invite":
+                    SharedRoomInvite.Instance?.Receive(response);
+                    break;
                 // 房间相关消息交由 RoomNetworkManager 处理
                 case "room/create_room_done":
                 case "room/get_room_list":
@@ -690,6 +950,8 @@ public partial class NetworkManager : MonoBehaviour {
                 case "room/sync_not_in_room":
                 case "room/join_room_done":
                 case "room/leave_room_done":
+                case "room/minecraft_reveal_end":
+                case "room/minecraft_reveal_prompt":
                     RoomNetworkManager.Instance.HandleRoomMessage(response);
                     break;
                 // 数据相关消息交由 DataNetworkManager 处理
@@ -697,14 +959,13 @@ public partial class NetworkManager : MonoBehaviour {
                 case "data/get_record_by_id":
                 case "data/update_record_favorite":
                 case "data/get_guobiao_stats":
+                case "data/get_player_info_by_name":
                 case "data/get_player_recent_records":
                 case "data/get_riichi_stats":
                 case "data/get_qingque_stats":
                 case "data/get_classical_stats":
-                case "data/get_jiandan_stats":
                 case "data/get_rule_stats":
                 case "data/get_leaderboard":
-                case "data/get_rank_record_list":
                 case "data/get_ranked_stats":
                     DataNetworkManager.Instance.HandleDataMessage(response);
                     break;
@@ -762,20 +1023,40 @@ public partial class NetworkManager : MonoBehaviour {
                     // 处理服务端发送的消息（版本不匹配、账户被顶替、重连提示等）
                     // AutoReconnect 时静默接受 reconnect_ask
                     if (response.message == "reconnect_ask" && AutoReconnect.ShouldAutoAcceptReconnectAsk()) {
-                        ReconnectResponse(true);
+                        string expected = !string.IsNullOrEmpty(AutoReconnect.ExpectedGameId)
+                            ? AutoReconnect.ExpectedGameId : response.gamestate_id;
+                        if (supportsTableSync && !string.IsNullOrEmpty(expected))
+                            RequestKnownGame(expected);
+                        else ReconnectResponse(true);
                         break;
                     }
                     // 传入 title, content 以及 message 标识符 (error_version/login_kickout/reconnect_ask)
                     if (response.message == "error_version") {
                         _disconnectDialogState = DisconnectDialogState.NoMatch;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                        // The server closes a rejected version's socket deliberately.
+                        // It must not turn this update choice into a network error.
+                        suppressConnectionFailureUi = true;
+                        LoginPanel.Instance?.ShowVersionMismatch();
+#endif
                     } else if (response.message == "login_kickout") {
+                        AutoReconnect.CancelForSessionReset();
+                        ChatManager.Instance?.EndSession(false);
                         _disconnectDialogState = DisconnectDialogState.Shown;
                     }
-                    NotificationManager.Instance.ShowMessage(
+                    var serverMessage = NotificationManager.Instance.ShowMessage(
                         response.message_info.title,
                         response.message_info.content,
                         response.message
                     );
+                    if (response.message == "error_version" && serverMessage != null) {
+                        serverMessage.RequiredReleaseVersion = response.message_info.required_release_version;
+                        serverMessage.RequiredBaseVersion = response.message_info.required_base_version;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                        // Build the choices after assigning the server's version requirements.
+                        serverMessage.ShowMessage(response.message_info.title, response.message_info.content, "error_version");
+#endif
+                    }
 
                     LoginPanel.Instance.ResetLoginButton();
                     break;
@@ -792,6 +1073,28 @@ public partial class NetworkManager : MonoBehaviour {
     }
 
     // ========== 观战消息处理 ==========
+
+    // 切入牌桌需等一帧完成组件初始化；这期间 Update 仍会收到下一条网络消息。
+    // 先保存增量和终局包，初始牌谱重建完成后按原顺序交接，不能交给尚未开始的观战丢弃。
+    private Response pendingSpectatorRecordInit;
+    private int pendingSpectatorSessionVersion;
+    private readonly Queue<Response> pendingSpectatorRecordMessages = new Queue<Response>();
+
+    private bool BufferPendingSpectatorRecordMessage(Response response) {
+        if (pendingSpectatorRecordInit == null
+            || pendingSpectatorSessionVersion != GameRecordManager.DelayedSpectatorSessionVersion
+            || pendingSpectatorRecordInit.message_info?.title != response.message_info?.title) return false;
+        pendingSpectatorRecordMessages.Enqueue(response);
+        return true;
+    }
+
+    private Response[] FinishPendingSpectatorRecordInit(Response response) {
+        if (!ReferenceEquals(pendingSpectatorRecordInit, response)) return Array.Empty<Response>();
+        Response[] pending = pendingSpectatorRecordMessages.ToArray();
+        pendingSpectatorRecordMessages.Clear();
+        pendingSpectatorRecordInit = null;
+        return pending;
+    }
 
     /// <summary>
     /// 服务端下发初始牌谱（add_spectator 成功后的 record_init）：先切 game 窗，再 StartSpectating。
@@ -813,12 +1116,16 @@ public partial class NetworkManager : MonoBehaviour {
             GameRecordManager.ClearDelayedSpectatorSession();
             return;
         }
-        StartCoroutine(CoEnterDelayedSpectatorFromRecordInit(recordJson));
+        pendingSpectatorRecordMessages.Clear();
+        pendingSpectatorRecordInit = response;
+        pendingSpectatorSessionVersion = GameRecordManager.DelayedSpectatorSessionVersion;
+        StartCoroutine(CoEnterDelayedSpectatorFromRecordInit(response, pendingSpectatorSessionVersion));
     }
 
-    private IEnumerator CoEnterDelayedSpectatorFromRecordInit(string recordJson) {
+    private IEnumerator CoEnterDelayedSpectatorFromRecordInit(Response response, int sessionVersion) {
         if (BlocksIncomingDelayedSpectatorSession()) {
             Debug.Log("忽略延时观战 record_init：当前已在匹配或对局/其它观战会话中");
+            FinishPendingSpectatorRecordInit(response);
             GameRecordManager.AbandonDelayedSpectatorSessionOnServer();
             yield break;
         }
@@ -826,54 +1133,84 @@ public partial class NetworkManager : MonoBehaviour {
         WindowsManager.Instance.SwitchWindow("game");
         yield return null;
 
-        var grm = GameRecordManager.Instance;
-        if (grm == null) {
-            Debug.LogError("观战 record_init：GameRecordManager 未就绪");
+        // 等待期间可能退出、重新加入同一桌、收到另一份初始牌谱，或已匹配成功。
+        if (!ReferenceEquals(pendingSpectatorRecordInit, response)
+            || sessionVersion != GameRecordManager.DelayedSpectatorSessionVersion
+            || !AcceptDelayedSpectatorPayload(response)) {
+            FinishPendingSpectatorRecordInit(response);
+            yield break;
+        }
+        if (BlocksIncomingDelayedSpectatorSession()) {
+            FinishPendingSpectatorRecordInit(response);
+            GameRecordManager.AbandonDelayedSpectatorSessionOnServer();
             yield break;
         }
 
-        grm.StartSpectating(recordJson);
-        if (!grm.IsSpectating) {
+        var grm = GameRecordManager.Instance;
+        if (grm == null) {
+            Debug.LogError("观战 record_init：GameRecordManager 未就绪");
+            FinishPendingSpectatorRecordInit(response);
             GameRecordManager.AbandonDelayedSpectatorSessionOnServer();
+            yield break;
+        }
+
+        bool started = false;
+        try {
+            grm.StartSpectating(response.message_info.content);
+            started = grm.IsSpectating;
+        } catch (Exception e) {
+            Debug.LogError($"加载观战初始牌谱失败: {e.Message}");
+            grm.ResetForSessionEnd();
+        }
+        Response[] pending = FinishPendingSpectatorRecordInit(response);
+        if (!started) {
+            GameRecordManager.AbandonDelayedSpectatorSessionOnServer();
+            yield break;
+        }
+        foreach (Response message in pending) {
+            if (message.type == "spectator/record_complete") HandleSpectatorRecordComplete(message);
+            else HandleSpectatorRecordUpdate(message);
         }
     }
 
     private void HandleSpectatorRecordUpdate(Response response) {
         if (!response.success || !AcceptDelayedSpectatorPayload(response)) return;
+        if (BufferPendingSpectatorRecordMessage(response)) return;
         string updatesJson = response.message_info?.content;
         if (string.IsNullOrEmpty(updatesJson)) return;
         GameRecordManager.Instance?.AppendSpectatorTicks(updatesJson);
     }
 
     private void HandleSpectatorRecordComplete(Response response) {
+        if (!response.success || !AcceptDelayedSpectatorPayload(response)) return;
+        if (BufferPendingSpectatorRecordMessage(response)) return;
         if (GameRecordManager.Instance == null) return;
         if (!GameRecordManager.Instance.IsSpectating || !AcceptDelayedSpectatorPayload(response)) {
             Debug.Log("忽略迟到/非本场的延时观战 record_complete");
             return;
         }
 
-        string msg = string.IsNullOrEmpty(response.message) ? "游戏对局结束，已获取全部对局记录" : response.message;
-        NotificationManager.Instance.ShowTip("观战", true, msg);
-
         string recordJson = response.message_info?.content;
         if (!string.IsNullOrEmpty(recordJson)) {
             try {
-                GameRecordManager.Instance.StartSpectating(recordJson);
+                GameRecordManager.Instance.CompleteSpectatorStream(recordJson);
             } catch (Exception e) {
                 Debug.LogError($"加载完整观战牌谱失败: {e.Message}");
             }
-        }
-        if (GameRecordManager.Instance.IsSpectating) {
-            GameRecordManager.Instance.SwitchToRecordMode();
         }
         GameRecordManager.ClearDelayedSpectatorSession();
     }
 
     private void HandleSpectatorAddResult(Response response) {
+        if (!string.IsNullOrEmpty(response.gamestate_id)
+            && !GameRecordManager.IsCurrentDelayedSpectator(response.gamestate_id)) {
+            Debug.Log($"忽略已过期的延时观战结果: gamestate_id={response.gamestate_id}, success={response.success}");
+            return;
+        }
         if (response.success) {
             NotificationManager.Instance.ShowTip("观战", true, response.message);
         } else {
-            GameRecordManager.ClearDelayedSpectatorSession();
+            GameRecordManager.ClearDelayedSpectatorSessionIfMatching(response.gamestate_id);
             NotificationManager.Instance.ShowTip("观战", false, response.message);
         }
     }
@@ -903,21 +1240,34 @@ public partial class NetworkManager : MonoBehaviour {
         return false;
     }
 
-    // 发送发布版版本号
+    // 发送发布版版本号与发行版声明
     public async void SendReleaseVersion(){
+        var ws = websocket;
         try {
             var request = new SendReleaseVersionRequest {
                 type = "send_release_version",
-                release_version = ConfigManager.releaseVersion
+                release_version = ConfigManager.releaseVersion,
+#if UNITY_ANDROID && !UNITY_EDITOR
+                // Android HybridCLR framework revision is unrelated to an iOS player.
+                base_version = ConfigManager.base_version,
+#endif
+                version_declaration = ConfigManager.versionDeclaration
             };
-            Debug.Log($"发送发布版本号: {request.release_version}");
-            await websocket.SendText(JsonConvert.SerializeObject(request));
+            Debug.Log($"发送发布版本号: {request.release_version}, 发行版声明: {request.version_declaration}");
+            await ws.SendText(JsonConvert.SerializeObject(request));
+            if (ws != websocket || ws.State != WebSocketState.Open) return;
+            // Native transports can report Open before invoking OnOpen. Login must follow the version frame.
+            versionedSocket = ws;
+            ExecuteOnMainThread(() => {
+                if (ws == websocket && IsReadyForLogin && IsOnLoginPage())
+                    LoginPanel.Instance?.ShowConnectedState();
+            });
             if (_disconnectDialogState == DisconnectDialogState.Start) {
                 _disconnectDialogState = DisconnectDialogState.Connected;
             }
             // Public catalog also supports shared replay viewers without a login.
-            await websocket.SendText("{\"type\":\"title/catalog\"}");
-            await websocket.SendText("{\"type\":\"inventory/catalog\"}");
+            await ws.SendText("{\"type\":\"title/catalog\"}");
+            await ws.SendText("{\"type\":\"inventory/catalog\"}");
         }
         catch (Exception e)
         {
@@ -930,11 +1280,13 @@ public partial class NetworkManager : MonoBehaviour {
     // 4.1 登录方法 login 从LoginPanel发送
     public async void Login(string username, string password, bool is_tourist = false, string loginType = "username"){
         try {
-            if (websocket.State != WebSocketState.Open) {
+            if (!IsReadyForLogin) {
                 NotificationManager.Instance.ShowTip("登录", false, "尚未连接至OMU服务器");
                 LoginPanel.Instance.ResetLoginButton();
                 return;
             }
+            // 仅在内存记录本次会话凭证供 AutoReconnect 使用（不写磁盘，登出/被顶号时清空）
+            _sessionLoginPassword = is_tourist ? null : password;
             // 如果网络连接成功，则发送登录消息
             var request = new LoginRequest {
                 type = "login",
@@ -1009,16 +1361,25 @@ public partial class NetworkManager : MonoBehaviour {
 
     // 4.13 放弃重连方法 GiveUpReconnect
     public async void ReconnectResponse(bool reconnect) {
-        var request = new ReconnectRequest {
-            type = "reconnect_response",
-            reconnect = reconnect
-        };
-        await websocket.SendText(JsonConvert.SerializeObject(request));
+        try {
+            if (websocket == null) return;
+            var request = new ReconnectRequest {
+                type = "reconnect_response",
+                reconnect = reconnect
+            };
+            await websocket.SendText(JsonConvert.SerializeObject(request));
+        } catch (Exception e) {
+            Debug.LogError($"发送重连响应失败: {e.Message}");
+        }
     }
 
     private async void OnApplicationQuit() {
-        if (websocket != null && websocket.State == WebSocketState.Open)
-            await websocket.Close();
+        try {
+            if (websocket != null && websocket.State == WebSocketState.Open)
+                await websocket.Close();
+        } catch (Exception e) {
+            Debug.LogWarning($"退出时关闭 WebSocket 失败: {e.Message}");
+        }
     }
     // 添加机器人方法已移至 RoomNetworkManager
 }

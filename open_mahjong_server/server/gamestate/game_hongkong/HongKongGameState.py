@@ -85,11 +85,14 @@ class HongKongGameState(HongKongCore,HongKongFlowers,HongKongHandFlow,HongKongSe
                     self.action_events[i].clear()
                     if self.machine.phase!=P.READY:
                         self._consume_time_bank(i,loop.time()-started)
-                elif loop.time()>=deadlines[i]:
+            if self._maybe_finish_priority_claim(results):
+                break
+            for i in list(self.waiting_players_list):
+                if loop.time()>=deadlines[i]:
                     decision = self._build_timeout_action(i)
                     if decision is not None:
                         results[i] = decision
-            if not self.waiting_players_list:
+            if not self.waiting_players_list or self._maybe_finish_priority_claim(results):
                 break
             tasks = [asyncio.create_task(self.action_events[i].wait()) for i in self.waiting_players_list]
             try:
@@ -103,6 +106,8 @@ class HongKongGameState(HongKongCore,HongKongFlowers,HongKongHandFlow,HongKongSe
         return results
 
     async def run_round_ready_phase(self,timeout=None):
+        from ..public.settlement_sync import begin_ready, ready_remaining
+        begin_ready(self, timeout)
         self.machine.transition(P.READY)
         self.live_pending_window = None
         # The last result's confirm button opens the final ranking locally.
@@ -115,7 +120,7 @@ class HongKongGameState(HongKongCore,HongKongFlowers,HongKongHandFlow,HongKongSe
             self.waiting_players_list = sorted(pending)
             self.emit_ready_status_payloads()
             await self.flush_outbound_payloads()
-            responses = await self.wait_action(timeout)
+            responses = await self.wait_action(timeout=ready_remaining(self))
             for index,data in responses.items():
                 if data["action_type"]=="pull_cut":
                     self.cut_pulls(index)

@@ -28,7 +28,8 @@ def wire_state(monkeypatch, rule, speed='fast', enabled=True, bot=False):
     for i,p in enumerate(players):
         async def send(payload,seat=i): wire[seat].append((time.monotonic(),payload))
         conns[p.user_id]=NS(websocket=NS(send_json=send))
-    s=NS(room_rule=rule,player_list=players,bot_speed=speed,claim_protection=enabled,
+    s=NS(room_rule=rule,sub_rule=f'{rule}/standard',tiles_list=[11,12,13],dead_wall_count=0,
+         player_list=players,bot_speed=speed,claim_protection=enabled,
          claim_protect_delay=.1,claim_meld_followup_gap=.04,claim_meld_post_gap=.02,
          server_action_tick=1,current_player_index=0,game_status='waiting_hand_action',
          waiting_players_list=[0],game_server=NS(user_id_to_connection=conns),
@@ -50,7 +51,7 @@ async def begin(s,b):
 @pytest.mark.parametrize('bot',[False,True])
 def test_wire_timing_matrix(monkeypatch,caplog,rule,module,enabled,speed,outcome,bot):
     async def run():
-        b=importlib.import_module('server.gamestate.'+module+'.boardcast')
+        b=importlib.import_module('server.gamestate.'+module+'.broadcast')
         s,w=wire_state(monkeypatch,rule,speed,enabled,bot=bot)
         try:
             await begin(s,b)
@@ -83,7 +84,7 @@ def test_wire_timing_matrix(monkeypatch,caplog,rule,module,enabled,speed,outcome
 @pytest.mark.parametrize('bot',[False,True])
 def test_timer_reconnect_and_cleanup(monkeypatch,rule,module,bot):
     async def run():
-        b=importlib.import_module('server.gamestate.'+module+'.boardcast')
+        b=importlib.import_module('server.gamestate.'+module+'.broadcast')
         s,w=wire_state(monkeypatch,rule,bot=bot)
         try:
             await begin(s,b)
@@ -105,7 +106,7 @@ def test_timer_reconnect_and_cleanup(monkeypatch,rule,module,bot):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('rule',['guobiao','qingque','changsha','sichuan','zhongyong','nanque','jiandan','riichi','taiwan','classical','hongque','hongkong','shanghai','free'])
+@pytest.mark.parametrize('rule',['guobiao','qingque','changsha','sichuan','zhongyong','nanque','nanque','riichi','taiwan','classical','hongque','hongkong','shanghai','free'])
 @pytest.mark.parametrize('enabled',[False,True])
 @pytest.mark.parametrize('uid',[0,2,3,100])
 def test_bot_gate_is_explicit_and_all_bot_types_share_it(rule,enabled,uid):
@@ -118,7 +119,7 @@ def test_human_metadata_after_meld_retains_one_post_gap(monkeypatch,rule,module)
     from .outbound_pipe import schedule_viewer_send
     from .claim_protection import take_post_meld_gap_delay
     async def run():
-        b=importlib.import_module('server.gamestate.'+module+'.boardcast')
+        b=importlib.import_module('server.gamestate.'+module+'.broadcast')
         s,w=wire_state(monkeypatch,rule)
         monkeypatch.setitem(pacing.BOT_SPEEDS,'fast',.10)
         s.claim_meld_post_gap=.07

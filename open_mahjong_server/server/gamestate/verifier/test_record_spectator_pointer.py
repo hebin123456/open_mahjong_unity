@@ -1,6 +1,7 @@
 """延时观战/牌谱：无座位 d/c 必须跟 start_player_index 或 reset，不能吃上一局残留指针。"""
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from server.gamestate.verifier.record_sim import (
@@ -23,17 +24,17 @@ _EXAMPLE_RULES = (
     "hongque",
     "zhongyong",
 )
-_RESET_ONLY = {
-    "guobiao": "game_guobiao/GuobiaoGameState.py",
+_RESET_SITES = {
+    "game_guobiao/GuobiaoGameState.py": "game_loop_chinese",
+    "game_changsha/ChangshaGameState.py": "_take_sea_bottom_tile",
 }
 _NO_RESET = {
     "riichi": "game_riichi/RiichiGameState.py",
     "classical": "game_classical/ClassicalGameState.py",
     "qingque": "game_mmcr/QingqueGameState.py",
     "sichuan": "game_sichuan/SichuanGameState.py",
-    "changsha": "game_changsha/ChangshaGameState.py",
     "taiwan": "game_taiwan/TaiwanGameState.py",
-    "jiandan": "game_zhongyong/ZhongyongGameState.py",
+    "nanque": "game_zhongyong/ZhongyongGameState.py",
     "hongque": "game_hongque/record.py",
 }
 _POINTER_BEFORE_HEADER = {
@@ -43,7 +44,7 @@ _POINTER_BEFORE_HEADER = {
     "sichuan": "game_sichuan/SichuanGameState.py",
     "changsha": "game_changsha/ChangshaGameState.py",
     "taiwan": "game_taiwan/TaiwanGameState.py",
-    "jiandan": "game_zhongyong/ZhongyongGameState.py",
+    "nanque": "game_zhongyong/ZhongyongGameState.py",
     "zhongyong": "game_zhongyong/ZhongyongGameState.py",
     "hongque": "game_hongque/init_tiles.py",
     "guobiao": "game_guobiao/GuobiaoGameState.py",
@@ -122,6 +123,18 @@ def test_correct_start_player_index_draw_cut_stays_on_dealer():
     assert 71 in sim.players[0].tile_list
 
 
+def test_shanghai_ordinary_draw_follows_discarder_after_another_seats_flower():
+    record = _mini_round(0, [["c", 11, "F"], ["bh", 54, 3, "F"], ["bd", 72, 3], ["d", 71]])
+    record["game_title"].update(rule="shanghai", sub_rule="shanghai/qiaoma")
+    sim = RecordSim(record)
+    frames = sim.apply_all("round_index_1")
+    assert sim.players[3].huapai_list == [54]
+    assert sim.players[3].tile_list[-1] == 72
+    assert sim.players[1].tile_list[-1] == 71
+    assert sim.current_player_index == 1
+    assert sim.goto_action("round_index_1", 4) == frames[-1]
+
+
 def test_reset_tick_overrides_leftover_start_player_index():
     sim = RecordSim(_mini_round(2, [["d", 71], ["c", 11, "F"]], extra_ticks_prefix=[["reset", 0]]))
     sim.apply_all("round_index_1")
@@ -180,9 +193,17 @@ def test_example_records_unseated_draw_cut_follow_pointer():
                     assert sim.players[acting].discard_tiles[-1] == int(tick[1])
 
 
-def test_only_guobiao_stores_reset():
-    guobiao = (_STATE_ROOT / _RESET_ONLY["guobiao"]).read_text(encoding="utf-8")
-    assert "player_action_record_reset" in guobiao
+def test_record_resets_are_limited_to_guobiao_opening_and_changsha_sea_bottom():
+    for rel, expected_method in _RESET_SITES.items():
+        tree = ast.parse((_STATE_ROOT / rel).read_text(encoding="utf-8-sig"))
+        sites = [
+            method.name for method in ast.walk(tree)
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for call in ast.walk(method)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == "player_action_record_reset"
+        ]
+        assert sites == [expected_method], rel
     for rule, rel in _NO_RESET.items():
         text = (_STATE_ROOT / rel).read_text(encoding="utf-8")
         assert "player_action_record_reset" not in text, f"{rule} 不应把 reset 写入牌谱"
@@ -196,7 +217,7 @@ def test_rules_set_pointer_before_round_header():
             header_at = text.find("snapshot_round_header(game_state)")
             assert 0 <= assign_at < header_at
             continue
-        if rule in {"jiandan", "zhongyong"}:
+        if rule in {"nanque", "zhongyong"}:
             assert "self.current_player_index = self.dealer_index" in text
             recording = (_STATE_ROOT / "game_zhongyong/recording.py").read_text(encoding="utf-8")
             assert "init_game_round(self)" in recording

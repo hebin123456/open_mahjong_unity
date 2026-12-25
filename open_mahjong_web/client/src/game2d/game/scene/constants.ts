@@ -1,5 +1,5 @@
 import { isMobile } from 'pixi.js'
-import { STANDARD_FACE_IDS, isFlowerFaceId, mmcrFaceId } from '../../lib/tileFaceAsset'
+import { STANDARD_FACE_IDS, GUOBIAO_FACE_IDS, DUOCAI_FACE_IDS, KANSAI_FACE_IDS, isFlowerFaceId, mmcrFaceId, tileFaceAssetUrl } from '../../lib/tileFaceAsset'
 
 // ── Geometry ──────────────────────────────────────────────────────────
 export const TILE_WIDTH = 360
@@ -29,6 +29,7 @@ const FLOWER_IDS = STANDARD_FACE_IDS.filter(isFlowerFaceId)
 const TABLE_FACE_IDS = STANDARD_FACE_IDS.filter((id) => !isFlowerFaceId(id))
 
 export const TILE_TEXTURE_PATHS: { alias: string; src: string; data?: { autoGenerateMipmaps: boolean } }[] = [
+  ...[...DUOCAI_FACE_IDS,...KANSAI_FACE_IDS].map(id=>({alias:`regular-${id}`,src:tileFaceAssetUrl(id,{baseUrl:ASSET_ROOT}),data:{autoGenerateMipmaps:true}})),
   { alias: 'regular-Back', src: `${TILE_ROOT}/Regular/Back.svg` },
   { alias: 'black-Back', src: `${TILE_ROOT}/Black/Back.svg` },
   ...STANDARD_FACE_IDS.map((id) => ({
@@ -37,12 +38,17 @@ export const TILE_TEXTURE_PATHS: { alias: string; src: string; data?: { autoGene
   })),
   ...TABLE_FACE_IDS.map((id) => ({
     alias: `black-${id}`,
-    src: `${TILE_ROOT}/Black/${id}.svg`,
+    src: tileFaceAssetUrl(id, { baseUrl: ASSET_ROOT, black: true }),
   })),
   ...FLOWER_IDS.map((id) => ({
     alias: `unity-${id}`,
     src: `${TILE_ROOT}/Unity/${id}.svg`,
     // Preserve fine strokes when the high-resolution artwork is reduced to table size.
+    data: { autoGenerateMipmaps: true },
+  })),
+  ...GUOBIAO_FACE_IDS.map((id) => ({
+    alias: `guobiao-${id}`,
+    src: tileFaceAssetUrl(id, { baseUrl: ASSET_ROOT, guobiao: true, unityFlower: true }),
     data: { autoGenerateMipmaps: true },
   })),
 ]

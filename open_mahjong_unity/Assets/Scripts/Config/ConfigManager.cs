@@ -10,9 +10,10 @@ public partial class ConfigManager : MonoBehaviour {
     public static ConfigManager Instance { get; private set; }
 
     public static bool Debug = false;
+    public static bool UseLocalServices { get; private set; }
 
     /// <summary>Steam 构建开关：为 true 时，场景中挂载 SteamBuildHider 的物体列表会被隐藏。</summary>
-    public static bool BuildForSteam = true;
+    public static bool BuildForSteam = false;
 
     public static string webUrl;
     public static string webApiUrl;
@@ -20,38 +21,60 @@ public partial class ConfigManager : MonoBehaviour {
     public static string chatUrl;
     public static string clientVersion;
     public static int releaseVersion;
+    public static int base_version;
+    // 发行版声明：官方使用 offcial，修改版请填写自己的标识（如 modified/my-fork）。
+    public static string versionDeclaration = "offcial";
     public static string githubUrl;
     public static string documentUrl;
     public static string mobileDownloadUrl;
+    public static string iosDownloadUrl => webUrl.TrimEnd('/') + "/ios-download";
+
+    // 部署地址由下方 Debug/正式环境分支统一配置；请求参数和鉴权仍由各业务模块处理。
+    public static string dataStationUrl => (string.IsNullOrWhiteSpace(webUrl) ? "https://salasasa.cn" : webUrl.TrimEnd('/')) + "/player-data/platform";
+    public const string PlatformHomeStatsPath = "/api/platform/home-stats";
+    public const string PlatformFanStatsPath = "/api/platform/stats";
+    public const string PlatformRecentRecordsPath = "/api/platform/recent-records";
+    public const string PlatformRecordPath = "/api/platform/record/";
+    public const string PlatformContentPath = "/api/platform/content";
+    public const string PlatformActivitiesPath = "/api/platform/activities";
+    public const string PlayerLeaderboardPath = "/api/player/leaderboard";
+    public const string PlayerLoginPath = "/api/player/auth/login";
+    public const string PlayerEventApplicationsPath = "/api/player/event-applications";
+    public const string EventAdminPath = "/api/event-admin";
+    public const string EventAdminLoginPath = EventAdminPath + "/auth/login";
+    public const string AndroidUpdatePath = "/api/client-updates/android";
 
     static ConfigManager() {
-        if (Debug) {
-            // 开发接口地址
-            gameUrl = "ws://localhost:8081/game"; // 游戏服务器地址(连接到OMU服务器)
-            chatUrl = "ws://localhost:8083/chat"; // 聊天服务器地址(连接到OMUChat服务器)
-            webApiUrl = "http://localhost:3000"; // 活动专栏 / 平台 HTTP（通知、牌谱公开接口）
-            releaseVersion = 26; // 发行版号(验证客户端-服务器版本是否一致)
-        } else {
-            // 生产环境接口地址
-            gameUrl = "wss://salasasa.cn/game";
-            chatUrl = "wss://salasasa.cn/chat";
-            webApiUrl = "https://salasasa.cn";
-            releaseVersion = 26;
-        }
+        // Keep the explicit local-services switch available in release players too.
+        // The default remains the production endpoints because Debug is false unless
+        // the command line explicitly opts into the local development services.
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--local-services") >= 0) Debug = true;
+        SetLocalServices(Debug);
+        releaseVersion = 41; // 发行版号(验证客户端-服务器版本是否一致)
+        base_version = 4; // 安卓框架基准版本(决定是否需要安装新 APK)
         // 官方服务器链接网址 用于访问转到 （不影响游戏进程）
-        clientVersion = "0.4.79.0"; // 仅存储 [大版本号.发行版号.开发版本.开发小版本号]
-        webUrl = "https://salasasa.cn"; // 访问转到
+        clientVersion = "0.5.95.2"; // 仅存储 [大版本号.发行版号.开发版本.开发小版本号]
         mobileDownloadUrl = "https://salasasa.cn/mobile-download"; // Android APK 版本更新下载页
+#if UNITY_IOS && !UNITY_EDITOR
+        mobileDownloadUrl = iosDownloadUrl;
+#endif
         documentUrl = "https://www.yuque.com/xelnaga-yjcgq/zkwfgr/lusmvid200iez36q?singleDoc#"; // 访问转到
         githubUrl = "https://github.com/xelnagamiao/open_mahjong_unity"; // 访问转到
+    }
+
+    public static void SetLocalServices(bool local) {
+        UseLocalServices = local;
+        gameUrl = local ? "ws://localhost:8081/game" : "wss://ws.salasasa.cn/game";
+        chatUrl = local ? "ws://localhost:8083/chat" : "wss://ws.salasasa.cn/chat";
+        webApiUrl = local ? "http://localhost:3000" : "https://salasasa.cn";
+        webUrl = local ? "http://localhost:5173" : "https://salasasa.cn";
     }
 
     public const string DefaultTitleName = "暂无头衔";
 
     // 默认项始终可用，不依赖服务器下发的授权目录。
     private static Dictionary<int, string> titleDictionary = new Dictionary<int, string>{
-        { 1, DefaultTitleName },
-        { 2, "最初的初段" }
+        { 1, DefaultTitleName }
     };
 
     private const string KEY_MASTER_VOLUME = "MasterVolume";
@@ -65,20 +88,23 @@ public partial class ConfigManager : MonoBehaviour {
     private const string KEY_ASK_OTHER_PASS_SHORTCUT_ORDER_V2 = "AskOtherPassShortcutOrderV2";
     private const string KEY_TARGET_FRAME_RATE = "TargetFrameRate";
     private const string KEY_VSYNC_ENABLED = "VsyncEnabled";
+    private const string KEY_MSAA_SAMPLE_COUNT = "MsaaSampleCount";
     private const string KEY_STREAMER_MODE = "StreamerMode";
     private const string KEY_REALTIME_SPECTATE_MODE = "RealtimeSpectateMode";
     private const string KEY_HAND_CUT_CONFIRM = "HandCutConfirmMode";
+    private const string KEY_WINDOW_FOCUS_CLICK_PROTECTION = "WindowFocusClickProtection";
     private const string KEY_HAND_SORT_SUIT_ORDER = "HandSortSuitOrderMode";
     private const string KEY_HAND_SORT_HONOR_ORDER = "HandSortHonorOrderMode";
     private const string KEY_HAND_SORT_DRAGON_ORDER = "HandSortDragonOrderMode";
     private const string KEY_HAND_SORT_RIICHI_DRAGON_ORDER = "HandSortRiichiDragonOrderMode";
     private const string KEY_LANGUAGE = "AppLanguage";
-    private const string KEY_ACTION_BUTTON_COLOR_ENABLED = "ActionButtonColorEnabled";
     private const string KEY_GONG_HU_SOUND_ENABLED = "GongHuSoundEnabled";
     private const string KEY_MATCH_SUCCESS_SOUND_ENABLED = "MatchSuccessSoundEnabled";
     private const string KEY_OPENING_AUTO_BUHUA_ENABLED = "OpeningAutoBuhuaEnabled";
     private const string KEY_FORCE_PASS_ENABLED = "ForcePassEnabled";
-    // Legacy choices are retired; every installation now uses the comic style.
+    private const string KEY_DISABLE_GUOBIAO_HINTS = "DisableGuobiaoHints";
+    private const string KEY_MELD_SPACING_ENABLED = "MeldSpacingEnabled";
+    // Legacy choices are retired; every installation now uses the standard outline.
     private const string KEY_LEGACY_TILE_OUTLINE_PRESET = "TileOutlinePreset";
     private const string KEY_CARD_BACK_COLOR = "CardBackColor";
     private const string KEY_CARD_BACK_IMAGE_PATH = "CardBackImagePath";
@@ -123,6 +149,7 @@ public partial class ConfigManager : MonoBehaviour {
 
     private static AppLanguage _languageMode = AppLanguage.SimplifiedChinese;
     public static event Action OnLanguageChanged;
+    public static event Action GameplaySettingsChanged;
     public static bool IsEnglish => _languageMode == AppLanguage.English;
     public static AppLanguage CurrentLanguage => _languageMode;
 
@@ -140,6 +167,8 @@ public partial class ConfigManager : MonoBehaviour {
     /// <summary>目标帧率</summary>
     public int TargetFrameRate { get; private set; }
     public bool VsyncEnabled { get; private set; }
+    /// <summary>多重采样等级。仅允许 1x、2x、4x，默认按平台选择。</summary>
+    public int MsaaSampleCount { get; private set; }
     /// <summary>主播模式：0 关 1 开</summary>
     public bool StreamerModeEnabled { get; private set; }
     /// <summary>实时观战设置：0 显示申请，1 自动同意，2 自动拒绝。</summary>
@@ -147,6 +176,7 @@ public partial class ConfigManager : MonoBehaviour {
     /// <summary>两次点击确认出牌：0 关 1 开</summary>
     public int HandCutConfirmMode { get; private set; }
     public bool IsHandCutConfirmEnabled => HandCutConfirmMode == 1;
+    public bool WindowFocusClickProtectionEnabled { get; private set; }
     /// <summary>自动理牌花色顺序：索引对应 TileIdOrder.SuitOrderOptions（0-5，0 万饼条为默认）</summary>
     public int HandSortSuitOrderMode { get; private set; }
     /// <summary>自动理牌字牌位置：0 最后(默认) 1 第三 2 第二 3 最前（索引对应 TileIdOrder.HonorOrderOptions）</summary>
@@ -156,7 +186,6 @@ public partial class ConfigManager : MonoBehaviour {
     /// <summary>日麻三元牌排序：2 白发中(46→47→45，默认)，索引对应 TileIdOrder.RiichiDragonOrderOptions（日麻对局使用）</summary>
     public int HandSortRiichiDragonOrderMode { get; private set; }
     /// <summary>操作按钮分色：关时全部使用 GameCanvas 的 fallback 配色</summary>
-    public bool ActionButtonColorEnabled { get; private set; }
     /// <summary>高番敲锣音效：默认开启</summary>
     public bool GongHuSoundEnabled { get; private set; }
     /// <summary>匹配成功音效：默认开启</summary>
@@ -164,6 +193,8 @@ public partial class ConfigManager : MonoBehaviour {
     public bool OpeningAutoBuhuaEnabled { get; private set; }
     /// <summary>战术鸣牌规则显示「放弃」：默认关，打开后认领 force_pass。</summary>
     public bool ForcePassEnabled { get; private set; }
+    public bool GuobiaoHintsDisabled { get; private set; }
+    public bool MeldSpacingEnabled { get; private set; }
     /// <summary>3D card back color (default deep blue).</summary>
     public Color CardBackColor { get; private set; } = DefaultCardBackColor;
     /// <summary>3D 牌正面侧边颜色（浅灰）。</summary>
@@ -213,14 +244,25 @@ public partial class ConfigManager : MonoBehaviour {
     public int VoiceVolume { get; private set; }
     public AppLanguage LanguageMode => _languageMode;
 
-    public static readonly string[] LanguageOptionLabels = { "简体中文", "繁体中文", "English" };
+    public static readonly string[] LanguageOptionLabels = { "简体中文", "繁體中文", "English", "Français", "Deutsch", "Русский", "日本語", "Español" };
     public static readonly int[] TargetFrameRateOptions = { 60, 90, 120, 180, 220, 300 };
+    public static readonly int[] MsaaSampleCountOptions = { 1, 2, 4 };
     private const int DefaultTargetFrameRate = 60;
 
-#if UNITY_ANDROID && !UNITY_EDITOR
-    private const int DefaultHandCutConfirmMode = 1;
+#if !UNITY_EDITOR && (UNITY_ANDROID || UNITY_IOS)
+    public const int DefaultMsaaSampleCount = 1;
+#elif !UNITY_EDITOR && UNITY_WEBGL
+    public const int DefaultMsaaSampleCount = 2;
+#elif UNITY_EDITOR || UNITY_STANDALONE
+    public const int DefaultMsaaSampleCount = 4;
 #else
-    private const int DefaultHandCutConfirmMode = 0;
+    public const int DefaultMsaaSampleCount = 2;
+#endif
+
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+    public const int DefaultHandCutConfirmMode = 1;
+#else
+    public const int DefaultHandCutConfirmMode = 0;
 #endif
 
     private void Awake() {
@@ -245,16 +287,26 @@ public partial class ConfigManager : MonoBehaviour {
         StreamerModeEnabled = PlayerPrefs.GetInt(KEY_STREAMER_MODE, 0) == 1;
         RealtimeSpectateMode = NormalizeRealtimeSpectateMode(PlayerPrefs.GetInt(KEY_REALTIME_SPECTATE_MODE, 0));
         HandCutConfirmMode = PlayerPrefs.GetInt(KEY_HAND_CUT_CONFIRM, DefaultHandCutConfirmMode);
+        WindowFocusClickProtectionEnabled = PlayerPrefs.GetInt(KEY_WINDOW_FOCUS_CLICK_PROTECTION, 0) == 1;
+        WindowFocusClickProtection.SetEnabled(WindowFocusClickProtectionEnabled);
         HandSortSuitOrderMode = Mathf.Clamp(PlayerPrefs.GetInt(KEY_HAND_SORT_SUIT_ORDER, 0), 0, TileIdOrder.SuitOrderOptions.Length - 1);
         HandSortHonorOrderMode = Mathf.Clamp(PlayerPrefs.GetInt(KEY_HAND_SORT_HONOR_ORDER, 0), 0, TileIdOrder.HonorOrderOptions.Length - 1);
         HandSortDragonOrderMode = Mathf.Clamp(PlayerPrefs.GetInt(KEY_HAND_SORT_DRAGON_ORDER, 0), 0, TileIdOrder.DragonOrderOptions.Length - 1);
         HandSortRiichiDragonOrderMode = Mathf.Clamp(PlayerPrefs.GetInt(KEY_HAND_SORT_RIICHI_DRAGON_ORDER, 2), 0, TileIdOrder.RiichiDragonOrderOptions.Length - 1);
-        _languageMode = (AppLanguage)Mathf.Clamp(PlayerPrefs.GetInt(KEY_LANGUAGE, (int)AppLanguage.SimplifiedChinese), 0, 2);
-        ActionButtonColorEnabled = PlayerPrefs.GetInt(KEY_ACTION_BUTTON_COLOR_ENABLED, 0) == 1;
+        _languageMode = (AppLanguage)Mathf.Clamp(PlayerPrefs.HasKey(KEY_LANGUAGE)
+            ? PlayerPrefs.GetInt(KEY_LANGUAGE) : (int)SystemAppLanguage.Detect(), 0, LanguageOptionLabels.Length - 1);
+        PlatformTypography.Refresh();
+        TileCornerLabelsEnabled = PlayerPrefs.GetInt(TileCornerLabelsKey, 0) == 1;
+        if (PlayerPrefs.HasKey("RiichiDoraHintsEnabled")) {
+            PlayerPrefs.DeleteKey("RiichiDoraHintsEnabled");
+            PlayerPrefs.Save();
+        }
         GongHuSoundEnabled = PlayerPrefs.GetInt(KEY_GONG_HU_SOUND_ENABLED, 1) == 1;
         MatchSuccessSoundEnabled = PlayerPrefs.GetInt(KEY_MATCH_SUCCESS_SOUND_ENABLED, 1) == 1;
         OpeningAutoBuhuaEnabled = PlayerPrefs.GetInt(KEY_OPENING_AUTO_BUHUA_ENABLED, 1) == 1;
         ForcePassEnabled = PlayerPrefs.GetInt(KEY_FORCE_PASS_ENABLED, 0) == 1;
+        GuobiaoHintsDisabled = PlayerPrefs.GetInt(KEY_DISABLE_GUOBIAO_HINTS, 0) == 1;
+        MeldSpacingEnabled = PlayerPrefs.GetInt(KEY_MELD_SPACING_ENABLED, 0) == 1;
         if (PlayerPrefs.HasKey(KEY_LEGACY_TILE_OUTLINE_PRESET)) {
             PlayerPrefs.DeleteKey(KEY_LEGACY_TILE_OUTLINE_PRESET);
             PlayerPrefs.Save();
@@ -280,6 +332,7 @@ public partial class ConfigManager : MonoBehaviour {
         TileIdOrder.SetSortRule(HandSortSuitOrderMode, HandSortHonorOrderMode, HandSortDragonOrderMode, HandSortRiichiDragonOrderMode);
         VsyncEnabled = PlayerPrefs.GetInt(KEY_VSYNC_ENABLED, 1) == 1;
         TargetFrameRate = NormalizeTargetFrameRate(PlayerPrefs.GetInt(KEY_TARGET_FRAME_RATE, DefaultTargetFrameRate));
+        MsaaSampleCount = NormalizeMsaaSampleCount(PlayerPrefs.GetInt(KEY_MSAA_SAMPLE_COUNT, DefaultMsaaSampleCount));
 
         ApplyVsync();
         ApplyTargetFrameRate();
@@ -290,7 +343,11 @@ public partial class ConfigManager : MonoBehaviour {
 
     private void Start() {
         ApplyCameraAntialiasingByPlatform();
+        if (UniversalRenderPipeline.asset is UniversalRenderPipelineAsset urpAsset) {
+            SceneRenderScaleProfile.RefreshRuntimeShadowDistance(urpAsset);
+        }
         ApplyTileOutlineStyle();
+#if !UNITY_WEBGL || UNITY_EDITOR
         UnityAssetIdb.EnsureReady(() => {
             HandSurfaceLibrary.EnsureReady();
             TileFaceResolver.EnsureLoaded();
@@ -302,6 +359,9 @@ public partial class ConfigManager : MonoBehaviour {
                 CardBackConfigPanel.Instance.ReloadSaved();
             }
         });
+#else
+        if (CardBackManager.AppearanceVisible) CardBackManager.EnterWebAppearance();
+#endif
     }
 
     public void SetCustomStandardTilePackEnabled(bool enabled) {
@@ -309,6 +369,10 @@ public partial class ConfigManager : MonoBehaviour {
     }
 
     public void SetStandardTilePackId(string packId) {
+        TileFaceResolver.SelectPack(packId);
+    }
+
+    internal void StoreStandardTilePackId(string packId) {
         StandardTilePackId = TilePackIds.NormalizePackId(packId);
         PlayerPrefs.SetString(KEY_STANDARD_TILE_PACK_ID, StandardTilePackId);
         PlayerPrefs.SetInt(KEY_CUSTOM_STANDARD_TILE_PACK, CustomStandardTilePackEnabled ? 1 : 0);
@@ -436,24 +500,28 @@ public partial class ConfigManager : MonoBehaviour {
         MasterVolume = Mathf.Clamp(volume, 0, 100);
         PlayerPrefs.SetInt(KEY_MASTER_VOLUME, MasterVolume);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetMusicVolume(int volume) {
         MusicVolume = Mathf.Clamp(volume, 0, 100);
         PlayerPrefs.SetInt(KEY_MUSIC_VOLUME, MusicVolume);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetSoundEffectVolume(int volume) {
         SoundEffectVolume = Mathf.Clamp(volume, 0, 100);
         PlayerPrefs.SetInt(KEY_SOUND_EFFECT_VOLUME, SoundEffectVolume);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetVoiceVolume(int volume) {
         VoiceVolume = Mathf.Clamp(volume, 0, 100);
         PlayerPrefs.SetInt(KEY_VOICE_VOLUME, VoiceVolume);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public float GetSoundEffectVolumeRatio() {
@@ -686,6 +754,10 @@ public partial class ConfigManager : MonoBehaviour {
     public (string path, bool isCustom) GetSelectedHandBackground() {
         string path = PlayerPrefs.GetString(KEY_HAND_BG_PATH, HandSurfaceStyles.ResourcePath(HandSurfaceStyles.DefaultIndex, false));
         bool isCustom = PlayerPrefs.GetInt(KEY_HAND_BG_IS_CUSTOM, 0) == 1;
+        if (!isCustom && HandSurfaceStyles.FindIndex(path, false) < 0) {
+            path = HandSurfaceStyles.ResourcePath(HandSurfaceStyles.DefaultIndex, false);
+            SetSelectedHandBackground(path, false);
+        }
         return (path, isCustom);
     }
 
@@ -698,6 +770,10 @@ public partial class ConfigManager : MonoBehaviour {
     public (string path, bool isCustom) GetSelectedHandBack() {
         string path = PlayerPrefs.GetString(KEY_HAND_BACK_PATH, HandSurfaceStyles.ResourcePath(HandSurfaceStyles.DefaultIndex, true));
         bool isCustom = PlayerPrefs.GetInt(KEY_HAND_BACK_IS_CUSTOM, 0) == 1;
+        if (!isCustom && HandSurfaceStyles.FindIndex(path, true) < 0) {
+            path = HandSurfaceStyles.ResourcePath(HandSurfaceStyles.DefaultIndex, true);
+            SetSelectedHandBack(path, false);
+        }
         return (path, isCustom);
     }
 
@@ -766,8 +842,8 @@ public partial class ConfigManager : MonoBehaviour {
     }
 
     public static string GetTitleText(int titleId) {
-        return titleDictionary.TryGetValue(titleId, out string name) && !string.IsNullOrWhiteSpace(name)
-            ? name : DefaultTitleName;
+        return titleId > 1 && titleDictionary.TryGetValue(titleId, out string name) && !string.IsNullOrWhiteSpace(name)
+            ? name : PlatformText.Get(DefaultTitleName);
     }
 
     public static void ApplyTitleCatalog(TitleDefinition[] catalog) {
@@ -789,12 +865,14 @@ public partial class ConfigManager : MonoBehaviour {
         WhiteDragonFaceMode = Mathf.Clamp(mode, 0, 1);
         PlayerPrefs.SetInt(KEY_WHITE_DRAGON_FACE, WhiteDragonFaceMode);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetMoqieShortcutMode(int mode) {
         MoqieShortcutMode = Mathf.Clamp(mode, 0, 2);
         PlayerPrefs.SetInt(KEY_MOQIE_SHORTCUT, MoqieShortcutMode);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetAskOtherPassShortcutMode(int mode) {
@@ -802,6 +880,7 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_ASK_OTHER_PASS_SHORTCUT, AskOtherPassShortcutMode);
         PlayerPrefs.SetInt(KEY_ASK_OTHER_PASS_SHORTCUT_ORDER_V2, 1);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     private static int LoadAskOtherPassShortcutMode() {
@@ -822,16 +901,27 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_STREAMER_MODE, enabled ? 1 : 0);
         PlayerPrefs.Save();
         StreamerModeHelper.NotifyChanged();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetRealtimeSpectateMode(int mode) {
         RealtimeSpectateMode = NormalizeRealtimeSpectateMode(mode);
         PlayerPrefs.SetInt(KEY_REALTIME_SPECTATE_MODE, RealtimeSpectateMode);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     private static int NormalizeRealtimeSpectateMode(int mode) {
         return mode >= 0 && mode <= 2 ? mode : 0;
+    }
+
+    public void SetWindowFocusClickProtection(bool enabled) {
+        if (WindowFocusClickProtectionEnabled == enabled) return;
+        WindowFocusClickProtectionEnabled = enabled;
+        PlayerPrefs.SetInt(KEY_WINDOW_FOCUS_CLICK_PROTECTION, enabled ? 1 : 0);
+        PlayerPrefs.Save();
+        WindowFocusClickProtection.SetEnabled(enabled);
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetHandCutConfirmMode(int mode) {
@@ -841,6 +931,7 @@ public partial class ConfigManager : MonoBehaviour {
         if (HandCardSelectionController.Instance != null) {
             HandCardSelectionController.Instance.DisarmAll();
         }
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetHandSortSuitOrderMode(int mode) {
@@ -848,6 +939,7 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_HAND_SORT_SUIT_ORDER, HandSortSuitOrderMode);
         PlayerPrefs.Save();
         ApplyHandSortRule();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetHandSortHonorOrderMode(int mode) {
@@ -855,6 +947,7 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_HAND_SORT_HONOR_ORDER, HandSortHonorOrderMode);
         PlayerPrefs.Save();
         ApplyHandSortRule();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetHandSortDragonOrderMode(int mode) {
@@ -862,6 +955,7 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_HAND_SORT_DRAGON_ORDER, HandSortDragonOrderMode);
         PlayerPrefs.Save();
         ApplyHandSortRule();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetHandSortRiichiDragonOrderMode(int mode) {
@@ -869,53 +963,67 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_HAND_SORT_RIICHI_DRAGON_ORDER, HandSortRiichiDragonOrderMode);
         PlayerPrefs.Save();
         ApplyHandSortRule();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetLanguageMode(int mode) {
-        var language = (AppLanguage)Mathf.Clamp(mode, 0, 2);
-        if (_languageMode == language) {
-            return;
-        }
-        _languageMode = language;
+        var language = (AppLanguage)Mathf.Clamp(mode, 0, LanguageOptionLabels.Length - 1);
         PlayerPrefs.SetInt(KEY_LANGUAGE, (int)language);
         PlayerPrefs.Save();
+        if (_languageMode == language) return;
+        _languageMode = language;
+        PlatformTypography.Refresh();
         OnLanguageChanged?.Invoke();
-    }
-
-    public void SetActionButtonColorEnabled(bool enabled) {
-        ActionButtonColorEnabled = enabled;
-        PlayerPrefs.SetInt(KEY_ACTION_BUTTON_COLOR_ENABLED, enabled ? 1 : 0);
-        PlayerPrefs.Save();
-        if (GameCanvas.Instance != null) {
-            GameCanvas.Instance.RefreshActionButtonColors();
-        }
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetGongHuSoundEnabled(bool enabled) {
         GongHuSoundEnabled = enabled;
         PlayerPrefs.SetInt(KEY_GONG_HU_SOUND_ENABLED, enabled ? 1 : 0);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetMatchSuccessSoundEnabled(bool enabled) {
         MatchSuccessSoundEnabled = enabled;
         PlayerPrefs.SetInt(KEY_MATCH_SUCCESS_SOUND_ENABLED, enabled ? 1 : 0);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetOpeningAutoBuhuaEnabled(bool enabled) {
         OpeningAutoBuhuaEnabled = enabled;
         PlayerPrefs.SetInt(KEY_OPENING_AUTO_BUHUA_ENABLED, enabled ? 1 : 0);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
     public void SetForcePassEnabled(bool enabled) {
         ForcePassEnabled = enabled;
         PlayerPrefs.SetInt(KEY_FORCE_PASS_ENABLED, enabled ? 1 : 0);
         PlayerPrefs.Save();
+        GameplaySettingsChanged?.Invoke();
     }
 
-    /// <summary>统一应用漫画描边；补线比例继续由 Renderer Feature 的 Inspector 控制。</summary>
+    public void SetGuobiaoHintsDisabled(bool disabled) {
+        if (GuobiaoHintsDisabled == disabled) return;
+        GuobiaoHintsDisabled = disabled;
+        PlayerPrefs.SetInt(KEY_DISABLE_GUOBIAO_HINTS, disabled ? 1 : 0);
+        PlayerPrefs.Save();
+        GuobiaoGameState.Active?.OnHintPreferenceChanged();
+        GameplaySettingsChanged?.Invoke();
+    }
+
+    public void SetMeldSpacingEnabled(bool enabled) {
+        if (MeldSpacingEnabled == enabled) return;
+        MeldSpacingEnabled = enabled;
+        PlayerPrefs.SetInt(KEY_MELD_SPACING_ENABLED, enabled ? 1 : 0);
+        PlayerPrefs.Save();
+        Game3DManager.Instance?.RefreshMeldSpacing();
+        GameplaySettingsChanged?.Invoke();
+    }
+
+    /// <summary>统一应用标准描边；补线比例继续由 Renderer Feature 的 Inspector 控制。</summary>
     public void ApplyTileOutlineStyle() {
         if (!TileOutline.TryGetFeature(out _)) {
             return;
@@ -938,6 +1046,7 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_TARGET_FRAME_RATE, TargetFrameRate);
         PlayerPrefs.Save();
         ApplyTargetFrameRate();
+        GameplaySettingsChanged?.Invoke();
     }
 
     private void ApplyTargetFrameRate() {
@@ -950,6 +1059,18 @@ public partial class ConfigManager : MonoBehaviour {
         PlayerPrefs.SetInt(KEY_VSYNC_ENABLED, enabled ? 1 : 0);
         PlayerPrefs.Save();
         ApplyVsync();
+        GameplaySettingsChanged?.Invoke();
+    }
+
+    /// <summary>设置 MSAA 等级并立即应用。可选值为 1、2、4。</summary>
+    public void SetMsaaSampleCount(int sampleCount) {
+        int normalized = NormalizeMsaaSampleCount(sampleCount);
+        if (MsaaSampleCount == normalized) return;
+        MsaaSampleCount = normalized;
+        PlayerPrefs.SetInt(KEY_MSAA_SAMPLE_COUNT, MsaaSampleCount);
+        PlayerPrefs.Save();
+        ApplyAntialiasingByPlatform();
+        GameplaySettingsChanged?.Invoke();
     }
 
     private void ApplyVsync() {
@@ -963,22 +1084,35 @@ public partial class ConfigManager : MonoBehaviour {
         return DefaultTargetFrameRate;
     }
 
-    // Windows / WebGL / iOS / Editor：URP MSAA 4x；Android：MSAA 关 + 相机 FXAA 兜底。
-    private const int MsaaSampleCountHigh = 4;
-    // Android 保留 6/28 PR#50 规避：MSAA 会强制中间 render pass，Mali Valhall Vulkan 上触发 Canvas 丢失。
-    private const int MsaaSampleCountDisabled = 1;
+    private static int NormalizeMsaaSampleCount(int sampleCount) {
+        int maximum = GetPlatformMsaaMaximum();
+        foreach (int option in MsaaSampleCountOptions) {
+            if (sampleCount == option && option <= maximum) return sampleCount;
+        }
+        return maximum;
+    }
 
+    private static int GetPlatformMsaaMaximum() {
+#if !UNITY_EDITOR && (UNITY_ANDROID || UNITY_IOS)
+        return 1;
+#elif !UNITY_EDITOR && UNITY_WEBGL
+        return 2;
+#else
+        return 4;
+#endif
+    }
+
+    // Windows PC 上限 4x，WebGL 上限 2x，Android 和 iOS 固定 1x。设置页仍显示
+    // 1x、2x、4x，但写入值会按当前平台上限规范化。Android 相机上的 FXAA 兼容
+    // 分支独立保留，不与 MSAA 选项混用。
     private static void ApplyAntialiasingByPlatform() {
         if (!(UniversalRenderPipeline.asset is UniversalRenderPipelineAsset urpAsset)) return;
-#if UNITY_ANDROID && !UNITY_EDITOR
-        int target = MsaaSampleCountDisabled;
-#else
-        int target = MsaaSampleCountHigh;
-#endif
+        int target = Instance != null ? Instance.MsaaSampleCount : DefaultMsaaSampleCount;
         // 仅在值变化时写入，避免无意义脏标记触发管线重建
         if (urpAsset.msaaSampleCount != target) {
             urpAsset.msaaSampleCount = target;
         }
+        SceneRenderScaleProfile.ApplyRuntime(urpAsset);
     }
 
     private static void ApplyCameraAntialiasingByPlatform() {

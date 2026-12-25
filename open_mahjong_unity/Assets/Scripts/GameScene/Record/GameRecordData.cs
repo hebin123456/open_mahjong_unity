@@ -28,19 +28,48 @@ public class RiichiRoundExtras {
 /// 单局数据
 /// </summary>
 [Serializable]
+public class WashizuRoundExtras {
+    public int version;
+    public int draw_limit = 70;
+    public int[] dora_indicators;
+    public int dead_wall_count = 13;
+}
+
+[Serializable]
 public class Round {
+    public WashizuRoundExtras washizu;
     public int roundIndex;
     public int currentRound;
     public List<int> seats;
     public int dealerIndex;
     public int startPlayerIndex;
     public Dictionary<int, int> dingqueSuits;
+    public int[][] sichuanExchangeStartHands;
+    public int[] sichuanExchangeDice;
+    public Dictionary<int, int[]> sichuanExchangeOutgoing;
+    public int sichuanExchangeDirection;
+    public int[][] sichuanExchangeGroups;
+    public Dictionary<int, SortedDictionary<int, int>> sbrPassedFans;
     public RiichiRoundExtras riichi;
     public HongKongInfo hongkong;
     public GuizhouInfo guizhou;
     public YixingInfo yixing;
+    public MalaysiaInfo malaysia;
+    public NanjingInfo nanjing;
+    public FuzhouInfo fuzhou;
     public HangzhouInfo hangzhou;
     public WenzhouInfo wenzhou;
+    public NanchangInfo nanchang;
+    public ShangraoInfo shangrao;
+    public NewChineseInfo newChinese;
+    public RegionalTurnInfo regionalTurn;
+    public SanhuaInfo sanhua;
+    public BeijingInfo beijing;
+    public Dictionary<int,BeijingHints> beijingHints;
+    public DuocaiInfo duocai;
+    public Dictionary<int,DuocaiHints> duocaiHints;
+    public Dictionary<int, ShangraoHints> shangraoHints;
+    public Dictionary<int, Dictionary<string, NanchangWait[]>> nanchangHints;
     public Dictionary<int, Dictionary<string, WenzhouWait[]>> wenzhouWaits;
     public Dictionary<string, object> detailedConfig;
     public int p0UserId;
@@ -53,6 +82,8 @@ public class Round {
     public List<int> p3Tiles;
     public List<int> tilesList;
     public List<List<int>> duplicateWalls;
+    public List<int> duplicateCommonWall;
+    public string duplicateWallLayout;
     public List<List<string>> actionTicks;
 
     /// <summary>
@@ -116,6 +147,7 @@ public class GameRound {
 public class GameRecord {
     public Dictionary<string, object> gameTitle;
     public GameRound gameRound;
+    public RecordMatchResult matchResult;
 
     public GameRecord() {
         gameRound = new GameRound();

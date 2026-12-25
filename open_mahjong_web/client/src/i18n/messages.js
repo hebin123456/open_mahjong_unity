@@ -1,4 +1,14 @@
 import { fr, frTextPatterns } from './fr.js'
+import { extendedMessages, extendedPatterns, templates } from './extended-locales.js'
+import platformBaseMessages from './platform-base-messages.js'
+import { auditEnglish, auditShared, nanchangTacticalGuide } from './audit-messages.js'
+import { libraryAuditMessages } from './library-audit.js'
+import { game2dMessages, game2dTextPatterns } from './game2d-messages.js'
+import { statisticsMessages } from './statistics-messages.js'
+import { guobiaoRulesMessages } from './guobiao-rules-messages.js'
+import { calculatorMessages, calculatorTextPatterns } from './calculator-messages.js'
+import { renameCardMessages, renameCardTextPatterns } from './rename-card-messages.js'
+import { menchinEnglish, menchinEnglishPatterns, createMenchinPatterns } from './menchin-messages.js'
 
 const en = {
   '用户名 / 邮箱': 'Username / email',
@@ -427,6 +437,9 @@ Object.assign(en, {
   '如 35m146678p24s344z5m': 'e.g. 35m146678p24s344z5m',
   '解析': 'Parse',
   '特殊牌型': 'Special hands',
+  '和牌牌型': 'Winning hand shapes',
+  '青雀牌理': 'Qingque analysis', '日麻牌理': 'Riichi analysis',
+  '青雀计算器': 'Qingque calculator', '日麻计算器': 'Riichi calculator',
   '国标七对': 'MCR Seven Pairs',
   '日麻七对': 'Riichi Seven Pairs',
   '十三幺': 'Thirteen Orphans',
@@ -546,6 +559,9 @@ Object.assign(ja, {
   '如 35m146678p24s344z5m': '例：35m146678p24s344z5m',
   '解析': '解析',
   '特殊牌型': '特殊形',
+  '和牌牌型': '和了形',
+  '青雀牌理': '青雀牌理', '日麻牌理': 'リーチ牌理',
+  '青雀计算器': '青雀計算機', '日麻计算器': 'リーチ計算機',
   '国标七对': '国標七対子',
   '日麻七对': '日麻七対子',
   '十三幺': '国士無双',
@@ -1574,7 +1590,7 @@ Object.assign(en, {
   '无提示、无指针提示、错和、战术鸣牌、禁止聊天、仅 PC 端': 'No hints, no pointer hints, false wins enabled, tactical calls, chat disabled, PC only',
   '1级及以上，七段及以上不可进入': 'Level 1 or higher; 7 Duan and above cannot enter.',
   '四段及以上': '4 Duan or higher',
-  'Salasasa七段及以上或职业五段及以上并实名注册': 'Salasasa 7 Duan or higher, or professional 5 Duan or higher, with verified registration',
+  'Salasasa七段及以上': 'Salasasa 7 Duan or higher',
   '10级－3级': 'Level 10–Level 3',
 })
 
@@ -1613,7 +1629,7 @@ Object.assign(ja, {
   '无提示、无指针提示、错和、战术鸣牌、禁止聊天、仅 PC 端': 'ヒントなし、ポインターヒントなし、錯和あり、戦術的な副露あり、チャット禁止、PC版のみ',
   '1级及以上，七段及以上不可进入': '1級以上。七段以上は参加不可。',
   '四段及以上': '四段以上',
-  'Salasasa七段及以上或职业五段及以上并实名注册': 'Salasasa七段以上、またはプロ五段以上で実名登録済み',
+  'Salasasa七段及以上': 'Salasasa七段以上',
   '10级－3级': '10級～3級',
   'Salasasa国标麻将对战平台-萨拉飒飒': 'Salasasa国標麻雀対戦プラットフォーム',
   '麻将规则书大全：国标、立直、青雀、虹雀² PDF - Salasasa': '麻雀ルールブック大全：国標・立直・青雀・虹雀² PDF - Salasasa',
@@ -1639,6 +1655,8 @@ Object.assign(ja, {
 })
 
 const traditionalPhrases = {
+  '复式': '複式',
+  '复计': '複計',
   '牌面角标': '牌面角標', '跟随语言': '跟隨語言',
   '完整支持繁体中文、英语、日语': '完整支援繁體中文、英文、日文',
   '下载选中({count})': '下載所選項目（{count}）', '下载筛选结果(ZIP)': '下載篩選結果（ZIP）',
@@ -1750,13 +1768,14 @@ const traditionalCharMap = {
   饭: '飯', 饮: '飲', 饱: '飽', 饰: '飾', 馆: '館', 马: '馬', 驰: '馳', 驱: '驅',
   驳: '駁', 验: '驗', 骑: '騎', 骗: '騙', 骤: '驟', 鱼: '魚', 鲜: '鮮', 鸟: '鳥',
   鸡: '雞', 鸣: '鳴', 鸭: '鴨', 鹅: '鵝', 鹰: '鷹', 麦: '麥', 黄: '黃', 黎: '黎',
-  齐: '齊', 齿: '齒', 龙: '龍', 龟: '龜', 铳: '銃',
+  齐: '齊', 齿: '齒', 龙: '龍', 龟: '龜', 铳: '銃', 癞: '癩', 鹫: '鷲', 涌: '湧',
+  饼: '餅', 诈: '詐', 抢: '搶', 墙: '牆', 杠: '槓', 状: '狀', 确: '確',
 }
 
 function toTraditional(text) {
   let result = text
   for (const [source, target] of Object.entries(traditionalPhrases)) result = result.split(source).join(target)
-  return [...result].map((char) => traditionalCharMap[char] || char).join('')
+  return [...result].map((char) => traditionalCharMap[char] || char).join('').replaceAll('若乾', '若干')
 }
 
 const zhTW = new Proxy({}, {
@@ -1778,7 +1797,7 @@ const hongKongPhrases = {
 function toHongKongTraditional(text) {
   let result = text
   for (const [source, target] of Object.entries(hongKongPhrases)) result = result.split(source).join(target)
-  return [...result].map((char) => traditionalCharMap[char] || char).join('')
+  return [...result].map((char) => traditionalCharMap[char] || char).join('').replaceAll('若乾', '若干')
 }
 
 const zhHK = new Proxy({}, {
@@ -1787,11 +1806,61 @@ const zhHK = new Proxy({}, {
   },
 })
 
-export const messages = { 'zh-CN': {}, 'zh-TW': zhTW, 'zh-HK': zhHK, en, ja, fr }
+for (const [language, target] of Object.entries({ en, fr, ja })) {
+  for (const [source, translated] of Object.entries(libraryAuditMessages[language])) {
+    // Preserve existing game terminology, including the FFMJ scoring names.
+    if (target[source] == null) target[source] = translated
+  }
+}
+Object.assign(en, auditEnglish, auditShared.en)
+for (const [source, translation] of Object.entries(menchinEnglish)) {
+  if (en[source] == null) en[source] = translation
+}
+Object.assign(fr, auditShared.fr)
+Object.assign(ja, auditShared.ja)
+for (const [language, target] of Object.entries({ en, fr, ja })) {
+  for (const [source, translated] of Object.entries({ ...game2dMessages[language], ...statisticsMessages[language], ...guobiaoRulesMessages[language], ...calculatorMessages[language] })) {
+    if (target[source] == null || target[source] === source) target[source] = translated
+  }
+  Object.assign(target, renameCardMessages[language])
+}
+Object.assign(fr, extendedMessages.fr)
+for (const [language, target] of Object.entries({ en, ja })) {
+  for (const [source, translated] of Object.entries(platformBaseMessages[language])) {
+    if (target[source] == null) target[source] = translated
+  }
+}
+export const messages = { 'zh-CN': {}, 'zh-TW': zhTW, 'zh-HK': zhHK, en, ja, fr, de: { ...extendedMessages.de }, ru: { ...extendedMessages.ru }, es: { ...extendedMessages.es } }
+
+// 侧栏“图书馆”是独立短标签；各语言包原先只有“麻雀图书馆”长标签。
+const libraryLabels = {
+  'zh-CN': '图书馆',
+  'zh-TW': '圖書館',
+  'zh-HK': '圖書館',
+  en: 'Library',
+  ja: '図書館',
+  fr: 'Bibliothèque',
+  de: 'Bibliothek',
+  ru: 'Библиотека',
+  es: 'Biblioteca',
+}
+for (const [language, label] of Object.entries(libraryLabels)) {
+  messages[language]['图书馆'] = label
+}
+for (const [source, translations] of Object.entries(nanchangTacticalGuide)) {
+  for (const [locale, translation] of Object.entries(translations)) messages[locale][source] = translation
+}
 
 export const textPatterns = {
-  fr: frTextPatterns,
+  de: extendedPatterns.de,
+  ru: extendedPatterns.ru,
+  es: extendedPatterns.es,
+  fr: [...extendedPatterns.fr, ...renameCardTextPatterns('fr'), ...frTextPatterns, ...game2dTextPatterns('fr'), ...calculatorTextPatterns('fr', fr)],
   en: [
+    ...menchinEnglishPatterns,
+    ...renameCardTextPatterns('en'),
+    ...calculatorTextPatterns('en', en),
+    ...game2dTextPatterns('en'),
     { match: /^牌谱 (\d+)$/, replace: (count) => `${count} records` },
     { match: /^比赛场 · (.+)$/, replace: (name) => `Event Room · ${name}` },
     { match: /^待审核：拟改为「(.+)」$/, replace: (name) => `Pending review: change to “${name}”` },
@@ -1842,6 +1911,9 @@ export const textPatterns = {
     { match: /^确定\\((\d+)\\)$/, replace: (seconds) => `Confirm (${seconds})` },
   ],
   ja: [
+    ...renameCardTextPatterns('ja'),
+    ...calculatorTextPatterns('ja', ja),
+    ...game2dTextPatterns('ja'),
     { match: /^进入匹配（队列 (\d+)）$/, replace: (count) => `マッチングへ（待機 ${count}人）` },
     { match: /^进入匹配（(国标\+立直|立直) · 队列 (\d+)）$/, replace: (pool, count) => `マッチングへ（${pool === '立直' ? 'リーチ' : '中国公式＋リーチ'} · 待機 ${count}人）` },
     { match: /^匹配队列（(\d+) 人）$/, replace: (count) => `マッチング待機列（${count}人）` },
@@ -1878,4 +1950,20 @@ export const textPatterns = {
   ],
   'zh-TW': [],
   'zh-HK': [],
+}
+
+// Keep established typed patterns first; shared catalog templates preserve
+// literal names and identifiers captured from new interface sentences.
+for (const language of ['en', 'ja']) textPatterns[language].push(...templates(platformBaseMessages[language]))
+for (const language of ['ja', 'fr', 'de', 'ru', 'es']) {
+  const existingPatterns = [...textPatterns[language]]
+  const translateGameValue = source => {
+    if (messages[language][source] != null) return messages[language][source]
+    for (const pattern of existingPatterns) {
+      const match = source.match(pattern.match)
+      if (match) return pattern.replace(...match.slice(1))
+    }
+    return source
+  }
+  textPatterns[language].unshift(...createMenchinPatterns(translateGameValue))
 }

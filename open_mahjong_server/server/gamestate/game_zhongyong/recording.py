@@ -13,6 +13,8 @@ class RoundRecording:
         self.game_record["game_title"]["hepai_limit"] = self.hepai_limit
         self.game_record["game_title"]["blood_battle"] = self.is_nanque
         self.game_record["game_title"]["rule_version"] = "nanque-blood-v1" if self.is_nanque else "zungjung-3.3"
+        if self.sub_rule == "zhongyong/standard":
+            self.game_record["game_title"]["tail_draw_order"] = "upper_first"
         self.spectator_manager.record_game_title()
 
 
@@ -39,7 +41,7 @@ class RoundRecording:
             player_action_record_cut, player_action_record_deal, player_action_record_jiagang,
             player_action_record_hu,
         )
-        from .boardcast import _settlement_hu_class
+        from .broadcast import _settlement_hu_class
         action, tile, actor = action_info.get("action"), action_info.get("tile"), action_info.get("player")
         if action in {"deal_tile", "deal_gang_tile"}:
             # An explicit pointer survives retired seats and multi-ron in every replay consumer.
@@ -66,7 +68,7 @@ class RoundRecording:
     def finalize_round_recording(self):
         if not self._has_active_round_record(): return
         from ..public.game_record_manager import append_action_tick, player_action_record_round_end, player_action_record_liuju
-        from .boardcast import _settlement_hu_class
+        from .broadcast import _settlement_hu_class
         self.apply_deferred_score_changes()
         for player in self.player_list:
             if any(m[0] in {"s","k","g"} for m in player.combination_tiles): player.record_counter.fulu_times += 1
@@ -125,7 +127,7 @@ class RoundRecording:
         if self.db_manager is None or not self.game_record:
             return None
         try:
-            game_id = self.db_manager.store_jiandan_game_record(
+            game_id = self.db_manager.store_zhongyong_game_record(
                 self.game_record,
                 self.player_list,
                 self.room_type,
@@ -133,28 +135,13 @@ class RoundRecording:
             )
             has_ai_player = any(player.user_id <= 10 for player in self.player_list)
             if self.room_type == "events":
-                logger.info("Jiandan event game skips player statistics: game_id=%s", game_id)
-            elif game_id and not has_ai_player and self.is_nanque:
-                total_rounds = len(self.game_record.get("game_round", {}))
-                self.db_manager.store_jiandan_game_stats(
-                    game_id,
-                    self.player_list,
-                    self.room_type,
-                    self.max_round,
-                    total_rounds,
-                )
-                self.db_manager.store_jiandan_fan_stats(
-                    game_id,
-                    self.player_list,
-                    self.room_type,
-                    self.max_round,
-                )
+                logger.info("Nanque event game skips player statistics: game_id=%s", game_id)
             elif has_ai_player:
-                logger.info("Jiandan game contains an AI player; statistics skipped")
+                logger.info("Nanque game contains an AI player; statistics skipped")
             return game_id
         except Exception as exc:
             logger.warning(
-                "Jiandan replay persistence failed, room_id=%s: %s",
+                "Nanque replay persistence failed, room_id=%s: %s",
                 self.room_id,
                 exc,
                 exc_info=True,

@@ -1,8 +1,8 @@
 """Independent ratings and atomic, idempotent ranked settlement."""
 from psycopg2.extras import Json, RealDictCursor
 from datetime import datetime, timedelta, timezone
-from ..match.rating_rules import (RULES, GRADE_RULES, QUEUES, DEFAULT_R,
-    ELO_ALGORITHM_VERSION, RATING_WRITE_LOCK, default_rating, elo_deltas)
+from ..match.rating_rules import (RULES, GRADE_RULES, get_ranked_queue, DEFAULT_R,
+    RATING_WRITE_LOCK, default_rating, elo_deltas)
 from ..match.rank_calculator import calculate_pt, apply_pt, get_rank_index
 from ..match.riichi_rank_calculator import RIICHI_PT_ALGORITHM, LEGACY_PT_ALGORITHM, riichi_pt_details
 from ..match.sanma_rank_calculator import SANMA_PT_ALGORITHM, sanma_pt_details
@@ -11,7 +11,7 @@ from ..match.sanma_rank_calculator import SANMA_PT_ALGORITHM, sanma_pt_details
 def rating_end_time(value):
     if not isinstance(value, datetime):
         if not isinstance(value, str) or not value.strip():
-            raise ValueError("评分重算缺少对局结束时间")
+            raise ValueError("评分结算缺少对局结束时间")
         value = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone(timedelta(hours=8)))
@@ -22,7 +22,7 @@ def ensure_rating_schema(cursor):
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS rule_ratings (
             user_id BIGINT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-            rule TEXT NOT NULL CHECK (rule IN ('guobiao','riichi','qingque','sichuan','riichi_sanma','sichuan_xueliu_exchange')),
+            rule TEXT NOT NULL CHECK (rule IN ('guobiao','riichi','qingque','sichuan','riichi_sanma','sichuan_xueliu_exchange','hongque','sichuan_doubles')),
             rank_name TEXT NOT NULL DEFAULT '10级', rank_score DOUBLE PRECISION NOT NULL DEFAULT 0,
             elo DOUBLE PRECISION DEFAULT 1500, games INTEGER NOT NULL DEFAULT 0,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -34,9 +34,17 @@ def ensure_rating_schema(cursor):
         ALTER TABLE rule_ratings ALTER COLUMN elo DROP NOT NULL;
         ALTER TABLE rule_ratings DROP CONSTRAINT IF EXISTS rule_ratings_rule_check;
         ALTER TABLE rule_ratings ADD CONSTRAINT rule_ratings_rule_check
-            CHECK (rule IN ('guobiao','riichi','qingque','sichuan','riichi_sanma','sichuan_xueliu_exchange'));
+            CHECK (rule IN ('guobiao','riichi','qingque','sichuan','riichi_sanma','sichuan_xueliu_exchange','hongque','sichuan_doubles'));
         ALTER TABLE rating_settlements ADD COLUMN IF NOT EXISTS players JSONB;
         ALTER TABLE rating_settlements ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
+        CREATE TABLE IF NOT EXISTS qingque_rating_sessions (
+            game_id TEXT PRIMARY KEY, queue_type TEXT NOT NULL,
+            players JSONB NOT NULL, record JSONB NOT NULL,
+            completed_hands INTEGER NOT NULL CHECK(completed_hands>0),
+            status TEXT NOT NULL CHECK(status IN ('open','pending','complete')),
+            cloud_game_id TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS qingque_rating_pending ON qingque_rating_sessions(status,updated_at)
+            WHERE status<>'complete';
     """)
 
 
@@ -52,9 +60,26 @@ def read_ratings(cursor, user_id, national_rank="10级", national_score=0):
     return ratings
 
 
-def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_algorithm=None):
-    spec = QUEUES[queue_type]
+def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_algorithm=None,
+                      completed_hands=None):
+    spec = get_ranked_queue(queue_type)
+    if spec is None:
+        raise ValueError('不支持的匹配队列')
     rating_rule = spec.rating_rule
+    if spec.party_size > 1:
+        from ..match.team_elo import team_elo_deltas
+        team_elo_deltas([1500.0] * len(players), players, k=spec.elo_k)
+    from ..match.qingque_score_elo import ALGORITHM as POINTS_ALGORITHM, validate_scores, score_elo_details
+    from ..match.rating_rules import ELO_ALGORITHM_VERSION
+    if spec.rule == 'qingque':
+        # Omitted version on historical full games retains the original contract.
+        rating_algorithm = rating_algorithm or (POINTS_ALGORITHM if spec.unlimited_rounds else ELO_ALGORITHM_VERSION)
+        if rating_algorithm not in (POINTS_ALGORITHM, ELO_ALGORITHM_VERSION) or (spec.unlimited_rounds and rating_algorithm != POINTS_ALGORITHM):
+            raise ValueError('不支持的青雀评分算法版本')
+    point_rated = spec.rule == 'qingque' and rating_algorithm == POINTS_ALGORITHM
+    if point_rated:
+        validate_scores(players, completed_hands)
+        players = [{**p, 'completed_hands': completed_hands} for p in players]
     if (len(players) != spec.player_count or len({p["user_id"] for p in players}) != spec.player_count
             or any(p["user_id"] <= 10000000 or type(p['place']) is not int
                    or not 1 <= p['place'] <= spec.player_count for p in players)):
@@ -65,11 +90,18 @@ def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_al
             cur.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (RATING_WRITE_LOCK,))
             # Serialize retries of the same game, including concurrent deliveries.
             cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(game_id),))
-            cur.execute("SELECT rule,result FROM rating_settlements WHERE game_id=%s", (str(game_id),))
+            cur.execute("SELECT rule,result,players FROM rating_settlements WHERE game_id=%s", (str(game_id),))
             existing = cur.fetchone()
             if existing:
                 if existing[0] != rating_rule or set(existing[1]) != {str(p['user_id']) for p in players}:
                     raise ValueError("重复结算的规则或玩家不一致")
+                if point_rated:
+                    saved = sorted(existing[2] or [], key=lambda p: p['user_id'])
+                    if (saved != sorted(players, key=lambda p: p['user_id'])
+                            or any(p.get('rating_algorithm') != POINTS_ALGORITHM for p in existing[1].values())):
+                        raise ValueError('重复结算的青雀成绩或算法不一致')
+                if spec.party_size > 1 and sorted(existing[2] or [], key=lambda p: p['user_id']) != sorted(players, key=lambda p: p['user_id']):
+                    raise ValueError('重复结算的双打队伍或成绩不一致')
                 conn.commit()
                 if spec.graded:
                     return {uid: {k: v for k, v in data.items() if not k.startswith('elo_')}
@@ -98,10 +130,13 @@ def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_al
                 if spec.rule == 'guobiao':
                     rank, score = national
                 before[uid] = (rank,float(score),None if spec.graded else float(elo),games)
-            changes = [0.0] * len(players) if spec.graded else elo_deltas(
-                [before[p['user_id']][2] for p in players], [p['place'] for p in players])
+            point_details = score_elo_details([before[p['user_id']][2] for p in players], players, completed_hands) if point_rated else None
+            changes = [d['elo_delta'] for d in point_details] if point_rated else [0.0] * len(players) if spec.graded else elo_deltas(
+                [before[p['user_id']][2] for p in players], [p['place'] for p in players], k=spec.elo_k)
+            if spec.party_size > 1:
+                changes = team_elo_deltas([before[p['user_id']][2] for p in players], players, k=spec.elo_k)
             result = {}
-            for player, delta in zip(players, changes):
+            for index, (player, delta) in enumerate(zip(players, changes)):
                 uid = player['user_id']
                 rank, score, elo, games = before[uid]
                 pt = 0.0
@@ -129,7 +164,11 @@ def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_al
                 result[str(uid)].update(details)
                 if not spec.graded:
                     result[str(uid)].update(elo_before=elo, elo_after=new_elo, elo_delta=delta,
-                                           rating_algorithm=ELO_ALGORITHM_VERSION)
+                                           rating_algorithm=spec.elo_algorithm, rating_k=spec.elo_k)
+                    if point_rated:
+                        result[str(uid)].update(point_details[index])
+                    elif spec.rule == 'qingque':
+                        result[str(uid)]['rating_algorithm'] = ELO_ALGORITHM_VERSION
                 cur.execute("UPDATE rule_ratings SET rank_name=%s,rank_score=%s,elo=%s,games=%s,updated_at=CURRENT_TIMESTAMP WHERE user_id=%s AND rule=%s", (new_rank,new_score,new_elo,games+1,uid,rating_rule))
                 if spec.rule == 'guobiao':
                     cur.execute("UPDATE rank_data SET guobiao_rank=%s,guobiao_score=%s,updated_at=CURRENT_TIMESTAMP WHERE user_id=%s", (new_rank,new_score,uid))
@@ -148,6 +187,11 @@ def settle_rated_game(db, game_id, queue_type, players, ended_at=None, rating_al
 def get_rule_leaderboard(db, rule='guobiao', limit=100):
     if rule not in RULES:
         raise ValueError('不支持的匹配规则')
+    graded = rule in GRADE_RULES
+    eligibility = ("(CASE WHEN %s='guobiao' THEN COALESCE(n.guobiao_score,0) "
+                   "ELSE COALESCE(r.rank_score,0) END) >= 10" if graded
+                   else "COALESCE(r.games,0)>0")
+    params = (rule, rule, rule, rule) if graded else (rule, rule, rule)
     conn = db._get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -159,7 +203,7 @@ def get_rule_leaderboard(db, rule='guobiao', limit=100):
                 FROM users u LEFT JOIN user_settings s ON s.user_id=u.user_id
                 LEFT JOIN rank_data n ON n.user_id=u.user_id
                 LEFT JOIN rule_ratings r ON r.user_id=u.user_id AND r.rule=%s
-                WHERE u.user_id>10000000 AND (COALESCE(r.games,0)>0 OR (%s='guobiao' AND n.guobiao_rank<>'10级'))""", (rule,rule,rule,rule))
+                WHERE u.user_id>10000000 AND """ + eligibility, params)
             rows = [dict(row) for row in cur.fetchall()]
         rows.sort(key=lambda r: (-get_rank_index(r['rank_name']),-r['rank_score'],r['user_id']) if rule in GRADE_RULES else (-r['elo'],-r['games'],r['user_id']))
         for i,row in enumerate(rows[:limit],1):
@@ -178,22 +222,5 @@ def get_rule_leaderboard(db, rule='guobiao', limit=100):
 def get_ranked_history(db, user_id, rule):
     if rule not in RULES:
         raise ValueError('不支持的匹配规则')
-    if rule in ('riichi', 'riichi_sanma'):
-        from .riichi.record_stats import get_history_stats
-        return get_history_stats(db, user_id, ranked=True, sanma=rule == 'riichi_sanma')
-    fields = ('total_rounds','win_count','self_draw_count','deal_in_count','total_fan_score',
-              'total_win_turn','total_fangchong_score','first_place_count','second_place_count',
-              'third_place_count','fourth_place_count','fulu_round_count','cuohe_count','total_round_score')
-    conn = db._get_connection()
-    try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            columns = ','.join(f'COALESCE(SUM({f}),0) AS {f}' for f in fields)
-            from ..match.rating_rules import ranked_record_scope
-            game_rule, sub_rule = ranked_record_scope(rule)
-            cur.execute(f"SELECT rule,match_type AS mode,COUNT(*) AS total_games,{columns} FROM game_player_metrics WHERE user_id=%s AND rule=%s AND room_type='match' AND (%s IS NULL OR COALESCE(NULLIF(sub_rule, ''), 'sichuan/standard')=%s) GROUP BY rule,match_type", (user_id,game_rule,sub_rule,sub_rule))
-            return [dict(row, rule=rule) for row in cur.fetchall()]
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        db._put_connection(conn)
+    from .get_rule_stats import get_rule_history
+    return get_rule_history(db, user_id, rule, "match")

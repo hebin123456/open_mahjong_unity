@@ -36,7 +36,7 @@ class RecordRuleFlags:
     rule_id: str = ""
     kong_replacement_from_front: bool = False
     replacement_from_tail_end: bool = False
-    jiagang_extends_last_meld: bool = False
+    record_kong_has_meld_index: bool = False
     face_down_ankan: bool = False
     peek_ankan: bool = False
     record_hu_tile_tick_index: int = 5
@@ -47,15 +47,18 @@ class RecordRuleFlags:
 
 
 _BY_RULE: dict[str, RecordRuleFlags] = {
+    "filipino": RecordRuleFlags(rule_id="filipino"),
+    "vietnamese": RecordRuleFlags(rule_id="vietnamese"),
     "sichuan": RecordRuleFlags(
         rule_id="sichuan",
         kong_replacement_from_front=True,
         peek_ankan=True,
         infers_dingque_from_discards=True,
+        supports_robbed_added_kong_source=True,
     ),
     "hongque": RecordRuleFlags(
         rule_id="hongque",
-        jiagang_extends_last_meld=True,
+        record_kong_has_meld_index=True,
     ),
     "changsha": RecordRuleFlags(
         rule_id="changsha",
@@ -72,10 +75,12 @@ _BY_RULE: dict[str, RecordRuleFlags] = {
         hu_tick_follows_shuhewei=True,
         record_hu_tile_tick_index=7,
     ),
-    "taiwan": RecordRuleFlags(rule_id="taiwan", replacement_from_tail_end=True),
+    "taiwan": RecordRuleFlags(rule_id="taiwan"),
+    "shanghai": RecordRuleFlags(rule_id="shanghai", peek_ankan=True,
+                               supports_robbed_added_kong_source=True),
     "guobiao": RecordRuleFlags(rule_id="guobiao", supports_robbed_added_kong_source=True),
     "qingque": RecordRuleFlags(rule_id="qingque"),
-    "zhongyong": RecordRuleFlags(rule_id="zhongyong", replacement_from_tail_end=True),
+    "zhongyong": RecordRuleFlags(rule_id="zhongyong"),
 }
 
 
@@ -84,12 +89,8 @@ def resolve_record_flags(
     rule: Optional[str] = None,
 ) -> RecordRuleFlags:
     rid = rule_id_from_title(game_title, rule)
-    title_rule = _title_str(game_title, "rule").strip().lower().split("/", 1)[0]
-    title_sub = _title_str(game_title, "sub_rule").strip().lower().split("/", 1)[0]
-    if "jiandan" in {rid, title_rule, title_sub}:
-        raise ValueError("旧版南雀牌谱已停止支持，请使用中庸麻将下的新南雀牌谱。")
     if rid in _BY_RULE:
-        if rid == "sichuan" and _title_str(game_title, "sub_rule") in {"sichuan/xueliu", "sichuan/xueliu_exchange"}:
+        if rid == "sichuan" and _title_str(game_title, "sub_rule") in {"sichuan/xueliu", "sichuan/xueliu_exchange", "sichuan/xueliu_doubles", "sichuan/xueliu_doubles_duplicate"}:
             return replace(_BY_RULE[rid], infers_dingque_from_discards=False)
         return _BY_RULE[rid]
     return RecordRuleFlags(rule_id=rid)

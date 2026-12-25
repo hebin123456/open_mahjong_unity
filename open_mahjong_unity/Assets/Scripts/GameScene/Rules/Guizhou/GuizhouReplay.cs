@@ -4,7 +4,20 @@ using System.Linq;
 using Newtonsoft.Json;
 
 public partial class GameRecordManager {
+    internal RuleReplayModule CreateGuizhouReplayModule() => new RuleReplayModule("guizhou") {
+        Reset = ResetGuizhouRecordState,
+        Clear = () => { recordGuizhouInfo = null; recordGuizhouWinSource = null; recordGuizhouKongs.Reset(null); },
+        ApplyBeforeMutation = ApplyGuizhouRecordAction,
+        AfterSilentMutation = tick => {
+            RefreshRecordRulePlayerTags(); SyncRecordBoardScores();
+            if (tick.Count > 1 && tick[1] == "reveal_kongs") RefreshGuizhouRecordMelds();
+        },
+        AnnounceAfterSilentAction = PlayGuizhouRecordAnnouncement,
+        IsRobKongWin = _ => recordGuizhouWinSource == "rob_kong",
+    };
+
     private GuizhouInfo recordGuizhouInfo;
+    public GuizhouInfo GuizhouRecordInfo => IsGuizhouRecord() ? recordGuizhouInfo : null;
     private string recordGuizhouWinSource;
     private readonly GuizhouReplayKongVisibility recordGuizhouKongs = new GuizhouReplayKongVisibility();
     private bool IsGuizhouRecord() => RecordRuleManifest?.RuleId == GuizhouGameState.RuleId;
@@ -21,13 +34,14 @@ public partial class GameRecordManager {
             recordGuizhouInfo = JsonConvert.DeserializeObject<GuizhouInfo>(JsonConvert.SerializeObject(round.guizhou));
             recordGuizhouKongs.Reset(new IReadOnlyList<int>[] { round.p0Tiles, round.p1Tiles, round.p2Tiles, round.p3Tiles });
         }
-        GuizhouLedgerPanel.Show(recordGuizhouInfo);
     }
     private void PlayGuizhouRecordAnnouncement(IReadOnlyList<string> tick) {
         if (!IsGuizhouRecord() || tick.Count < 4 || tick[0] != "guizhou" || tick[1] != "ready") return;
         if (int.TryParse(tick[2], out int seat) && indexToPosition.TryGetValue(seat, out string position)
-            && recordPlayer_to_info.TryGetValue(position, out RecordPlayer player))
+            && recordPlayer_to_info.TryGetValue(position, out RecordPlayer player)) {
             SoundManager.Instance?.PlayActionSound(position, "riichi", player.voice_used);
+            GameCanvas.Instance?.ShowActionDisplay(position, "riichi", "guizhou", tick[3]);
+        }
     }
     private bool ApplyGuizhouRecordAction(IReadOnlyList<string> tick) {
         if (!IsGuizhouRecord() || tick == null || tick.Count == 0) return false;
@@ -91,7 +105,6 @@ public partial class GameRecordManager {
                 break;
             }
         }
-        GuizhouLedgerPanel.Show(recordGuizhouInfo);
         return true;
     }
     private void RefreshGuizhouRecordMelds() {

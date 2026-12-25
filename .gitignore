@@ -21,18 +21,54 @@
 !/open_mahjong_unity/README.md
 /open_mahjong_unity/Assets/Resources/PerformanceTestRunInfo.json*
 /open_mahjong_unity/Assets/Resources/PerformanceTestRunSettings.json*
+/open_mahjong_unity/Assets/_Recovery/
+/open_mahjong_unity/Assets/_Recovery.meta
+/open_mahjong_unity/Assets/Salasasa/OriginalReference/
+/open_mahjong_unity/Assets/Salasasa/OriginalReference.meta
+
+# Optional local development artwork. Keep defaults, catalogs, credits and licenses in Git.
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/Resources/
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/Resources.meta
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/BuildExcludedExpressions/
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/BuildExcludedExpressions.meta
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.png
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.png.meta
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.jpg
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.jpg.meta
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.jpeg
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.jpeg.meta
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.webp
+/open_mahjong_unity/Assets/Salasasa/PreviewArt/**/*.webp.meta
+!/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/taisei-reimu.png
+!/open_mahjong_unity/Assets/Salasasa/PreviewArt/TaiseiCharacters/taisei-reimu.png.meta
+!/open_mahjong_unity/Assets/Salasasa/PreviewArt/BackgroundLibrary/minchi-cafe-1.jpg
+!/open_mahjong_unity/Assets/Salasasa/PreviewArt/BackgroundLibrary/minchi-cafe-1.jpg.meta
 
 # Python 项目的源码入口；虚拟环境和本机部署文件不进入仓库。
 /open_mahjong_server/*
 !/open_mahjong_server/requirements.txt
+!/open_mahjong_server/requirements-test.txt
 !/open_mahjong_server/main.py
 !/open_mahjong_server/start_server.bat
 !/open_mahjong_server/README.md
 !/open_mahjong_server/server/
 !/open_mahjong_server/tests/
 !/open_mahjong_server/docs/
+!/open_mahjong_server/ops/
+/open_mahjong_server/ops/*
+!/open_mahjong_server/ops/postgresql/
+/open_mahjong_server/ops/postgresql/*
+!/open_mahjong_server/ops/postgresql/prune_pg_logs.py
+!/open_mahjong_server/ops/postgresql/install.sh
+!/open_mahjong_server/ops/postgresql/open-mahjong-pg-log-retention.service
+!/open_mahjong_server/ops/postgresql/open-mahjong-pg-log-retention.timer
 !/open_mahjong_server/scripts/
 /open_mahjong_server/scripts/*
+!/open_mahjong_server/scripts/sync_statistics_catalog.py
+!/open_mahjong_server/scripts/sync_rule_display_catalog.py
+!/open_mahjong_server/scripts/validate_rule_support_table.py
+!/open_mahjong_server/scripts/validate_singapore_clients.py
+!/open_mahjong_server/scripts/validate_guangdong_doubles_clients.py
 /open_mahjong_server/server/error_log/
 /open_mahjong_server/server/local_config.py
 /open_mahjong_server/logs/
@@ -67,6 +103,7 @@ xcuserdata.meta
 *.tmp
 *.bak
 *.orig
+*.inspect.ndjson
 *.lnk
 *.blend[0-9]*
 *~
@@ -76,6 +113,7 @@ xcuserdata.meta
 .env.*
 !/open_mahjong_web/.env
 !/open_mahjong_web/.env.example
+!/open_mahjong_web/client/.env.production.example
 !/open_mahjong_server/.env.example
 !/open_mahjong_chatServer/.env.example
 *.pem
@@ -90,6 +128,7 @@ secret_key.txt
 # Web 构建输出及本机放置的游戏包；public 下仅保留放置说明。
 /open_mahjong_web/client/dist/
 /open_mahjong_web/client/coverage/
+/open_mahjong_web/client/deploy-static.tgz
 /open_mahjong_web/client/public/unity-game/*
 !/open_mahjong_web/client/public/unity-game/*.md
 /open_mahjong_web/client/public/android-game/*
@@ -107,7 +146,11 @@ secret_key.txt
 !/open_mahjong_web/data/user-content/.gitkeep
 /open_mahjong_web/data/fun-data/**
 !/open_mahjong_web/data/fun-data/.gitkeep
+/open_mahjong_web/data/platform-content/**
+!/open_mahjong_web/data/platform-content/.gitkeep
 /open_mahjong_web/data/record-convert-shares/
+/open_mahjong_web/data/geoip/
+/open_mahjong_web/data/rank-pt/
 
 # other 提交共享素材、配表、规则资料及说明，以及明确交付的 UnityBatchBuild 工具。
 # 生成器、一次性工具、构建和验收过程文件放 .om_workspace/。
@@ -124,9 +167,14 @@ secret_key.txt
 /other/**/*.exe
 /other/tiles/face-build.json
 
+# Unity Pipeline 本机运行/调试配置。
+/open_mahjong_unity/ProjectSettings/Packages/com.unity.pipeline/RuntimePipelineConfig.json
+
 # 供开源用户使用的三端构建工具；缓存、日志和产物仍忽略。
 !/other/UnityBatchBuild/build-all.ps1
+!/other/UnityBatchBuild/validate-singapore.ps1
 !/other/UnityBatchBuild/build-all.bat
 !/other/UnityBatchBuild/Android.lnk
 !/other/UnityBatchBuild/WebGL.lnk
 !/other/UnityBatchBuild/Windows.lnk
+!/other/UnityBatchBuild/prepare-android-content.ps1

@@ -9,7 +9,7 @@ const {
 } = require('../utils/funStatsTime');
 const { pickPtLeaders } = require('../utils/funStatsLeaders');
 
-// game_records.created_at 是北京时间的 TIMESTAMP（不带时区），直接按 04:00 切日。
+// game_record_tables.created_at 是北京时间的 TIMESTAMP（不带时区），直接按 04:00 切日。
 const STAT_DATE_EXPR = "(gr.created_at - interval '4 hours')::date";
 const TOP_N = 10;
 const BOT_USER_ID_MAX = 10;
@@ -48,7 +48,7 @@ async function queryWeeklyPtChanges({ dateFrom, dateTo }, db = pool) {
             COUNT(gpr.pt_change)::int AS games,
             COUNT(*) FILTER (WHERE gpr.pt_change IS NULL)::int AS missing_pt_records
        FROM game_player_records gpr
-       INNER JOIN game_records gr ON gr.game_id = gpr.game_id
+       INNER JOIN game_record_tables gr ON gr.game_id = gpr.game_id
        LEFT JOIN users u ON u.user_id = gpr.user_id
       WHERE gpr.room_type = 'match'
         AND gpr.rule = 'guobiao'
@@ -80,8 +80,23 @@ async function computeWeeklyScoreboard(now = new Date()) {
   };
 }
 
+let memoryCache = null;
+
 function readCachedScoreboard(now = new Date()) {
-  const cache = readJson(cachePath());
+  const file = cachePath();
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+  let cache;
+  if (memoryCache && memoryCache.file === file && memoryCache.mtimeMs === mtimeMs) {
+    cache = memoryCache.data;
+  } else {
+    cache = readJson(file);
+    memoryCache = cache ? { file, mtimeMs, data: cache } : null;
+  }
   // 同一统计周的旧「终局得分」缓存也必须重新计算。
   if (cache?.metric !== METRIC) return null;
   if (!cacheMatchesWeek(cache, now)) return null;
@@ -91,7 +106,13 @@ function readCachedScoreboard(now = new Date()) {
 
 async function refreshWeeklyScoreboard(now = new Date()) {
   const data = await computeWeeklyScoreboard(now);
-  writeJsonAtomic(cachePath(), data);
+  const file = cachePath();
+  writeJsonAtomic(file, data);
+  try {
+    memoryCache = { file, mtimeMs: fs.statSync(file).mtimeMs, data };
+  } catch {
+    memoryCache = null;
+  }
   return data;
 }
 
