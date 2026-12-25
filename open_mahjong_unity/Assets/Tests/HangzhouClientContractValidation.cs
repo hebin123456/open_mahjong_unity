@@ -84,6 +84,10 @@ public static class HangzhouClientContractValidation {
         var kongs = ActionButton.XiaoshanKongOptions(targets, "angang");
         Check(kongs.Select(k => k.targetTile).SequenceEqual(new[] { 18, 23 })
             && kongs[1].displayTiles.SequenceEqual(new[] { 23, 23, 23, 23 }), "萧山四白板与普通暗杠可分别选择");
+        var physicalTargets = kongs.ToDictionary(k => k.targetTile, k => k.targetTile);
+        ActionButton.MapXiaoshanWhiteTarget(physicalTargets, 23);
+        Check(physicalTargets.Count == 2 && physicalTargets[18] == 18 && physicalTargets[46] == 23
+            && !physicalTargets.ContainsKey(23), "多组暗杠时点白板提交本牌，不能点真正的财神");
         Check(ActionButton.XiaoshanKongOptions(targets, "jiagang").Single().targetTile == 23, "萧山白板按本牌加杠");
         targets["angang"] = new[] { 0 };
         Check(ActionButton.XiaoshanKongOptions(targets, "angang").Count == 0, "无效牌号不能作为暗杠目标");

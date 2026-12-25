@@ -142,6 +142,9 @@ public class ActionButton : MonoBehaviour {
                     foreach (int tile in option.displayTiles) targets[tile] = option.targetTile;
                 }
             }
+            if (XiaoshanKongTargets != null) {
+                MapXiaoshanWhiteTarget(targets, HangzhouGameState.Active?.Info?.joker_indicator ?? 0);
+            }
             GameCanvas.Instance.ClearActionChoices();
             RiichiCutSelectionController.Instance.EnterHandTargetMode(actionTypeList[0], targets);
             return;
@@ -227,6 +230,13 @@ public class ActionButton : MonoBehaviour {
     // 萧山由服务端按本牌身份给出目标。手牌里的财神实体不能和顶替它的白板一起计数。
     private static Dictionary<string, int[]> XiaoshanKongTargets =>
         HangzhouRuleBootstrap.IsXiaoshanFamilyRule(RuleRegistry.Current?.RuleId) ? TurnClock.Current.KongCandidates : null;
+
+    // 多组杠要点手里的实体白板，提交时仍用它顶替的本牌。不能让真正的财神可点。
+    internal static void MapXiaoshanWhiteTarget(Dictionary<int, int> targets, int indicator) {
+        if (indicator > 0 && indicator != HangzhouGameState.Joker && targets.Remove(indicator)) {
+            targets[HangzhouGameState.Joker] = indicator;
+        }
+    }
 
     internal static List<(int targetTile, List<int> displayTiles)> XiaoshanKongOptions(
         Dictionary<string, int[]> candidates, string action) {
