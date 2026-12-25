@@ -1,5 +1,12 @@
 # 通用逻辑方法 - 所有规则共享
 
+def get_claim_tile(game_state) -> int:
+    """抢杠取本次加杠牌，牌河可能为空或只剩旧弃牌。"""
+    if game_state.game_status == "waiting_action_qianggang":
+        return game_state.jiagang_tile
+    return game_state.player_list[game_state.current_player_index].discard_tiles[-1]
+
+
 def final_rank_sort_key(player) -> tuple:
     """终局排名排序：分数降序，同分按开局原始风位 original_player_index（东0→南1→西2→北3）。"""
     return (-player.score, player.original_player_index)

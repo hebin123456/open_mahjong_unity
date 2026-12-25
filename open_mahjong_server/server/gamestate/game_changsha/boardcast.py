@@ -7,6 +7,7 @@ from ..public.ai.auto_cut_ai import auto_cut_action
 from ..public.ai.smart_bot_ai import smart_bot_action
 from ..public.deal_tile_view import sanitize_deal_tile_for_viewer
 from ..public.hand_slot_utils import bot_ask_hand_game_status, has_draw_slot
+from ..public.logic_common import get_claim_tile
 from ..public.hand_draw_source import ensure_hand_draw_source_round, get_hand_draw_source, update_hand_draw_source
 from ..public.game_record_manager import local_record_detail_for_end
 from ..public.claim_protection import (
@@ -304,14 +305,20 @@ async def broadcast_ask_hand_action(self):
     if hasattr(self, 'spectator_manager'):
         self.spectator_manager.record_ask_hand(self.current_player_index, self.action_dict.get(self.current_player_index, []))
 
+def _get_changsha_claim_tile(self) -> Optional[int]:
+    if self.game_status != "waiting_action_qianggang":
+        tile = getattr(self, "current_claim_cut_tile", None)
+        if tile is not None or self.game_status == "waiting_gang_replacement_ron":
+            return tile
+    return get_claim_tile(self)
+
+
 # 广播询问切牌后操作 碰 杠 胡
 async def broadcast_ask_other_action(self, remaining_time_override: Optional[int] = None, is_tactical_recheck: bool = False):
-    cut_tile = getattr(self, "current_claim_cut_tile", None)
+    cut_tile = _get_changsha_claim_tile(self)
     if cut_tile is None:
-        if self.game_status == "waiting_gang_replacement_ron":
-            logger.error("长沙开杠补牌荣和询问缺少服务端指定牌张，停止发送旧河牌兼容数据")
-            return
-        cut_tile = self.player_list[self.current_player_index].discard_tiles[-1]
+        logger.error("长沙鸣牌询问缺少服务端指定牌张")
+        return
     bot_game_status = (
         "waiting_action_after_cut"
         if self.game_status == "waiting_gang_replacement_ron"
@@ -430,12 +437,10 @@ async def reconnected_send_pending_ask_for_viewer(
             logger.info(f"重连补发 ask_hand 给玩家 {player.username}，剩余时间 {remaining_sent}s")
     elif self.game_status in ("waiting_action_after_cut", "waiting_action_qianggang", "waiting_gang_replacement_ron"):
         if self.action_dict.get(view_player_index):
-            cut_tile = getattr(self, "current_claim_cut_tile", None)
+            cut_tile = _get_changsha_claim_tile(self)
             if cut_tile is None:
-                if self.game_status == "waiting_gang_replacement_ron":
-                    logger.error("长沙开杠批次重连缺少当前响应牌")
-                    return
-                cut_tile = self.player_list[self.current_player_index].discard_tiles[-1]
+                logger.error("长沙鸣牌询问缺少服务端指定牌张")
+                return
             response = Response(
                 type="gamestate/changsha/ask_other_action",
                 success=True,

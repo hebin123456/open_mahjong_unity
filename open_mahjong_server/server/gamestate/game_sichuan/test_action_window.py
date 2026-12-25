@@ -192,6 +192,7 @@ def test_fast_claim_and_robbed_kong_responses(mode, status, action):
                 state.sichuan_hu_results = {1: dict(fan=1, fan_list=["基本胡"], hepai_tile=15)}
             if status == "waiting_action_qianggang":
                 state.jiagang_tile = 15
+                state.player_list[0].discard_tiles.clear()
                 state.player_list[0].combination_tiles = ["g15"]
                 state.player_list[0].combination_mask = [[1, 15, 3, 15, 0, 15, 0, 15]]
             reply_on_ask(state, 1, action)

@@ -14,6 +14,7 @@ from ..game_guobiao.combination_mask_view import (
     sanitize_combination_target_for_viewer,
 )
 from ..public.hand_slot_utils import bot_ask_hand_game_status
+from ..public.logic_common import get_claim_tile
 from ..public.hand_draw_source import ensure_hand_draw_source_round, get_hand_draw_source, update_hand_draw_source
 from ..public.game_record_manager import local_record_detail_for_end
 from ..public.ask_timing import reconnect_clock
@@ -227,7 +228,7 @@ async def broadcast_ask_hand_action(self):
 
 # 广播询问切牌后操作 吃 碰 杠 胡
 async def broadcast_ask_other_action(self):
-    cut_tile = self.player_list[self.current_player_index].discard_tiles[-1]
+    cut_tile = get_claim_tile(self)
     self.server_action_tick += 1
     self._ask_broadcast_time = time.time()  # 供重连补发时按经过时间重算剩余时间，与观战独立
     # 遍历列表时获取索引
@@ -342,7 +343,7 @@ async def reconnected_send_pending_ask_for_viewer(
             logger.info(f"重连补发 ask_hand 给玩家 {player.username}，剩余时间 {remaining_sent}s")
     elif self.game_status in ("waiting_action_after_cut", "waiting_action_qianggang"):
         if self.action_dict.get(view_player_index):
-            cut_tile = self.player_list[self.current_player_index].discard_tiles[-1]
+            cut_tile = get_claim_tile(self)
             response = Response(
                 type="gamestate/classical/ask_other_action",
                 success=True,
